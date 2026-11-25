@@ -28,8 +28,15 @@ export interface LocalThreadRow {
   workspaceId: string | null;
 }
 
+function assertSafeChannelId(channelId: string): string {
+  if (!channelId || typeof channelId !== "string" || /[/\\]|\.\.|\0/.test(channelId)) {
+    throw new Error(`Unsafe thread channelId: ${String(channelId)}`);
+  }
+  return channelId;
+}
+
 function fileFor(channelId: string): string {
-  return `threads/${channelId}.json`;
+  return `threads/${assertSafeChannelId(channelId)}.json`;
 }
 
 function revive(row: LocalThreadRow): any {
@@ -93,6 +100,61 @@ export async function localFindThreadByParent(parentMessageId: string, channelId
   const rows = await readJsonArray<LocalThreadRow>(fileFor(channelId), workspaceId ?? null);
   const found = rows.find((r) => (r as unknown as LocalThreadRow).parentMessageId === parentMessageId);
   return found ? revive(found as unknown as LocalThreadRow) : null;
+}
+
+/**
+ * Atomically create a thread in `threads/<channelId>.json`, enforcing
+ * one-thread-per-parentMessageId inside the file lock (`BUG-05`).
+ */
+export async function localCreateThread(
+  row: Record<string, any>,
+  workspaceId?: string | null,
+): Promise<{ thread: any; created: boolean }> {
+  const stored = serialize(row);
+  let winner: LocalThreadRow = stored;
+  let created = false;
+  await mutateJsonArray<LocalThreadRow>(fileFor(stored.channelId), (rows) => {
+    if (stored.parentMessageId) {
+      const existing = rows.find((r) => r.parentMessageId === stored.parentMessageId);
+      if (existing) {
+        winner = existing;
+        created = false;
+        return;
+      }
+    }
+    rows.push(stored);
+    winner = stored;
+    created = true;
+  }, workspaceId ?? stored.workspaceId);
+  return { thread: revive(winner), created };
+}
+
+/**
+ * Atomically increment `messageCount` and stamp `lastActivityAt`/`updatedAt`
+ * for an active thread inside the file lock (`BUG-05`).
+ */
+export async function localIncrementThreadMessageCount(
+  id: string,
+  channelId: string,
+  workspaceId?: string | null,
+): Promise<any | null> {
+  let updated: LocalThreadRow | null = null;
+  await mutateJsonArray<LocalThreadRow>(fileFor(channelId), (rows) => {
+    const idx = rows.findIndex((r) => r.id === id);
+    if (idx === -1) return;
+    const current = rows[idx];
+    if (current.status !== "active") return;
+    const now = new Date().toISOString();
+    const next: LocalThreadRow = {
+      ...current,
+      messageCount: Number(current.messageCount ?? 0) + 1,
+      lastActivityAt: now,
+      updatedAt: now,
+    };
+    rows[idx] = next;
+    updated = next;
+  }, workspaceId ?? null);
+  return updated ? revive(updated) : null;
 }
 
 /** Upsert by id within the channel file. */

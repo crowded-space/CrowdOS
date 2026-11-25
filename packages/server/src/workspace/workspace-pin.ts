@@ -5,6 +5,7 @@
 // Crypto lives in Shared/auth/pin-gate (importable shared infra); this module
 // owns the workspace-row read/write + API-safe sanitizing.
 
+import { createHash, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 
 import { getDb } from "../shared/config/database.js";
@@ -61,6 +62,12 @@ export async function getWorkspacePinHash(workspaceId: string): Promise<string |
   }
 }
 
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const hashA = createHash("sha256").update(a, "utf8").digest();
+  const hashB = createHash("sha256").update(b, "utf8").digest();
+  return timingSafeEqual(hashA, hashB);
+}
+
 /**
  * Current PIN check for change/disable flows. Accepts the stored workspace PIN
  * OR the global LOCAL_PIN env (so a global operator can rotate without knowing
@@ -74,7 +81,7 @@ export function isCurrentPinAccepted(
   if (typeof currentPin !== "string" || !currentPin.trim()) return false;
   if (verifyScreenLockPin(currentPin, storedHash)) return true;
   const global = getGlobalPin();
-  return global !== null && currentPin.trim() === global;
+  return global !== null && timingSafeStringEqual(currentPin.trim(), global);
 }
 
 export async function getScreenLockStatus(workspaceId: string): Promise<ScreenLockStatus> {

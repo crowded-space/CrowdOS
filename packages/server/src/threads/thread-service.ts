@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { eq, desc, sql, and } from "drizzle-orm";
 import { getDb, isDatabaseConfigured, resolveTier, withTransaction, dbForWorkspace } from "../shared/config/database.js";
-import { localDeleteThread, localFindThreadByParent, localGetThread, localListThreads, localUpsertThread } from "./thread-local-store.js";
+import {
+  localCreateThread,
+  localDeleteThread,
+  localGetThread,
+  localIncrementThreadMessageCount,
+  localListThreads,
+  localUpsertThread,
+} from "./thread-local-store.js";
 import { threads, threadSequences, channels } from "../db/schema.js";
 import type { CreateThreadInput, UpdateThreadInput, threadCallContext } from "./thread-types.js";
 // THR-015: cross-domain reads go through the owning gates (AGENTS §2 gate-to-
@@ -343,11 +350,8 @@ export async function incrementThreadMessageCount(threadId: string, ctx?: thread
   // THR-003: local tier bump.
   if (await isLocalThreadTier(ctx)) {
     const found = await localThreadScope(threadId, ctx?.workspaceId);
-    if (found && found.thread.status === "active") {
-      found.thread.messageCount = Number(found.thread.messageCount ?? 0) + 1;
-      found.thread.lastActivityAt = new Date();
-      found.thread.updatedAt = new Date();
-      await localUpsertThread(found.thread, found.scope);
+    if (found) {
+      await localIncrementThreadMessageCount(threadId, found.thread.channelId, found.scope);
     }
     return;
   }
@@ -433,8 +437,6 @@ async function createThreadLocal(input: CreateThreadInput, workspaceId?: string 
       workspaceId: scope,
     });
     if (!parentExists) return { error: "parent_not_found" as const };
-    const existing = await localFindThreadByParent(input.parentMessageId, input.channelId, scope);
-    if (existing) return { thread: existing, created: false as const };
   }
   const now = new Date();
   const eph = input.isEphemeral ?? true;
@@ -456,8 +458,10 @@ async function createThreadLocal(input: CreateThreadInput, workspaceId?: string 
     updatedAt: now,
     workspaceId: scope,
   };
-  const thread = await localUpsertThread(row, scope);
-  return { thread };
+  const result = await localCreateThread(row, scope);
+  return result.created
+    ? { thread: result.thread }
+    : { thread: result.thread, created: false as const };
 }
 async function localThreadScope(id: string, workspaceId?: string | null): Promise<{ thread: any; scope: string | null } | null> {
   const mod = await import("../shared/core/local-file.js");

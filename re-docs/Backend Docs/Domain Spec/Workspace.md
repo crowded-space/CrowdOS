@@ -42,7 +42,11 @@ Non-goals (other domains):
 ## Expect
 - `[Observed]` Workspace URL precedence is the registry record first, then that workspace's `CROWDOS_WS_<ID>_DATABASE_URL` process/`.env` value. The process-wide `DATABASE_URL` is not a tenant fallback (`workspace-database-runtime.ts:122-130`; `workspace-registry.ts:288-306`).
 - `[Observed]` No id or no workspace-assigned URL throws `NO_DATABASE`; global `getDb()` remains a separate unscoped pool (`workspace-database-runtime.ts:97-99`, `workspace-database-runtime.ts:122-130`, `shared/config/database.ts:363`).
-- `[Observed]` Registry writes are serialized through an in-process promise chain; concurrent saves cannot interleave reads (`workspace-registry.ts:38`).
+- `[Observed]` Registry reads (`readAllRaw`) and writes are serialized through an in-process promise chain (`withLock`), and both `workspaces.json` and per-folder `workspace.json` write atomically via `writeFileAtomic` (`workspace-registry.ts`).
+- `[Observed]` `createWorkspaceRecord` (and creation via `saveWorkspaceRecord`) enforces normalized `(name, folderName)` uniqueness atomically inside `withLock`, throwing `DuplicateWorkspaceError` (`statusCode: 409`) on collision while updates/renames to an existing `id` continue working (`BUG-01`).
+- `[Observed]` `writeWorkspaceFolderCopy` strips sensitive fields (`databaseUrl: ""`, `screenLockPinHash: null`) in the browsable `<folder>/workspace.json` mirror (`SEC-05`).
+- `[Observed]` `parseWorkspaceDatabaseUrl` rejects cloud metadata / link-local hosts (`169.254.169.254`, `::ffff:169.254.169.254`, `169.254.0.0/16`); `testWorkspaceDatabaseConnection` runs with `max: 1` (`SEC-04`).
+- `[Observed]` `isCurrentPinAccepted` and `POST /api/workspace/database` compare `LOCAL_PIN` and `WORKSPACE_ADMIN_TOKEN` via SHA-256 + `crypto.timingSafeEqual`; `POST`/`DELETE /api/workspaces/:id/screen-lock` are rate-limited (`max: 10, timeWindow: 60_000`), `DELETE` validates `clearScreenLockPinSchema`, and `POST /api/workspace/database` validates its Zod body schema.
 - `[Observed]` A missing registry (`ENOENT`) reads as zero workspaces; a corrupt/unreadable registry throws instead of reading as empty (WS-005) (`workspace-registry.ts:245-251`).
 - `[Observed]` `.env` writes are serialized the same way and applied atomically via tmp-file rename with mode `0o600` (`workspace-database.ts:141`, `workspace-database.ts:181`).
 - `[Observed]` Secrets never enter logs, errors, pool stats, or API output — only non-secret `{ host, port, database }` descriptors leave the domain (`workspace-database.ts:64`, `workspace-database.ts:91`, `workspace-database-runtime.ts:147`, `workspace-registry.ts:64`).
@@ -109,7 +113,9 @@ Key types/functions: `WorkspaceStatus`; `WorkspaceRecord` (registry row incl. `d
 - `getWorkspaceRecord` — one raw record or `null`.
 - `getWorkspaceDescriptor` — one sanitized descriptor or `null`.
 - `tierContextFor` — dual-boot TierContext for a workspace (registry preference + effective workspace URL, record first then matching per-workspace env key); a `dbSync.state === "conflict"` record resolves local-only so no replica write is attempted (WS-004).
-- `saveWorkspaceRecord` — locked upsert of one record, returns the sanitized descriptor.
+- `createWorkspaceRecord` — locked creation enforcing normalized `(name, folderName)` uniqueness, throwing `DuplicateWorkspaceError` (`409`) on collision.
+- `DuplicateWorkspaceError` — typed `409` (`DUPLICATE_WORKSPACE`) error thrown on duplicate workspace creation.
+- `saveWorkspaceRecord` — locked upsert of one record (enforces uniqueness on new records or when `{ createOnly: true }`), returns the sanitized descriptor.
 - `removeWorkspaceRecord` — locked delete, `true` when a row existed.
 - `getScreenLockStatus` — `{ workspaceId, enabled }`, throws when the workspace exists nowhere.
 - `getWorkspacePinHash` — stored hash or `null` (never throws on missing).

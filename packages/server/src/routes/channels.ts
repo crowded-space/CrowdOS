@@ -5,6 +5,7 @@ import {
   updateChannelSchema,
   paramIdSchema,
   listChannels,
+  getChannel,
   createChannel,
   updateChannel,
   deleteChannel,
@@ -90,16 +91,38 @@ export async function channelRoutes(app: FastifyInstance) {
     request: FastifyRequest<{ Params: ChannelParams; Body: UpdateChannelBody }>,
     reply: FastifyReply,
   ) {
-    const result = await updateChannel(request.params.id, request.body, (request as any).db);
+    const requestWorkspaceId =
+      typeof (request as any).workspaceId === "string" ? (request as any).workspaceId.trim() : "";
+    const result = await updateChannel(
+      request.params.id,
+      request.body,
+      (request as any).db,
+      requestWorkspaceId || null,
+    );
     if ("notFound" in result) {
       return reply.status(404).send({ error: "Not Found", message: "Channel not found" });
     }
+    if ("forbidden" in result) {
+      return reply.status(403).send({ error: "Forbidden", message: "Channel belongs to a different workspace" });
+    }
+    if ("conflictGeneral" in result) {
+      return reply.status(409).send({
+        error: "Conflict",
+        message: "The #general channel cannot be archived or cleared.",
+      });
+    }
     if ("error" in result) {
-      // CHN-004 (update path): duplicate_name is 409, category stays 400.
+      // CHN-004 (update path): duplicate_name is 409, category/invalid_name stay 400.
       if ((result as any).error === "duplicate_name") {
         return reply.status(409).send({
           error: "Conflict",
           message: `Channel name already exists: ${(result as any).name}`,
+        });
+      }
+      if ((result as any).error === "invalid_name") {
+        return reply.status(400).send({
+          error: "Bad Request",
+          message: "Channel name cannot be empty",
         });
       }
       return reply.status(400).send({
@@ -162,10 +185,14 @@ export async function channelRoutes(app: FastifyInstance) {
       // CHN-012: refuse orphan pin writes at the transport boundary. The
       // gate stays permissive for fixture/test callers; HTTP callers must
       // name a real channel.
-      const { channelGate } = await import("../channels/channel-gate.js");
-      const target = await channelGate.get(request.params.id, (request as any).db).catch(() => null);
+      const target = await getChannel(request.params.id, (request as any).db).catch(() => null);
       if (!target) {
         return reply.status(404).send({ error: "Not Found", message: "Channel not found" });
+      }
+      const requestWorkspaceId =
+        typeof (request as any).workspaceId === "string" ? (request as any).workspaceId.trim() : "";
+      if (requestWorkspaceId && target.workspaceId !== requestWorkspaceId) {
+        return reply.status(403).send({ error: "Forbidden", message: "Channel belongs to a different workspace" });
       }
       const result = await updateChannelSettings(
         request.params.id,
@@ -185,14 +212,23 @@ export async function channelRoutes(app: FastifyInstance) {
     "/api/channels/:id",
     { schema: { params: paramIdSchema } },
     async (request, reply) => {
-      const result = await deleteChannel(request.params.id, (request as any).db);
+      const requestWorkspaceId =
+        typeof (request as any).workspaceId === "string" ? (request as any).workspaceId.trim() : "";
+      const result = await deleteChannel(
+        request.params.id,
+        (request as any).db,
+        requestWorkspaceId || null,
+      );
       if ("notFound" in result) {
         return reply.status(404).send({ error: "Not Found", message: "Channel not found" });
+      }
+      if ("forbidden" in result) {
+        return reply.status(403).send({ error: "Forbidden", message: "Channel belongs to a different workspace" });
       }
       if ("conflictGeneral" in result) {
         return reply.status(409).send({
           error: "Conflict",
-          message: "The top-level #general channel cannot be deleted.",
+          message: "The #general channel cannot be deleted.",
         });
       }
 

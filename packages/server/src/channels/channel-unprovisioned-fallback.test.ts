@@ -45,7 +45,8 @@ describe("unprovisioned tenant handle falls back to local", () => {
   it("lists, gets, and deletes channels locally", async () => {
     const ws = "ws-unprov-" + Date.now();
     const cat: any = await channelGate.createCategory({ name: "General", workspaceId: ws, createdBy: "t", position: 0 });
-    const created: any = await channelGate.create({ name: "general", type: "standard", createdBy: "t", categoryId: cat.id, position: 0 } as any, undefined, ws);
+    // BUG-11 protects #general regardless of categoryId, so use a deletable channel name here.
+    const created: any = await channelGate.create({ name: "fallback-chat", type: "standard", createdBy: "t", categoryId: cat.id, position: 0 } as any, undefined, ws);
     const id = created.channel.id as string;
     const bad = throwingHandle("channels");
     const list: any[] = await channelGate.list({ workspaceId: ws, db: bad });

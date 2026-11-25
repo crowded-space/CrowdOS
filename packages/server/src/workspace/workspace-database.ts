@@ -61,6 +61,24 @@ function fail(message: string): never {
   throw new Error(`Invalid workspace database URL: ${message}`);
 }
 
+function isBlockedMetadataHost(hostname: string): boolean {
+  const normalized = hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+  if (
+    normalized === "169.254.169.254" ||
+    normalized === "::ffff:169.254.169.254" ||
+    normalized === "::ffff:a9fe:a9fe" ||
+    normalized === "2852039166" ||
+    normalized === "0xa9fea9fe"
+  ) {
+    return true;
+  }
+  return (
+    normalized.startsWith("169.254.") ||
+    normalized.startsWith("::ffff:169.254.") ||
+    normalized.startsWith("::ffff:a9fe:")
+  );
+}
+
 /** Shape-validate a user-supplied Postgres URL. Never logs or stores it. */
 export function parseWorkspaceDatabaseUrl(raw: string): { url: string; host: string; port: number | null; database: string } {
   const url = raw.trim();
@@ -78,6 +96,7 @@ export function parseWorkspaceDatabaseUrl(raw: string): { url: string; host: str
     fail("must use the postgres:// or postgresql:// scheme.");
   }
   if (!parsed!.hostname) fail("missing host.");
+  if (isBlockedMetadataHost(parsed!.hostname)) fail("cloud metadata / link-local host is blocked.");
   const database = parsed!.pathname.replace(/^\//, "").split("/")[0] ?? "";
   return {
     url,

@@ -17,7 +17,8 @@ Non-goals (other domains):
 - Approval policy for destructive file ops → Approvals/channel settings (enforced in `tool-executor.ts`, not here).
 
 ## Expect
-- `[Observed]` Every operation resolves through `resolveWorkspacePath` first — traversal, null bytes, drive-letter forms, and symlink escapes all throw before any I/O.
+- `[Observed]` `routes/filesystem.ts` enforces workspace scope matching (`SEC-03`: when `request.workspaceId` is set, mismatched explicit `query.workspaceId`/`body.workspaceId` other than `"default"` returns `403`, while omitted/`"default"` resolves to `request.workspaceId`), blocks reserved metadata paths (`workspace.json`, `api-keys.json`, `.crowdos`, `vfs/.crowdos`, and descendants) with `403` (`SEC-05`), and maps `Unsafe path`, `Path traversal`, null-byte, and FS errors to `400`/`403`/`404`/`500` without leaking absolute host filesystem paths (`BUG-13`, `SEC-12`).
+- `[Observed]` `isPathSafe` rejects traversal, null bytes, and Windows drive-letter forms including leading-backslash variants.
 - `[Observed]` `write` is disk-only: `mkdir -p` the parent, then `writeFile`. There is no metadata mirror, so there is no upsert and no compensation path.
 - `[Observed]` `mkdir` is recursive and idempotent; `delete` and `rename` are read-then-act and not race-safe.
 - `[Observed]` Text reads are capped at 1MB with an explicit `[TRUNCATED ...]` marker; `readBinary` caps silently at the same limit.
@@ -110,7 +111,7 @@ Tables shared with other domains:
 * Subtree invariant: `rename`/`delete` on a directory is atomic with respect to any consumer that caches paths.
 
 ## Failure + Resume
-- Unsafe/unresolvable paths throw (`Unsafe path detected` / `Path traversal blocked`) from every operation before I/O; routes surface these as 500s, not 400s — caller-input hygiene is the caller's job (`path-guard.ts:131`, `routes/filesystem.ts:100`).
+- Unsafe/unresolvable paths throw (`Unsafe path detected` / `Path traversal blocked`) from every operation before I/O; `routes/filesystem.ts` maps traversal, unsafe/null-byte paths, and reserved metadata paths to `400`/`403` without leaking absolute host filesystem paths (`path-guard.ts`, `routes/filesystem.ts`).
 - Missing files: `read`/`stat` throw ENOENT (route → 404), `delete` throws ENOENT via pre-`stat` (route → 404), `list` on a missing dir throws ENOENT (route → 404 with the missing root path, never `[]`), `exists` returns `false`.
 - `mkdir` is idempotent by construction (recursive); `initialize` re-runs safely for the same reason.
 - Resume is N/A (synchronous filesystem ops, no background work).

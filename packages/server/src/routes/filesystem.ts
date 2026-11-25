@@ -1,7 +1,7 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { basename } from "node:path";
-import { LocalFilesystem } from "../Filesystem/filesystem-gate.js";
+import { LocalFilesystem, isPathSafe, normalizePath } from "../Filesystem/filesystem-gate.js";
 import { channelMountGate } from "../channel-mounts/channel-mount-gate.js";
 import type { MountScope } from "../channel-mounts/channel-mount-gate.js";
 import process from "node:process";
@@ -24,6 +24,79 @@ function filesystemFor(rootPath: string, workspaceId: string, actorId?: string):
     workspaceRoot: rootPath,
     actorId: actorId || process.env.SYSTEM_ACTOR_ID || "system",
   });
+}
+
+function resolveWorkspaceScope(
+  request: FastifyRequest,
+  requestedWorkspaceId: string,
+): { ok: true; workspaceId: string } | { ok: false } {
+  const headerWorkspaceId =
+    typeof (request as any).workspaceId === "string"
+      ? (request as any).workspaceId.trim()
+      : "";
+  const requested = requestedWorkspaceId.trim();
+  if (headerWorkspaceId) {
+    if (requested && requested !== "default" && requested !== headerWorkspaceId) {
+      return { ok: false };
+    }
+    return { ok: true, workspaceId: headerWorkspaceId };
+  }
+  return { ok: true, workspaceId: requested || "default" };
+}
+
+function isReservedMetadataPath(inputPath: string): boolean {
+  const normalized = normalizePath(inputPath).toLowerCase();
+  if (normalized === "workspace.json" || normalized === "api-keys.json") {
+    return true;
+  }
+  return (
+    normalized === ".crowdos" ||
+    normalized.startsWith(".crowdos/") ||
+    normalized === "vfs/.crowdos" ||
+    normalized.startsWith("vfs/.crowdos/")
+  );
+}
+
+function validateTargetPath(
+  rawPath: string,
+  opts: { allowRoot: boolean },
+): { status: 400 | 403; error: string; message: string } | null {
+  if (!isPathSafe(rawPath)) {
+    if (rawPath.includes("\0")) {
+      return { status: 400, error: "Bad Request", message: "Invalid path" };
+    }
+    if (normalizePath(rawPath).startsWith("..") || /\.\./.test(rawPath)) {
+      return { status: 403, error: "Forbidden", message: "Path traversal blocked" };
+    }
+    return { status: 400, error: "Bad Request", message: "Unsafe path" };
+  }
+  if (isReservedMetadataPath(rawPath)) {
+    return { status: 403, error: "Forbidden", message: "Access to reserved metadata path is forbidden" };
+  }
+  if (!opts.allowRoot && normalizePath(rawPath) === ".") {
+    return { status: 400, error: "Bad Request", message: "Path is required" };
+  }
+  return null;
+}
+
+function sendFilesystemError(reply: FastifyReply, error: any) {
+  const msg = typeof error?.message === "string" ? error.message : "";
+  if (/path traversal blocked/i.test(msg)) {
+    return reply.status(403).send({ error: "Forbidden", message: "Path traversal blocked" });
+  }
+  if (/unsafe path/i.test(msg) || /null byte/i.test(msg) || error?.code === "ERR_INVALID_ARG_VALUE") {
+    return reply.status(400).send({ error: "Bad Request", message: "Invalid or unsafe path" });
+  }
+  if (error?.code === "ENOENT") {
+    return reply.status(404).send({ error: "Not Found", message: "File or directory not found" });
+  }
+  if (error?.code === "EISDIR" || error?.code === "ENOTDIR") {
+    return reply.status(400).send({ error: "Bad Request", message: "Invalid path target for operation" });
+  }
+  if (error?.code === "EACCES" || error?.code === "EPERM") {
+    return reply.status(403).send({ error: "Forbidden", message: "Access denied" });
+  }
+  return reply.status(500).send({ error: "Internal Server Error", message: "Filesystem operation failed" });
 }
 
 // `root` selects WHICH of the two roots the caller wants. `effective` is the
@@ -79,10 +152,14 @@ export async function filesystemRoutes(app: FastifyInstance) {
     "/api/workspace/mount",
     { schema: { querystring: pathQuerySchema } },
     async (request, reply) => {
+      const ws = resolveWorkspaceScope(request, request.query.workspaceId);
+      if (!ws.ok) {
+        return reply.status(403).send({ error: "Forbidden", message: "Workspace mismatch" });
+      }
       try {
-        return await resolveScope(request.query.workspaceId, request.query.channelId);
-      } catch (error: any) {
-        return reply.status(500).send({ error: "Internal Server Error", message: error.message });
+        return await resolveScope(ws.workspaceId, request.query.channelId);
+      } catch {
+        return reply.status(500).send({ error: "Internal Server Error", message: "Failed to resolve workspace mount" });
       }
     }
   );
@@ -92,12 +169,21 @@ export async function filesystemRoutes(app: FastifyInstance) {
     "/api/workspace/files",
     { schema: { querystring: pathQuerySchema } },
     async (request, reply) => {
+      const ws = resolveWorkspaceScope(request, request.query.workspaceId);
+      if (!ws.ok) {
+        return reply.status(403).send({ error: "Forbidden", message: "Workspace mismatch" });
+      }
+      const pathIssue = validateTargetPath(request.query.path, { allowRoot: true });
+      if (pathIssue) {
+        return reply.status(pathIssue.status).send({ error: pathIssue.error, message: pathIssue.message });
+      }
+
       const actorId = (request.headers["x-user-id"] as string) || (request.headers["x-actor-id"] as string);
 
       try {
-        const scope = await resolveScope(request.query.workspaceId, request.query.channelId);
+        const scope = await resolveScope(ws.workspaceId, request.query.channelId);
         const target = scopeForRoot(scope, request.query.root);
-        const filesystem = filesystemFor(target.path, request.query.workspaceId, actorId);
+        const filesystem = filesystemFor(target.path, ws.workspaceId, actorId);
         const nodes = await filesystem.list(request.query.path);
         // Root listings carry the scope so the panel header can name the real
         // folder and say where it came from. Nested listings stay a bare array.
@@ -106,20 +192,20 @@ export async function filesystemRoutes(app: FastifyInstance) {
         }
         return nodes;
       } catch (error: any) {
-        if (error.code === 'ENOENT') {
+        if (error?.code === "ENOENT" && (request.query.path === "/" || request.query.path === "." || request.query.path === "")) {
           // An empty array here reads as "empty repository" in the panel, which
           // is the one thing it must never claim. Report the missing root and
           // let the caller render the honest state.
-          const scope = await resolveScope(request.query.workspaceId, request.query.channelId).catch(() => null);
+          const scope = await resolveScope(ws.workspaceId, request.query.channelId).catch(() => null);
           const rootPath = scope ? scopeForRoot(scope, request.query.root).path : null;
           return reply.status(404).send({
             error: "Not Found",
-            message: rootPath ? `Root does not exist: ${rootPath}` : "Root does not exist",
+            message: "Root does not exist",
             root: request.query.root,
             path: rootPath,
           });
         }
-        return reply.status(500).send({ error: "Internal Server Error", message: error.message });
+        return sendFilesystemError(reply, error);
       }
     }
   );
@@ -129,22 +215,27 @@ export async function filesystemRoutes(app: FastifyInstance) {
     "/api/workspace/files/content",
     { schema: { querystring: pathQuerySchema } },
     async (request, reply) => {
+      const ws = resolveWorkspaceScope(request, request.query.workspaceId);
+      if (!ws.ok) {
+        return reply.status(403).send({ error: "Forbidden", message: "Workspace mismatch" });
+      }
       if (!request.query.path || request.query.path === "/") {
         return reply.status(400).send({ error: "Bad Request", message: "Path is required" });
       }
-      
+      const pathIssue = validateTargetPath(request.query.path, { allowRoot: false });
+      if (pathIssue) {
+        return reply.status(pathIssue.status).send({ error: pathIssue.error, message: pathIssue.message });
+      }
+
       const actorId = (request.headers["x-user-id"] as string) || (request.headers["x-actor-id"] as string);
 
       try {
-        const scope = await resolveScope(request.query.workspaceId, request.query.channelId);
-        const filesystem = filesystemFor(scopeForRoot(scope, request.query.root).path, request.query.workspaceId, actorId);
+        const scope = await resolveScope(ws.workspaceId, request.query.channelId);
+        const filesystem = filesystemFor(scopeForRoot(scope, request.query.root).path, ws.workspaceId, actorId);
         const content = await filesystem.read(request.query.path);
         return { content };
       } catch (error: any) {
-        if (error.code === 'ENOENT') {
-          return reply.status(404).send({ error: "Not Found", message: "File not found" });
-        }
-        return reply.status(500).send({ error: "Internal Server Error", message: error.message });
+        return sendFilesystemError(reply, error);
       }
     }
   );
@@ -154,15 +245,24 @@ export async function filesystemRoutes(app: FastifyInstance) {
     "/api/workspace/files/content",
     { schema: { body: writeBodySchema } },
     async (request, reply) => {
+      const ws = resolveWorkspaceScope(request, request.body.workspaceId);
+      if (!ws.ok) {
+        return reply.status(403).send({ error: "Forbidden", message: "Workspace mismatch" });
+      }
+      const pathIssue = validateTargetPath(request.body.path, { allowRoot: false });
+      if (pathIssue) {
+        return reply.status(pathIssue.status).send({ error: pathIssue.error, message: pathIssue.message });
+      }
+
       const actorId = (request.headers["x-user-id"] as string) || (request.headers["x-actor-id"] as string);
 
       try {
-        const scope = await resolveScope(request.body.workspaceId, request.body.channelId);
-        const filesystem = filesystemFor(scopeForRoot(scope, request.body.root).path, request.body.workspaceId, actorId);
+        const scope = await resolveScope(ws.workspaceId, request.body.channelId);
+        const filesystem = filesystemFor(scopeForRoot(scope, request.body.root).path, ws.workspaceId, actorId);
         await filesystem.write(request.body.path, request.body.content);
         return { success: true };
       } catch (error: any) {
-        return reply.status(500).send({ error: "Internal Server Error", message: error.message });
+        return sendFilesystemError(reply, error);
       }
     }
   );
@@ -172,22 +272,27 @@ export async function filesystemRoutes(app: FastifyInstance) {
     "/api/workspace/files",
     { schema: { querystring: pathQuerySchema } },
     async (request, reply) => {
+      const ws = resolveWorkspaceScope(request, request.query.workspaceId);
+      if (!ws.ok) {
+        return reply.status(403).send({ error: "Forbidden", message: "Workspace mismatch" });
+      }
       if (!request.query.path || request.query.path === "/") {
         return reply.status(400).send({ error: "Bad Request", message: "Path is required" });
+      }
+      const pathIssue = validateTargetPath(request.query.path, { allowRoot: false });
+      if (pathIssue) {
+        return reply.status(pathIssue.status).send({ error: pathIssue.error, message: pathIssue.message });
       }
 
       const actorId = (request.headers["x-user-id"] as string) || (request.headers["x-actor-id"] as string);
 
       try {
-        const scope = await resolveScope(request.query.workspaceId, request.query.channelId);
-        const filesystem = filesystemFor(scopeForRoot(scope, request.query.root).path, request.query.workspaceId, actorId);
+        const scope = await resolveScope(ws.workspaceId, request.query.channelId);
+        const filesystem = filesystemFor(scopeForRoot(scope, request.query.root).path, ws.workspaceId, actorId);
         await filesystem.delete(request.query.path);
         return { success: true };
       } catch (error: any) {
-        if (error.code === 'ENOENT') {
-          return reply.status(404).send({ error: "Not Found", message: "File not found" });
-        }
-        return reply.status(500).send({ error: "Internal Server Error", message: error.message });
+        return sendFilesystemError(reply, error);
       }
     }
   );

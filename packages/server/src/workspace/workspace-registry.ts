@@ -12,9 +12,9 @@
 //   <sandboxBase>/<folderName>/vfs/...        <- see workspace-paths.ts
 
 import { promises as fs } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { TtlCache } from "../shared/core/ttl-cache.js";
-import { invalidateWorkspacePathCaches } from "../shared/core/local-file.js";
+import { invalidateWorkspacePathCaches, writeFileAtomic } from "../shared/core/local-file.js";
 import { parseWorkspaceDatabaseUrl, readWorkspaceDatabaseUrl } from "./workspace-database.js";
 import {
   DEFAULT_ARTIFACT_DIR,
@@ -22,6 +22,20 @@ import {
   resolveWorkspaceFolderPath,
   sanitizeWorkspaceFolderName,
 } from "./workspace-paths.js";
+
+export class DuplicateWorkspaceError extends Error {
+  readonly statusCode = 409;
+  readonly code = "DUPLICATE_WORKSPACE";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "DuplicateWorkspaceError";
+  }
+}
+
+function normalizeWorkspaceKey(value: string): string {
+  return value.trim().toLowerCase();
+}
 
 // ponytail: preference lookups ride the hot path (every tier decision) —
 // 60s cache, invalidated on save/remove. Stale preference ≤60s is harmless
@@ -102,7 +116,7 @@ export interface WorkspaceDescriptor {
   updatedAt: string;
 }
 
-let cachedRegistryPath: string | null = null;
+let testRegistryPathOverride: string | null = null;
 let writeChain: Promise<unknown> = Promise.resolve();
 
 function withLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -112,19 +126,12 @@ function withLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export function resolveRegistryFilePath(): string {
-  if (cachedRegistryPath) return cachedRegistryPath;
+  if (testRegistryPathOverride) return testRegistryPathOverride;
   const envOverride = process.env.CROWDOS_WORKSPACE_REGISTRY_FILE?.trim();
-  if (envOverride) {
-    cachedRegistryPath = resolve(envOverride);
-    return cachedRegistryPath;
-  }
+  if (envOverride) return resolve(envOverride);
   const dataDir = process.env.CROWDOS_DATA_DIR?.trim() || process.env.WORKSPACE_DIR?.trim();
-  if (dataDir) {
-    cachedRegistryPath = resolve(dataDir, "workspaces.json");
-    return cachedRegistryPath;
-  }
-  cachedRegistryPath = resolve(process.cwd(), "sandbox", "workspaces.json");
-  return cachedRegistryPath;
+  if (dataDir) return resolve(dataDir, "workspaces.json");
+  return resolve(process.cwd(), "sandbox", "workspaces.json");
 }
 
 /**
@@ -194,19 +201,20 @@ export async function writeWorkspaceFolderCopy(record: WorkspaceRecord): Promise
       : resolveWorkspaceFolderPath(resolveSandboxBase(), resolveRecordFolderName(record));
     const copy: Record<string, unknown> = {
       ...record,
+      databaseUrl: "",
+      screenLockPinHash: null,
       folderName: resolveRecordFolderName(record),
       artifactDir: resolveRecordArtifactDir(record),
       rootPath: ".",
     };
-    await fs.mkdir(folder, { recursive: true });
-    await fs.writeFile(join(folder, "workspace.json"), JSON.stringify(copy, null, 2), "utf8");
+    await writeFileAtomic(join(folder, "workspace.json"), JSON.stringify(copy, null, 2));
   } catch {
     // best-effort mirror; the global index remains truth
   }
 }
 
 export function setRegistryFilePathForTests(filePath: string | null): void {
-  cachedRegistryPath = filePath ? resolve(filePath) : null;
+  testRegistryPathOverride = filePath ? resolve(filePath) : null;
   recordCache.clear();
 }
 
@@ -235,7 +243,7 @@ export function sanitizeWorkspaceRecord(record: WorkspaceRecord): WorkspaceDescr
   };
 }
 
-async function readAllRaw(): Promise<WorkspaceRecord[]> {
+async function readAllRawUnlocked(): Promise<WorkspaceRecord[]> {
   const filePath = resolveRegistryFilePath();
   try {
     const data = await fs.readFile(filePath, "utf8");
@@ -252,11 +260,14 @@ async function readAllRaw(): Promise<WorkspaceRecord[]> {
   }
 }
 
+async function readAllRaw(): Promise<WorkspaceRecord[]> {
+  return withLock(() => readAllRawUnlocked());
+}
+
 async function writeAllRaw(records: WorkspaceRecord[]): Promise<void> {
   const filePath = resolveRegistryFilePath();
-  await fs.mkdir(dirname(filePath), { recursive: true });
   const payload = JSON.stringify({ workspaces: records }, null, 2);
-  await fs.writeFile(filePath, payload, "utf8");
+  await writeFileAtomic(filePath, payload);
 }
 
 export async function listWorkspaceRecords(): Promise<WorkspaceRecord[]> {
@@ -308,15 +319,36 @@ export async function tierContextFor(
   };
 }
 
-export async function saveWorkspaceRecord(record: WorkspaceRecord): Promise<WorkspaceDescriptor> {
+export async function saveWorkspaceRecord(
+  record: WorkspaceRecord,
+  options?: { createOnly?: boolean },
+): Promise<WorkspaceDescriptor> {
   const saved = await withLock(async () => {
-    const records = await readAllRaw();
+    const records = await readAllRawUnlocked();
     const normalized: WorkspaceRecord = {
       ...record,
       folderName: resolveRecordFolderName(record),
       artifactDir: resolveRecordArtifactDir(record),
     };
     const existingIndex = records.findIndex((w) => w.id === normalized.id);
+    if (options?.createOnly && existingIndex >= 0) {
+      throw new DuplicateWorkspaceError(`Workspace id "${normalized.id}" already exists.`);
+    }
+    if (options?.createOnly || existingIndex === -1) {
+      const normalizedName = normalizeWorkspaceKey(normalized.name);
+      const normalizedFolder = normalizeWorkspaceKey(normalized.folderName ?? "");
+      const conflict = records.find(
+        (w) =>
+          w.id !== normalized.id &&
+          (normalizeWorkspaceKey(w.name) === normalizedName ||
+            normalizeWorkspaceKey(resolveRecordFolderName(w)) === normalizedFolder),
+      );
+      if (conflict) {
+        throw new DuplicateWorkspaceError(
+          `A workspace named "${normalized.name}" already exists.`,
+        );
+      }
+    }
     let stored: WorkspaceRecord;
     if (existingIndex >= 0) {
       stored = { ...normalized, updatedAt: new Date().toISOString() };
@@ -337,9 +369,13 @@ export async function saveWorkspaceRecord(record: WorkspaceRecord): Promise<Work
   return sanitizeWorkspaceRecord(saved);
 }
 
+export async function createWorkspaceRecord(record: WorkspaceRecord): Promise<WorkspaceDescriptor> {
+  return saveWorkspaceRecord(record, { createOnly: true });
+}
+
 export async function removeWorkspaceRecord(id: string): Promise<boolean> {
   return withLock(async () => {
-    const records = await readAllRaw();
+    const records = await readAllRawUnlocked();
     const initialLen = records.length;
     const filtered = records.filter((w) => w.id !== id);
     if (filtered.length === initialLen) return false;

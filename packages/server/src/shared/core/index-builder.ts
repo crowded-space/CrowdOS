@@ -1,5 +1,5 @@
 import { eq, and, gt, sql } from "drizzle-orm";
-import { getDb } from "../config/database.js";
+import { getDb, isDatabaseConfigured, resolveTier } from "../config/database.js";
 import { channelIndex, agents, channels, messages } from "../../db/schema.js";
 import type { EventBroker } from "../../event-broker/event-broker-gate.js";
 import { LibrarianRuntime, deltaIndexEnabled } from "./librarian-runtime.js";
@@ -8,12 +8,19 @@ const librarianRuntime = new LibrarianRuntime();
 
 const STALE_DRIFT_THRESHOLD = 10;
 
+function isLocalIndexTier(): boolean {
+  const url = process.env.DATABASE_URL?.trim();
+  if (!url || !isDatabaseConfigured()) return true;
+  return resolveTier({ databaseUrl: url }).tier === "local";
+}
+
 export class IndexBuilder {
   /**
    * Increments the new message count for a channel.
    * If the index record doesn't exist, it creates one.
    */
   static async incrementMessageCount(channelId: string): Promise<void> {
+    if (isLocalIndexTier()) return;
     const db = getDb();
     // Validate that the channel exists to satisfy foreign key constraints
     const chan = await db.query.channels.findFirst({
@@ -40,6 +47,7 @@ export class IndexBuilder {
    * at the stale threshold so large channels cost a handful of rows to scan.
    */
   private static async pendingDeltaCount(channelId: string, lastSeq: number | null | undefined): Promise<number> {
+    if (isLocalIndexTier()) return 0;
     const db = getDb();
     const rows = await db.query.messages.findMany({
       where:
@@ -62,6 +70,7 @@ export class IndexBuilder {
    * legacy messageCountSinceIndex drift counter.
    */
   static async reindexStaleChannels(broker: EventBroker): Promise<void> {
+    if (isLocalIndexTier()) return;
     const db = getDb();
 
     // Find Librarian Agent profile

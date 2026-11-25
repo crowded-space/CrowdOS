@@ -42,7 +42,7 @@ export const createChannelSchema = z.object({
 
 export const updateChannelSchema = z.object({
   categoryId: z.string().nullable().optional(),
-  name: z.string().optional(),
+  name: z.string().trim().min(1).max(100).optional(),
   /** Optional topic line; null clears it. */
   description: z.string().max(500).nullable().optional(),
   type: channelTypeSchema.optional(),

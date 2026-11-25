@@ -5,6 +5,21 @@ import { messageGate } from "../messages/message-gate.js";
 import { authGate } from "../shared/auth/auth-gate.js";
 import { MentionParser } from "../shared/core/mention-parser.js";
 
+const safeIdParamSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .refine((value) => !/[/\\]|\.\.|\0/.test(value), "Invalid identifier");
+
+const channelIdParamsSchema = z.object({
+  channelId: safeIdParamSchema,
+});
+
+const threadIdParamsSchema = z.object({
+  threadId: safeIdParamSchema,
+});
+
 const createThreadSchema = z.object({
   parentMessageId: z.string().nullable().optional(),
   title: z.string().max(200).nullable().optional(),
@@ -16,6 +31,13 @@ const createThreadSchema = z.object({
 const updateThreadSchema = z.object({
   title: z.string().max(200).nullable().optional(),
   status: z.enum(["active", "archived", "expired"]).optional(),
+});
+
+const createThreadMessageSchema = z.object({
+  content: z.string().trim().min(1, "content required").max(32_000),
+  authorId: z.string().trim().min(1).max(200).optional(),
+  authorName: z.string().trim().min(1).max(200).optional(),
+  authorTag: z.string().max(100).optional(),
 });
 
 const mentionParser = new MentionParser();
@@ -47,7 +69,10 @@ export async function threadRoutes(app: FastifyInstance) {
   const sweepPreHandler = process.env.WORKSPACE_ADMIN_TOKEN ? authGate.requireAdmin : undefined;
 
   // GET /api/channels/:channelId/threads
-  app.get<{ Params: { channelId: string }; Querystring: z.infer<typeof listThreadsQuerySchema> }>("/api/channels/:channelId/threads", { schema: { querystring: listThreadsQuerySchema } }, async (request, reply) => {
+  app.get<{ Params: z.infer<typeof channelIdParamsSchema>; Querystring: z.infer<typeof listThreadsQuerySchema> }>(
+    "/api/channels/:channelId/threads",
+    { schema: { params: channelIdParamsSchema, querystring: listThreadsQuerySchema } },
+    async (request, reply) => {
     const { channelId } = request.params;
     const includeArchived = request.query.includeArchived === "true";
     const limit = request.query.limit;
@@ -57,7 +82,10 @@ export async function threadRoutes(app: FastifyInstance) {
   });
 
   // POST /api/channels/:channelId/threads
-  app.post<{ Params: { channelId: string }; Body: z.infer<typeof createThreadSchema> }>("/api/channels/:channelId/threads", { schema: { body: createThreadSchema } }, async (request, reply) => {
+  app.post<{ Params: z.infer<typeof channelIdParamsSchema>; Body: z.infer<typeof createThreadSchema> }>(
+    "/api/channels/:channelId/threads",
+    { schema: { params: channelIdParamsSchema, body: createThreadSchema } },
+    async (request, reply) => {
     const { channelId } = request.params;
     const result = await threadGate.create({ channelId, ...request.body }, threadContext(request));
     if ((result as any).error) return reply.status(404).send({ error: "Not Found", message: (result as any).error });
@@ -65,14 +93,20 @@ export async function threadRoutes(app: FastifyInstance) {
   });
 
   // GET /api/threads/:threadId
-  app.get<{ Params: { threadId: string } }>("/api/threads/:threadId", async (request, reply) => {
+  app.get<{ Params: z.infer<typeof threadIdParamsSchema> }>(
+    "/api/threads/:threadId",
+    { schema: { params: threadIdParamsSchema } },
+    async (request, reply) => {
     const t = await threadGate.get(request.params.threadId, threadContext(request));
     if (!t) return reply.status(404).send({ error: "Not Found", message: "Thread not found" });
     return t;
   });
 
   // PATCH /api/threads/:threadId
-  app.patch<{ Params: { threadId: string }; Body: z.infer<typeof updateThreadSchema> }>("/api/threads/:threadId", { schema: { body: updateThreadSchema } }, async (request, reply) => {
+  app.patch<{ Params: z.infer<typeof threadIdParamsSchema>; Body: z.infer<typeof updateThreadSchema> }>(
+    "/api/threads/:threadId",
+    { schema: { params: threadIdParamsSchema, body: updateThreadSchema } },
+    async (request, reply) => {
     const result = await threadGate.update(request.params.threadId, request.body, threadContext(request));
     if ((result as any).notFound) return reply.status(404).send({ error: "Not Found", message: "Thread not found" });
     // THR-006: guarded lifecycle — illegal moves are 409, not silent writes.
@@ -83,14 +117,20 @@ export async function threadRoutes(app: FastifyInstance) {
   });
 
   // DELETE /api/threads/:threadId
-  app.delete<{ Params: { threadId: string } }>("/api/threads/:threadId", async (request, reply) => {
+  app.delete<{ Params: z.infer<typeof threadIdParamsSchema> }>(
+    "/api/threads/:threadId",
+    { schema: { params: threadIdParamsSchema } },
+    async (request, reply) => {
     const result = await threadGate.delete(request.params.threadId, threadContext(request));
     if ((result as any).notFound) return reply.status(404).send({ error: "Not Found", message: "Thread not found" });
     return { success: true };
   });
 
   // GET /api/threads/:threadId/messages
-  app.get<{ Params: { threadId: string }; Querystring: z.infer<typeof threadMessagesQuerySchema> }>("/api/threads/:threadId/messages", { schema: { querystring: threadMessagesQuerySchema } }, async (request, reply) => {
+  app.get<{ Params: z.infer<typeof threadIdParamsSchema>; Querystring: z.infer<typeof threadMessagesQuerySchema> }>(
+    "/api/threads/:threadId/messages",
+    { schema: { params: threadIdParamsSchema, querystring: threadMessagesQuerySchema } },
+    async (request, reply) => {
     const limit = request.query.limit;
     const before = request.query.before ?? null;
     const result = await threadGate.getMessages(request.params.threadId, { limit, before }, threadContext(request));
@@ -99,7 +139,10 @@ export async function threadRoutes(app: FastifyInstance) {
   });
 
   // POST /api/threads/:threadId/messages  — temporary sub-session main Session channel stays main, thread inherits channel mount
-  app.post<{ Params: { threadId: string }; Body: { content: string; authorId?: string; authorName?: string; authorTag?: string } }>("/api/threads/:threadId/messages", async (request, reply) => {
+  app.post<{ Params: z.infer<typeof threadIdParamsSchema>; Body: z.infer<typeof createThreadMessageSchema> }>(
+    "/api/threads/:threadId/messages",
+    { schema: { params: threadIdParamsSchema, body: createThreadMessageSchema } },
+    async (request, reply) => {
     const context = threadContext(request);
     const thread = await threadGate.get(request.params.threadId, context);
     if (!thread) return reply.status(404).send({ error: "Not Found", message: "Thread not found" });
@@ -109,8 +152,7 @@ export async function threadRoutes(app: FastifyInstance) {
     if (thread.status !== "active") {
       return reply.status(409).send({ error: "Conflict", message: `Thread is ${thread.status}; new messages are not accepted` });
     }
-    const content = request.body.content?.trim();
-    if (!content) return reply.status(400).send({ error: "Bad Request", message: "content required" });
+    const content = request.body.content;
     const mentions = await mentionParser.parseMentions(content);
     const authorId = request.body.authorId ?? "local-user";
     const authorName = request.body.authorName ?? "User";

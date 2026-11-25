@@ -147,7 +147,7 @@ Worker processes (bullmq mode) MUST NOT claim the log as durable cross-process h
 ## Failure + Resume
 - Torn/partial trailing line: skipped by the reader; the next append writes the missing newline first so the following record survives (`local-file.ts:terminateTornTail`).
 - Append failure (unwritable dir, disk error): counted in `eventLogStats.failed`, warned, and swallowed — live delivery and runs are unaffected (`event-log-service.ts`).
-- Counter lost or reset independently of the log: `allocateEventSeq` floors the counter to the file head once per channel per process, so seqs cannot be reissued and `afterSeq` cannot silently start skipping (`event-local-store.ts`).
+- Counter lost or reset independently of the log: `allocateEventSeq` floors the counter from `eventHeadSeq` ONLY when `!flooredChannels.has(key)` (before adding `key` to `flooredChannels`), scanning the log at most once per channel per process (`event-local-store.ts`).
 - No replay-after-restart of live sockets: nothing re-emits the log onto the bus. Recovery is the client's `afterSeq` pull plus the message refetch on channel switch.
 - Crash between seq reserve and append: a gap in `seq`. Harmless by construction (exclusive cursor); it does mean `seq` is NOT a count of events.
 

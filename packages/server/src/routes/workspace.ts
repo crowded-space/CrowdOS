@@ -3,7 +3,7 @@ import { z } from "zod";
 import { eq, sql } from "drizzle-orm";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { getDb, closeDatabaseConnection } from "../shared/config/database.js";
 import { localModeDegraded } from "../shared/core/local-mode-guard.js";
 import { env } from "../shared/config/env.js";
@@ -12,8 +12,10 @@ import {
   listWorkspaces,
   getWorkspaceRecord,
   getWorkspaceDescriptor,
+  createWorkspaceRecord,
   saveWorkspaceRecord,
   removeWorkspaceRecord,
+  DuplicateWorkspaceError,
   testWorkspaceDatabaseConnection,
   provisionWorkspaceDatabase,
   withProvisionLock,
@@ -138,7 +140,18 @@ const screenLockPinSchema = z.object({
 
 const clearScreenLockPinSchema = z.object({
   currentPin: z.string().optional(),
-}).optional();
+}).nullish();
+
+const databaseReloadSchema = z.object({
+  databaseUrl: z.string().trim().min(1, "Database URL is required"),
+});
+
+function timingSafeTokenEqual(provided: string | undefined, expected: string): boolean {
+  if (typeof provided !== "string" || provided.length === 0) return false;
+  const hashA = createHash("sha256").update(provided, "utf8").digest();
+  const hashB = createHash("sha256").update(expected, "utf8").digest();
+  return timingSafeEqual(hashA, hashB);
+}
 
 function resolveRequestDb(request: FastifyRequest) {
   const req = request as any;
@@ -264,7 +277,18 @@ export async function workspaceRoutes(app: FastifyInstance) {
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
-      await saveWorkspaceRecord(record);
+      try {
+        await createWorkspaceRecord(record);
+      } catch (err: any) {
+        if (err instanceof DuplicateWorkspaceError || err?.statusCode === 409) {
+          return reply.status(409).send({
+            statusCode: 409,
+            error: "Conflict",
+            message: err.message,
+          });
+        }
+        throw err;
+      }
       // ponytail: bounded mkdir — a stalled filesystem must degrade to
       // DB-backed creation, never wedge the request (filesystem lazily bootstraps).
       try {
@@ -443,8 +467,16 @@ export async function workspaceRoutes(app: FastifyInstance) {
 
       if (typeof databaseUrl === "string" && databaseUrl.trim()) {
         const trimmedUrl = databaseUrl.trim();
-        parseWorkspaceDatabaseUrl(trimmedUrl);
-        await testWorkspaceDatabaseConnection(trimmedUrl);
+        try {
+          parseWorkspaceDatabaseUrl(trimmedUrl);
+          await testWorkspaceDatabaseConnection(trimmedUrl);
+        } catch (err: any) {
+          return reply.status(400).send({
+            statusCode: 400,
+            error: "Bad Request",
+            message: `Invalid workspace database URL: ${err?.message ?? err}`,
+          });
+        }
         // SYNC-1: bind-time auto schema sync. A URL attached here must be
         // query-ready before the record points at it — a stale/partial schema
         // otherwise 500s every tenant-scoped read until something retries. A
@@ -654,7 +686,10 @@ export async function workspaceRoutes(app: FastifyInstance) {
   // POST /api/workspaces/:id/screen-lock - Set or update screen lock PIN
   app.post<{ Params: { id: string }; Body: z.infer<typeof screenLockPinSchema> }>(
     "/api/workspaces/:id/screen-lock",
-    { schema: { body: screenLockPinSchema } },
+    {
+      schema: { body: screenLockPinSchema },
+      config: { rateLimit: { max: 10, timeWindow: 60_000 } },
+    },
     async (request, reply) => {
       const { id } = request.params;
       const { pin, currentPin } = request.body;
@@ -674,9 +709,13 @@ export async function workspaceRoutes(app: FastifyInstance) {
   // DELETE /api/workspaces/:id/screen-lock - Clear screen lock PIN
   app.delete<{ Params: { id: string }; Body?: z.infer<typeof clearScreenLockPinSchema> }>(
     "/api/workspaces/:id/screen-lock",
+    {
+      schema: { body: clearScreenLockPinSchema },
+      config: { rateLimit: { max: 10, timeWindow: 60_000 } },
+    },
     async (request, reply) => {
       const { id } = request.params;
-      const currentPin = (request.body as any)?.currentPin;
+      const currentPin = request.body?.currentPin;
       try {
         const status = await clearScreenLockPin(id, currentPin);
         return status;
@@ -915,8 +954,9 @@ export async function workspaceRoutes(app: FastifyInstance) {
   });
 
   // POST /api/workspace/database - Single-DB hot-reload (legacy escape hatch)
-  app.post<{ Body: { databaseUrl: string } }>(
+  app.post<{ Body: z.infer<typeof databaseReloadSchema> }>(
     "/api/workspace/database",
+    { schema: { body: databaseReloadSchema } },
     async (request, reply) => {
       const allowMutation = process.env.ENABLE_DB_CONFIG_MUTATION === "true";
       const adminToken = process.env.WORKSPACE_ADMIN_TOKEN;
@@ -929,19 +969,20 @@ export async function workspaceRoutes(app: FastifyInstance) {
           message: "Database configuration mutation is disabled. Set ENABLE_DB_CONFIG_MUTATION=true and WORKSPACE_ADMIN_TOKEN to enable (admin only).",
         });
       }
-      if (providedToken !== adminToken) {
+      if (!timingSafeTokenEqual(providedToken, adminToken)) {
         return reply.status(401).send({ success: false, error: "Unauthorized", message: "Invalid admin token." });
       }
 
       const { databaseUrl: newUrl } = request.body;
 
       try {
-        const parsed = new URL(newUrl);
-        if (!["postgres:", "postgresql:"].includes(parsed.protocol)) {
-          return reply.status(400).send({ success: false, error: "Bad Request", message: "DATABASE_URL must be a postgres:// URL" });
-        }
-      } catch {
-        return reply.status(400).send({ success: false, error: "Bad Request", message: "Invalid DATABASE_URL format" });
+        parseWorkspaceDatabaseUrl(newUrl);
+      } catch (err: any) {
+        return reply.status(400).send({
+          success: false,
+          error: "Bad Request",
+          message: err?.message || "Invalid DATABASE_URL format",
+        });
       }
 
       const oldUrl = env.DATABASE_URL;

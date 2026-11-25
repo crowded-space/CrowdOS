@@ -95,32 +95,15 @@ function floorKey(workspaceId: string | null | undefined, channelId: string): st
  */
 export async function allocateEventSeq(channelId: string, workspaceId?: string | null): Promise<number> {
   const key = floorKey(workspaceId, channelId);
+  let floor = 0;
   if (!flooredChannels.has(key)) {
-    const head = await eventHeadSeq(channelId, workspaceId).catch(() => 0);
-    if (head > 0) {
-      await mutateJsonObject<number>(EVENT_SEQUENCES_FILE, (obj) => {
-        const current = typeof obj[channelId] === "number" ? (obj[channelId] as number) : 0;
-        obj[channelId] = Math.max(current, head);
-      }, workspaceId);
-    }
+    floor = await eventHeadSeq(channelId, workspaceId).catch(() => 0);
     flooredChannels.add(key);
   }
   let next = 0;
-  // EVT-06: the one-shot floor above misses mid-process counter resets
-  // (backup restore, manual copy). When already floored, compare the
-  // counter against the file head and re-floor if it fell behind — seqs
-  // must never be re-issued or afterSeq silently skips.
-  if (flooredChannels.has(key)) {
-    const head = await eventHeadSeq(channelId, workspaceId).catch(() => 0);
-    if (head > 0) {
-      await mutateJsonObject<number>(EVENT_SEQUENCES_FILE, (obj) => {
-        const current = typeof obj[channelId] === "number" ? (obj[channelId] as number) : 0;
-        if (current < head) obj[channelId] = head;
-      }, workspaceId);
-    }
-  }
   await mutateJsonObject<number>(EVENT_SEQUENCES_FILE, (obj) => {
-    const current = typeof obj[channelId] === "number" ? (obj[channelId] as number) : 0;
+    const rawCurrent = typeof obj[channelId] === "number" ? (obj[channelId] as number) : 0;
+    const current = floor > 0 ? Math.max(rawCurrent, floor) : rawCurrent;
     next = current + 1;
     obj[channelId] = next;
   }, workspaceId);

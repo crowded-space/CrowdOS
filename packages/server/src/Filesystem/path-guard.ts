@@ -31,25 +31,22 @@ export function normalizePath(inputPath: string): string {
  * Returns false if the path escapes the workspace boundary.
  */
 export function isPathSafe(inputPath: string): boolean {
-  const normalized = normalizePath(inputPath);
-
-  // Reject if it starts with ".." or contains "/../"
-  if (normalized.startsWith("..") || normalized.includes("/../")) {
-    return false;
-  }
-
   // Reject null bytes
   if (inputPath.includes("\0")) {
     return false;
   }
 
+  const normalized = normalizePath(inputPath);
+
+  // Reject if it escapes via ".."
+  if (normalized === ".." || normalized.startsWith("../") || normalized.includes("/../")) {
+    return false;
+  }
+
   // Reject absolute paths (drive letters on Windows, leading / on Unix)
-  if (/^[a-zA-Z]:/.test(inputPath) || inputPath.startsWith("/")) {
-    // Allow a single leading "/" since we strip it in normalizePath
-    const stripped = inputPath.replace(/^\/+/, "");
-    if (/^[a-zA-Z]:/.test(stripped)) {
-      return false;
-    }
+  const stripped = inputPath.replace(/^[\\/]+/, "");
+  if (/^[a-zA-Z]:/.test(inputPath) || /^[a-zA-Z]:/.test(stripped) || /^[a-zA-Z]:/.test(normalized)) {
+    return false;
   }
 
   return true;

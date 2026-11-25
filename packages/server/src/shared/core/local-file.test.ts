@@ -1,12 +1,17 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, promises as fsPromises, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   appendJsonlIfAbsentById,
   localStoreDirsForTests,
+  mutateJsonArray,
+  mutateJsonObject,
+  readJsonArray,
   readJsonl,
+  readJsonObject,
   setLocalStoreDirForTests,
+  writeFileAtomic,
 } from "./local-file.js";
 
 let dir: string;
@@ -112,5 +117,80 @@ describe("appendJsonlIfAbsentById", () => {
 
     expect(result.appended).toBe(true);
     expect(await readJsonl("channel-a", "workspace-a")).toEqual([result.row]);
+  });
+
+  it("populates the seen-ID set once and performs steady-state appends without re-scanning the file (BUG-07)", async () => {
+    const first = await appendJsonlIfAbsentById(
+      "channel-o1",
+      { id: "msg-0", channelId: "channel-o1", workspaceId: "ws-o1" },
+      "ws-o1",
+    );
+    expect(first.appended).toBe(true);
+
+    const readSpy = vi.spyOn(fsPromises, "readFile");
+    try {
+      for (let i = 1; i <= 10; i++) {
+        const res = await appendJsonlIfAbsentById(
+          "channel-o1",
+          { id: `msg-${i}`, channelId: "channel-o1", workspaceId: "ws-o1" },
+          "ws-o1",
+        );
+        expect(res.appended).toBe(true);
+      }
+
+      const jsonlReads = readSpy.mock.calls.filter((call) => String(call[0]).endsWith("channel-o1.jsonl"));
+      expect(jsonlReads).toHaveLength(0);
+
+      const dup = await appendJsonlIfAbsentById(
+        "channel-o1",
+        { id: "msg-5", channelId: "channel-o1", workspaceId: "ws-o1", extra: "ignored" },
+        "ws-o1",
+      );
+      expect(dup).toEqual({
+        appended: false,
+        row: { id: "msg-5", channelId: "channel-o1", workspaceId: "ws-o1" },
+      });
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+});
+
+describe("writeFileAtomic and locked JSON reads (BUG-05)", () => {
+  it("writes atomically and leaves no leftover .tmp files", async () => {
+    const target = join(dir, "atomic.json");
+    await writeFileAtomic(target, JSON.stringify({ ok: true }));
+    expect(existsSync(target)).toBe(true);
+    expect(readdirSync(dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it("serializes readJsonArray and readJsonObject against concurrent mutations without observing partial JSON", async () => {
+    const writers = Array.from({ length: 12 }, (_, idx) =>
+      mutateJsonArray<{ idx: number }>("items.json", (rows) => {
+        rows.push({ idx });
+      }, "ws-lock"),
+    );
+    const readers = Array.from({ length: 12 }, () =>
+      readJsonArray<{ idx: number }>("items.json", "ws-lock"),
+    );
+    const [, readResults] = await Promise.all([Promise.all(writers), Promise.all(readers)]);
+    for (const rows of readResults) {
+      expect(Array.isArray(rows)).toBe(true);
+    }
+    const finalArray = await readJsonArray<{ idx: number }>("items.json", "ws-lock");
+    expect(finalArray).toHaveLength(12);
+
+    await Promise.all([
+      ...Array.from({ length: 12 }, (_, idx) =>
+        mutateJsonObject<number>("counts.json", (obj) => {
+          obj[`k${idx}`] = idx;
+        }, "ws-lock"),
+      ),
+      ...Array.from({ length: 12 }, () => readJsonObject<number>("counts.json", "ws-lock")),
+    ]);
+    const finalObj = await readJsonObject<number>("counts.json", "ws-lock");
+    expect(Object.keys(finalObj)).toHaveLength(12);
+    const crowdosDir = localStoreDirsForTests("ws-lock").crowdos;
+    expect(readdirSync(crowdosDir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 });

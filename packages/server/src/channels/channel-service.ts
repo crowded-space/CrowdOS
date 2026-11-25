@@ -594,7 +594,17 @@ export async function getChannel(id: string, dbOverride?: any) {
   return (await localGetChannel(id)) ?? (await pgCatchNull(() => getDb().query.channels.findFirst({ where: eq(channels.id, id) })));
 }
 
-export async function updateChannel(id: string, body: UpdateChannelBody, dbOverride?: any) {
+function isProtectedGeneralChannel(channel: { name?: unknown }): boolean {
+  return String(channel?.name ?? "").trim().toLowerCase() === "general";
+}
+
+export async function updateChannel(
+  id: string,
+  body: UpdateChannelBody,
+  dbOverride?: any,
+  workspaceId?: string | null,
+) {
+  const scopedWorkspaceId = typeof workspaceId === "string" && workspaceId.trim() ? workspaceId.trim() : null;
   if (dbOverride) {
   try {
     const db = dbOverride;
@@ -603,6 +613,17 @@ export async function updateChannel(id: string, body: UpdateChannelBody, dbOverr
       (body as any).categoryId ? categoryExists((body as any).categoryId, db) : Promise.resolve(true),
     ]);
     if (!existing) return { notFound: true } as const;
+    if (scopedWorkspaceId && existing.workspaceId !== scopedWorkspaceId) {
+      return { forbidden: true } as const;
+    }
+    if ((body as any).name !== undefined && !String((body as any).name).trim()) {
+      return isProtectedGeneralChannel(existing)
+        ? ({ conflictGeneral: true } as const)
+        : ({ error: "invalid_name" } as const);
+    }
+    if (isProtectedGeneralChannel(existing) && (body as any).type === "archived") {
+      return { conflictGeneral: true } as const;
+    }
     if ((body as any).categoryId && !categoryOk) {
       return { error: "category", categoryId: (body as any).categoryId } as const;
     }
@@ -631,8 +652,19 @@ export async function updateChannel(id: string, body: UpdateChannelBody, dbOverr
 
   const existing = await getChannel(id);
   if (!existing) return { notFound: true } as const;
+  if (scopedWorkspaceId && existing.workspaceId !== scopedWorkspaceId) {
+    return { forbidden: true } as const;
+  }
   const patch = body as any;
-  if (patch.categoryId && !(await categoryExists(patch.categoryId))) {
+  if (patch.name !== undefined && !String(patch.name).trim()) {
+    return isProtectedGeneralChannel(existing)
+      ? ({ conflictGeneral: true } as const)
+      : ({ error: "invalid_name" } as const);
+  }
+  if (isProtectedGeneralChannel(existing) && patch.type === "archived") {
+    return { conflictGeneral: true } as const;
+  }
+  if (patch.categoryId && !(await categoryExists(patch.categoryId, undefined, existing.workspaceId ?? scopedWorkspaceId))) {
     return { error: "category", categoryId: patch.categoryId } as const;
   }
   // CHN-001: renames need the same duplicate-name guard as creates.
@@ -698,7 +730,7 @@ export async function updateChannel(id: string, body: UpdateChannelBody, dbOverr
       }
       await db.update(channels).set(updateData).where(eq(channels.id, id));
     },
-    localWrite: () => localUpdateChannel(id, patch),
+    localWrite: () => localUpdateChannel(id, patch, scopedWorkspaceId),
   });
 }
 
@@ -831,13 +863,17 @@ export async function updateChannelSettings(channelId: string, patch: ChannelSet
   return { settings } as const;
 }
 
-export async function deleteChannel(id: string, dbOverride?: any) {
+export async function deleteChannel(id: string, dbOverride?: any, workspaceId?: string | null) {
+  const scopedWorkspaceId = typeof workspaceId === "string" && workspaceId.trim() ? workspaceId.trim() : null;
   if (dbOverride) {
     try {
     const db = dbOverride;
     const existing = await getChannel(id, db);
     if (!existing) return { notFound: true } as const;
-    if (existing.categoryId === null && existing.name.toLowerCase() === "general") {
+    if (scopedWorkspaceId && existing.workspaceId !== scopedWorkspaceId) {
+      return { forbidden: true } as const;
+    }
+    if (isProtectedGeneralChannel(existing)) {
       return { conflictGeneral: true } as const;
     }
     const deleted = await db
@@ -854,7 +890,10 @@ export async function deleteChannel(id: string, dbOverride?: any) {
   }
   const existing = await getChannel(id);
   if (!existing) return { notFound: true } as const;
-  if (existing.categoryId === null && String(existing.name).toLowerCase() === "general") {
+  if (scopedWorkspaceId && existing.workspaceId !== scopedWorkspaceId) {
+    return { forbidden: true } as const;
+  }
+  if (isProtectedGeneralChannel(existing)) {
     return { conflictGeneral: true } as const;
   }
   const ctx = await tierContextFor(existing.workspaceId ?? null);
@@ -868,7 +907,7 @@ export async function deleteChannel(id: string, dbOverride?: any) {
       const db = getDb();
       await db.delete(channels).where(eq(channels.id, id));
     },
-    localWrite: () => localDeleteChannel(id),
+    localWrite: () => localDeleteChannel(id, scopedWorkspaceId),
   });
 }
 
@@ -890,7 +929,16 @@ export async function seedLocalChannelPresets(workspaceId: string): Promise<{ ca
   let category = (await localListCategoriesWithChannels({ workspaceId: ws }))
     .find((c: any) => String(c.name).trim().toLowerCase() === "general") ?? null;
   if (!category) {
-    category = await localCreateCategory({ name: "General", workspaceId: ws, createdBy: "system", position: 0 });
+    const createdCategory = await localCreateCategory({ name: "General", workspaceId: ws, createdBy: "system", position: 0 });
+    if (createdCategory && "error" in createdCategory && createdCategory.error === "duplicate_name") {
+      category = (await localListCategoriesWithChannels({ workspaceId: ws }))
+        .find((c: any) => String(c.name).trim().toLowerCase() === "general") ?? null;
+    } else {
+      category = createdCategory;
+    }
+  }
+  if (!category) {
+    throw new Error(`seedLocalChannelPresets: failed to resolve General category for workspace ${ws}`);
   }
   const channel =
     (await localGetChannelByName("general", category.id, ws)) ??

@@ -3,14 +3,15 @@
 //
 // These tests exercise the real files on disk (no mocks): the log's whole point
 // is that it survives a process, so an in-memory fake would prove nothing.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, promises as fsPromises, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { localStoreDirsForTests, setLocalStoreDirForTests } from "../shared/core/local-file.js";
 import { EventBroker } from "../event-broker/event-broker-gate.js";
 import { eventsGate, resetEventSeqFloorForTests, resetEventLogStatsForTests } from "./events-gate.js";
+import { allocateEventSeq } from "./event-local-store.js";
 import { isEphemeralEventType, shouldLogEvent } from "./event-classification.js";
 
 let dir: string;
@@ -286,5 +287,30 @@ describe("ephemeral classification", () => {
     expect(eventsGate.stats.failed).toBeGreaterThanOrEqual(1);
     setLocalStoreDirForTests(dir);
     rmSync(blockedRoot, { recursive: true, force: true });
+  });
+
+  it("floors event seq from the existing log at most once per channel per process", async () => {
+    mkdirSync(eventsDir("ws-floor"), { recursive: true });
+    writeFileSync(
+      eventFile("ch-floor", "ws-floor"),
+      [
+        JSON.stringify({ seq: 4, eventId: "e4", type: "agent:status", channelId: "ch-floor", workspaceId: "ws-floor", createdAt: new Date().toISOString(), ts: 1 }),
+        JSON.stringify({ seq: 7, eventId: "e7", type: "agent:status", channelId: "ch-floor", workspaceId: "ws-floor", createdAt: new Date().toISOString(), ts: 2 }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    const readSpy = vi.spyOn(fsPromises, "readFile");
+    try {
+      const seqs: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        seqs.push(await allocateEventSeq("ch-floor", "ws-floor"));
+      }
+      expect(seqs).toEqual([8, 9, 10, 11, 12]);
+      const logReads = readSpy.mock.calls.filter((call) => String(call[0]).endsWith("ch-floor.jsonl"));
+      expect(logReads).toHaveLength(1);
+    } finally {
+      readSpy.mockRestore();
+    }
   });
 });

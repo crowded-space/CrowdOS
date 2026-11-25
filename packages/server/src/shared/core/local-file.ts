@@ -20,6 +20,7 @@
 // workspace-registry withLock). Multi-process writers (api+worker) need PG;
 // local mode is inline single-process (desktop default).
 
+import { randomUUID } from "node:crypto";
 import { existsSync, promises as fs, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -39,6 +40,7 @@ let testDirOverride: string | null = null;
 export function setLocalStoreDirForTests(dir: string | null): void {
   testDirOverride = dir ? resolve(dir) : null;
   folderCache.clear();
+  seenJsonlIds.clear();
 }
 
 /** M-10: true only when tests pinned a temp store dir (not mere VITEST env). */
@@ -263,17 +265,49 @@ export async function findWorkspaceIdForChannelLog(
 }
 
 const chains = new Map<string, Promise<unknown>>();
+const seenJsonlIds = new Map<string, Set<string>>();
 
 function withFileLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const prev = chains.get(key) ?? Promise.resolve();
   const next = prev.then(fn, fn);
-  chains.set(key, next.then(() => undefined, () => undefined));
+  const tail = next.then(() => undefined, () => undefined).finally(() => {
+    if (chains.get(key) === tail) chains.delete(key);
+  });
+  chains.set(key, tail);
   return next;
 }
 
 /** Public mutex for file-level read-modify-write outside the JSON helpers. */
 export function withStoreLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return withFileLock(key, fn);
+}
+
+/**
+ * Write `content` to a PID+UUID sibling temp file and atomically rename over `filePath`.
+ * Retries briefly on Windows `EPERM`/`EACCES` lock contention and cleans up `.tmp` on failure.
+ */
+export async function writeFileAtomic(filePath: string, content: string): Promise<void> {
+  await fs.mkdir(dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  let renamed = false;
+  try {
+    await fs.writeFile(tmpPath, content, "utf8");
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fs.rename(tmpPath, filePath);
+        renamed = true;
+        return;
+      } catch (err: any) {
+        const retryable = err?.code === "EPERM" || err?.code === "EACCES";
+        if (!retryable || attempt >= 4) throw err;
+        await new Promise((r) => setTimeout(r, 10 * (attempt + 1)));
+      }
+    }
+  } finally {
+    if (!renamed) {
+      await fs.rm(tmpPath, { force: true }).catch(() => {});
+    }
+  }
 }
 
 async function readText(path: string): Promise<string | null> {
@@ -301,8 +335,7 @@ export async function readJsonFile<T>(absolutePath: string): Promise<T | null> {
 /** Locked write of a JSON file by absolute path (mkdir -p first). */
 export async function writeJsonFile(absolutePath: string, value: unknown): Promise<void> {
   await withFileLock(`file:${absolutePath}`, async () => {
-    await fs.mkdir(dirname(absolutePath), { recursive: true });
-    await fs.writeFile(absolutePath, JSON.stringify(value, null, 2), "utf8");
+    await writeFileAtomic(absolutePath, JSON.stringify(value, null, 2));
   });
 }
 
@@ -330,9 +363,12 @@ export async function listJsonFileNames(dir: string): Promise<string[]> {
 
 // ─── Workspace-scoped JSON helpers ───────────────────────────────────
 
-/** Read a JSON array file; missing/corrupt reads as [] (registry parity). */
-export async function readJsonArray<T>(name: string, workspaceId?: string | null): Promise<T[]> {
-  const raw = await readText(join(resolveLocalStoreDir(workspaceId), name));
+function jsonStoreFilePath(name: string, workspaceId?: string | null): string {
+  return resolve(join(resolveLocalStoreDir(workspaceId), name));
+}
+
+async function readJsonArrayUnlocked<T>(filePath: string): Promise<T[]> {
+  const raw = await readText(filePath);
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
@@ -342,26 +378,29 @@ export async function readJsonArray<T>(name: string, workspaceId?: string | null
   }
 }
 
+/** Read a JSON array file; missing/corrupt reads as [] (registry parity). */
+export async function readJsonArray<T>(name: string, workspaceId?: string | null): Promise<T[]> {
+  const filePath = jsonStoreFilePath(name, workspaceId);
+  return withFileLock(filePath, () => readJsonArrayUnlocked<T>(filePath));
+}
+
 /** Locked read-modify-write over a workspace's JSON array file. */
 export async function mutateJsonArray<T>(
   name: string,
   fn: (rows: T[]) => T[] | void,
   workspaceId?: string | null,
 ): Promise<T[]> {
-  return withFileLock(`json:${workspaceId ?? DEFAULT_WORKSPACE_SCOPE}:${name}`, async () => {
-    const dir = resolveLocalStoreDir(workspaceId);
-    await fs.mkdir(dir, { recursive: true });
-    const rows = await readJsonArray<T>(name, workspaceId);
+  const filePath = jsonStoreFilePath(name, workspaceId);
+  return withFileLock(filePath, async () => {
+    const rows = await readJsonArrayUnlocked<T>(filePath);
     const next = fn(rows) ?? rows;
-    await fs.mkdir(join(dir, name, ".."), { recursive: true });
-    await fs.writeFile(join(dir, name), JSON.stringify(next, null, 2), "utf8");
+    await writeFileAtomic(filePath, JSON.stringify(next, null, 2));
     return next;
   });
 }
 
-/** Read a JSON object file; missing/corrupt reads as {}. */
-export async function readJsonObject<V>(name: string, workspaceId?: string | null): Promise<Record<string, V>> {
-  const raw = await readText(join(resolveLocalStoreDir(workspaceId), name));
+async function readJsonObjectUnlocked<V>(filePath: string): Promise<Record<string, V>> {
+  const raw = await readText(filePath);
   if (!raw) return {};
   try {
     const parsed = JSON.parse(raw);
@@ -373,19 +412,23 @@ export async function readJsonObject<V>(name: string, workspaceId?: string | nul
   }
 }
 
+/** Read a JSON object file; missing/corrupt reads as {}. */
+export async function readJsonObject<V>(name: string, workspaceId?: string | null): Promise<Record<string, V>> {
+  const filePath = jsonStoreFilePath(name, workspaceId);
+  return withFileLock(filePath, () => readJsonObjectUnlocked<V>(filePath));
+}
+
 /** Locked read-modify-write over a workspace's JSON object file. */
 export async function mutateJsonObject<V>(
   name: string,
   fn: (obj: Record<string, V>) => Record<string, V> | void,
   workspaceId?: string | null,
 ): Promise<Record<string, V>> {
-  return withFileLock(`json:${workspaceId ?? DEFAULT_WORKSPACE_SCOPE}:${name}`, async () => {
-    const dir = resolveLocalStoreDir(workspaceId);
-    await fs.mkdir(dir, { recursive: true });
-    const obj = await readJsonObject<V>(name, workspaceId);
+  const filePath = jsonStoreFilePath(name, workspaceId);
+  return withFileLock(filePath, async () => {
+    const obj = await readJsonObjectUnlocked<V>(filePath);
     const next = fn(obj) ?? obj;
-    await fs.mkdir(join(dir, name, ".."), { recursive: true });
-    await fs.writeFile(join(dir, name), JSON.stringify(next, null, 2), "utf8");
+    await writeFileAtomic(filePath, JSON.stringify(next, null, 2));
     return next;
   });
 }
@@ -433,6 +476,54 @@ async function withJsonlFileLock<T>(
   });
 }
 
+function isSharedStoreOverride(): boolean {
+  return !testDirOverride && Boolean(process.env.CROWDOS_LOCALSTORE_DIR?.trim());
+}
+
+function jsonlScopeOf(workspaceId?: string | null): string {
+  return workspaceId?.trim() || DEFAULT_WORKSPACE_SCOPE;
+}
+
+function jsonlSeenCacheKey(file: string, sharedOverride: boolean): string {
+  return `${sharedOverride ? "shared" : "scoped"}:${file}`;
+}
+
+function jsonlSeenEntryKey(channelId: string, id: string, scope: string | null): string {
+  return JSON.stringify(scope === null ? [channelId, id] : [scope, channelId, id]);
+}
+
+async function loadSeenJsonlIds(file: string, sharedOverride: boolean): Promise<Set<string>> {
+  const rows = await readJsonlLinesFromFile(file);
+  const seen = new Set<string>();
+  for (const candidate of rows) {
+    if (typeof candidate.id !== "string" || candidate.id.length === 0) continue;
+    if (typeof candidate.channelId !== "string" || candidate.channelId.length === 0) continue;
+    const scope = sharedOverride
+      ? (typeof candidate.workspaceId === "string" && candidate.workspaceId.trim()
+          ? candidate.workspaceId.trim()
+          : DEFAULT_WORKSPACE_SCOPE)
+      : null;
+    seen.add(jsonlSeenEntryKey(candidate.channelId, candidate.id, scope));
+  }
+  return seen;
+}
+
+function recordSeenJsonlRow(file: string, row: Record<string, unknown>): void {
+  if (typeof row.id !== "string" || row.id.length === 0) return;
+  if (typeof row.channelId !== "string" || row.channelId.length === 0) return;
+  const scopedSet = seenJsonlIds.get(jsonlSeenCacheKey(file, false));
+  if (scopedSet) {
+    scopedSet.add(jsonlSeenEntryKey(row.channelId, row.id, null));
+  }
+  const sharedSet = seenJsonlIds.get(jsonlSeenCacheKey(file, true));
+  if (sharedSet) {
+    const scope = typeof row.workspaceId === "string" && row.workspaceId.trim()
+      ? row.workspaceId.trim()
+      : DEFAULT_WORKSPACE_SCOPE;
+    sharedSet.add(jsonlSeenEntryKey(row.channelId, row.id, scope));
+  }
+}
+
 async function appendJsonlLine(
   dirName: string,
   channelId: string,
@@ -441,6 +532,9 @@ async function appendJsonlLine(
 ): Promise<void> {
   await withJsonlFileLock(dirName, channelId, opts, async (file) => {
     await fs.appendFile(file, JSON.stringify(row) + "\n", "utf8");
+    if (dirName === "messages") {
+      recordSeenJsonlRow(file, row);
+    }
   });
 }
 
@@ -462,14 +556,8 @@ async function terminateTornTail(file: string): Promise<void> {
   }
 }
 
-/** Read all JSON lines for a channel; missing file reads as []. */
-async function readJsonlLines(
-  dirName: string,
-  channelId: string,
-  workspaceId?: string | null,
-): Promise<Array<Record<string, unknown>>> {
-  const safe = safeChannelFileId(channelId);
-  const raw = await readText(join(resolveLocalStoreDir(workspaceId), dirName, `${safe}.jsonl`));
+async function readJsonlLinesFromFile(filePath: string): Promise<Array<Record<string, unknown>>> {
+  const raw = await readText(filePath);
   if (!raw) return [];
   const rows: Array<Record<string, unknown>> = [];
   for (const line of raw.split("\n")) {
@@ -483,6 +571,16 @@ async function readJsonlLines(
     }
   }
   return rows;
+}
+
+/** Read all JSON lines for a channel; missing file reads as []. */
+async function readJsonlLines(
+  dirName: string,
+  channelId: string,
+  workspaceId?: string | null,
+): Promise<Array<Record<string, unknown>>> {
+  const safe = safeChannelFileId(channelId);
+  return readJsonlLinesFromFile(join(resolveLocalStoreDir(workspaceId), dirName, `${safe}.jsonl`));
 }
 
 /** Append one JSON line to messages/<channelId>.jsonl (locked). */
@@ -514,10 +612,18 @@ export async function appendJsonlIfAbsentByIdWithFactory(
     throw new TypeError("JSONL id must be a non-empty string");
   }
   return withJsonlFileLock("messages", channelId, { workspaceId }, async (file) => {
-    const sharedOverride = !testDirOverride && Boolean(process.env.CROWDOS_LOCALSTORE_DIR?.trim());
-    const targetScope = workspaceId?.trim() || DEFAULT_WORKSPACE_SCOPE;
-    const existing = (await readJsonlLines("messages", channelId, workspaceId))
-      .find((candidate) => {
+    const sharedOverride = isSharedStoreOverride();
+    const targetScope = jsonlScopeOf(workspaceId);
+    const cacheKey = jsonlSeenCacheKey(file, sharedOverride);
+    let seen = seenJsonlIds.get(cacheKey);
+    if (!seen) {
+      seen = await loadSeenJsonlIds(file, sharedOverride);
+      seenJsonlIds.set(cacheKey, seen);
+    }
+
+    const entryKey = jsonlSeenEntryKey(channelId, id, sharedOverride ? targetScope : null);
+    if (seen.has(entryKey)) {
+      const existing = (await readJsonlLinesFromFile(file)).find((candidate) => {
         if (candidate.id !== id || candidate.channelId !== channelId) return false;
         if (!sharedOverride) return true;
         const candidateScope =
@@ -526,7 +632,9 @@ export async function appendJsonlIfAbsentByIdWithFactory(
             : DEFAULT_WORKSPACE_SCOPE;
         return candidateScope === targetScope;
       });
-    if (existing) return { appended: false, row: existing };
+      if (existing) return { appended: false, row: existing };
+      seen.delete(entryKey);
+    }
 
     const row = await createRow();
     if (typeof row.id !== "string" || row.id.length === 0 || row.id !== id) {
@@ -538,7 +646,10 @@ export async function appendJsonlIfAbsentByIdWithFactory(
     await terminateTornTail(file);
     const serialized = JSON.stringify(row);
     await fs.appendFile(file, serialized + "\n", "utf8");
-    return { appended: true, row: JSON.parse(serialized) as Record<string, unknown> };
+    const persisted = JSON.parse(serialized) as Record<string, unknown>;
+    seen.add(entryKey);
+    recordSeenJsonlRow(file, persisted);
+    return { appended: true, row: persisted };
   });
 }
 
@@ -550,7 +661,7 @@ export async function mutateJsonlRows(
   mutate: (row: Record<string, unknown>) => Record<string, unknown>,
 ): Promise<number> {
   return withJsonlFileLock("messages", channelId, { workspaceId, repairTornTail: true }, async (file) => {
-    const rows = await readJsonlLines("messages", channelId, workspaceId);
+    const rows = await readJsonlLinesFromFile(file);
     let changed = 0;
     const updated = rows.map((row) => {
       if (!predicate(row)) return row;
@@ -558,7 +669,7 @@ export async function mutateJsonlRows(
       return mutate(row);
     });
     if (changed > 0) {
-      await fs.writeFile(file, updated.map((row) => JSON.stringify(row)).join("\n") + "\n", "utf8");
+      await writeFileAtomic(file, updated.map((row) => JSON.stringify(row)).join("\n") + "\n");
     }
     return changed;
   });

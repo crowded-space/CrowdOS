@@ -186,7 +186,13 @@ export async function localCreateCategory(input: {
   // instead of throwing, so the route maps it instead of 500.
   let duplicate = false;
   await mutateJsonArray<LocalCategoryRow>(CATEGORIES_FILE, (rows) => {
-    if (rows.some((r) => r.name.trim().toLowerCase() === input.name.trim().toLowerCase())) {
+    if (
+      rows.some(
+        (r) =>
+          (!r.workspaceId || r.workspaceId === workspaceId) &&
+          r.name.trim().toLowerCase() === input.name.trim().toLowerCase(),
+      )
+    ) {
       duplicate = true;
       return;
     }
@@ -315,6 +321,10 @@ export async function localCategoryExists(categoryId: string, workspaceId?: stri
   return (await localGetCategory(categoryId, workspaceId)) !== null;
 }
 
+function isProtectedGeneralChannel(channel: { name?: unknown }): boolean {
+  return String(channel?.name ?? "").trim().toLowerCase() === "general";
+}
+
 export async function localCreateChannel(input: {
   id?: string;
   name: string;
@@ -340,16 +350,6 @@ export async function localCreateChannel(input: {
       return { error: "category", categoryId: input.categoryId };
     }
   }
-  const rows = await readJsonArray<LocalChannelRow>(CHANNELS_FILE, workspaceId);
-  // CHN-003: archived-excluded, matching the service-level scan. Archived
-  // names are reusable; recreating after archive succeeds on both tiers.
-  const dupe = rows.find(
-    (r) =>
-      r.archivedAt === null &&
-      r.name.trim().toLowerCase() === input.name.trim().toLowerCase() &&
-      (r.categoryId ?? null) === (input.categoryId ?? null),
-  );
-  if (dupe) return { error: "duplicate_name", name: input.name };
 
   const now = new Date().toISOString();
   const row: LocalChannelRow = {
@@ -367,9 +367,24 @@ export async function localCreateChannel(input: {
     archivedReason: null,
     fsMounts: input.fsMounts ?? inheritMounts("channel"),
   };
+  let duplicate = false;
   await mutateJsonArray<LocalChannelRow>(CHANNELS_FILE, (existing) => {
+    // CHN-003: archived-excluded, matching the service-level scan. Archived
+    // names are reusable; recreating after archive succeeds on both tiers.
+    const dupe = existing.find(
+      (r) =>
+        (!r.workspaceId || r.workspaceId === workspaceId) &&
+        r.archivedAt === null &&
+        r.name.trim().toLowerCase() === input.name.trim().toLowerCase() &&
+        (r.categoryId ?? null) === (input.categoryId ?? null),
+    );
+    if (dupe) {
+      duplicate = true;
+      return;
+    }
     existing.push(row);
   }, workspaceId);
+  if (duplicate) return { error: "duplicate_name", name: input.name };
   return { channel: reviveChannel(row) };
 }
 
@@ -385,8 +400,14 @@ export async function localUpdateChannel(
     fsMounts?: FsMounts;
   },
   workspaceId?: string | null,
-): Promise<{ channel?: any; error?: "category"; categoryId?: string; notFound?: true }> {
-  const existing = await localGetChannel(id, workspaceId);
+): Promise<{
+  channel?: any;
+  error?: "category" | "duplicate_name" | "invalid_name";
+  categoryId?: string;
+  name?: string;
+  notFound?: true;
+  conflictGeneral?: true;
+}> {
   const scope = (await findChannel(id, workspaceId))?.scope ?? workspaceId ?? DEFAULT_WORKSPACE_SCOPE;
   if (patch.categoryId) {
     if (!(await localCategoryExists(patch.categoryId, scope))) {
@@ -394,10 +415,41 @@ export async function localUpdateChannel(
     }
   }
   let updated: LocalChannelRow | null = null;
+  let duplicate = false;
+  let invalidName = false;
+  let conflictGeneral = false;
   await mutateJsonArray<LocalChannelRow>(CHANNELS_FILE, (rows) => {
     const idx = rows.findIndex((r) => r.id === id);
     if (idx === -1) return;
-    const next = { ...rows[idx] };
+    const current = rows[idx];
+    if (patch.name !== undefined && !String(patch.name).trim()) {
+      if (isProtectedGeneralChannel(current)) conflictGeneral = true;
+      else invalidName = true;
+      return;
+    }
+    if (isProtectedGeneralChannel(current) && patch.type === "archived") {
+      conflictGeneral = true;
+      return;
+    }
+    if (patch.name !== undefined || patch.categoryId !== undefined) {
+      const targetName = (patch.name ?? current.name).trim().toLowerCase();
+      const targetCat = patch.categoryId !== undefined ? patch.categoryId : current.categoryId ?? null;
+      const targetArchived = patch.type !== undefined ? patch.type === "archived" : current.archivedAt !== null;
+      if (
+        !targetArchived &&
+        rows.some(
+          (r) =>
+            r.id !== id &&
+            r.archivedAt === null &&
+            r.name.trim().toLowerCase() === targetName &&
+            (r.categoryId ?? null) === targetCat,
+        )
+      ) {
+        duplicate = true;
+        return;
+      }
+    }
+    const next = { ...current };
     if (patch.categoryId !== undefined) next.categoryId = patch.categoryId;
     if (patch.folderPath !== undefined) next.folderPath = patch.folderPath;
     if (patch.name !== undefined) next.name = patch.name;
@@ -411,6 +463,9 @@ export async function localUpdateChannel(
     rows[idx] = next;
     updated = next;
   }, scope);
+  if (conflictGeneral) return { conflictGeneral: true };
+  if (invalidName) return { error: "invalid_name", name: patch.name };
+  if (duplicate) return { error: "duplicate_name", name: patch.name };
   if (!updated) return { notFound: true };
   return { channel: reviveChannel(updated) };
 }
@@ -419,13 +474,26 @@ export async function localDeleteChannel(
   id: string,
   workspaceId?: string | null,
 ): Promise<{ deleted?: true; notFound?: true; conflictGeneral?: true }> {
-  const existing = await localGetChannel(id, workspaceId);
-  const scope = (await findChannel(id, workspaceId))?.scope ?? workspaceId ?? DEFAULT_WORKSPACE_SCOPE;
-  if (!existing) return { notFound: true };
-  if (existing.categoryId === null && String(existing.name).toLowerCase() === "general") {
-    return { conflictGeneral: true };
-  }
-  await mutateJsonArray<LocalChannelRow>(CHANNELS_FILE, (all) => all.filter((r) => r.id !== id), scope);
+  const found = await findChannel(id, workspaceId);
+  if (!found) return { notFound: true };
+  let deleted = false;
+  let conflictGeneral = false;
+  await mutateJsonArray<LocalChannelRow>(
+    CHANNELS_FILE,
+    (all) => {
+      const target = all.find((r) => r.id === id);
+      if (!target) return all;
+      if (isProtectedGeneralChannel(target)) {
+        conflictGeneral = true;
+        return all;
+      }
+      deleted = true;
+      return all.filter((r) => r.id !== id);
+    },
+    found.scope,
+  );
+  if (conflictGeneral) return { conflictGeneral: true };
+  if (!deleted) return { notFound: true };
   return { deleted: true };
 }
 
