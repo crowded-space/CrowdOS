@@ -1,6 +1,7 @@
 import cors from "@fastify/cors";
 import Fastify from "fastify";
 import { randomUUID } from "crypto";
+import * as os from "node:os";
 import * as path from "node:path";
 
 import { env } from "./shared/config/env.js";
@@ -52,6 +53,58 @@ export interface BuiltServer {
   stop(): Promise<void>;
   /** M5 listen-first: true once background filesystem bootstrap has settled. */
   isReady(): boolean;
+}
+
+function parseHostHeader(rawHost: string): string | null {
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed || /[\s/@\\]/.test(trimmed)) return null;
+  if (trimmed.startsWith("[")) {
+    const closeIdx = trimmed.indexOf("]");
+    if (closeIdx <= 1) return null;
+    const rest = trimmed.slice(closeIdx + 1);
+    if (rest && !/^:\d+$/.test(rest)) return null;
+    return trimmed.slice(1, closeIdx);
+  }
+  const firstColon = trimmed.indexOf(":");
+  if (firstColon === -1) return trimmed;
+  const lastColon = trimmed.lastIndexOf(":");
+  if (firstColon === lastColon) {
+    const hostPart = trimmed.slice(0, firstColon);
+    const portPart = trimmed.slice(firstColon + 1);
+    if (!hostPart || !/^\d+$/.test(portPart)) return null;
+    return hostPart;
+  }
+  // Bare IPv6 literal (e.g. "::1")
+  return trimmed;
+}
+
+function buildAllowedHostnames(allowedOrigins: string[], optHost?: string): Set<string> {
+  const allowed = new Set<string>(["localhost", "127.0.0.1", "::1"]);
+  for (const origin of allowedOrigins) {
+    try {
+      const hostname = new URL(origin).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+      if (hostname) allowed.add(hostname);
+    } catch {}
+  }
+  const envHost = (env.HOST ?? "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (envHost && envHost !== "0.0.0.0" && envHost !== "::") {
+    allowed.add(envHost);
+  }
+  const explicitOptHost = (optHost ?? "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (explicitOptHost && explicitOptHost !== "0.0.0.0" && explicitOptHost !== "::") {
+    allowed.add(explicitOptHost);
+  }
+  if (env.HOST === "0.0.0.0") {
+    const interfaces = os.networkInterfaces();
+    for (const entries of Object.values(interfaces)) {
+      if (!entries) continue;
+      for (const iface of entries) {
+        const addr = iface.address?.trim().toLowerCase().split("%")[0];
+        if (addr) allowed.add(addr);
+      }
+    }
+  }
+  return allowed;
 }
 
 // Auto-initialize filesystem folders for every workspace on server startup.
@@ -159,21 +212,11 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
   });
 
 
-  // Support JSON payloads sent with text/plain Content-Type
-  app.addContentTypeParser("text/plain", { parseAs: "string" }, (_req, body, done) => {
-    try {
-      const json = JSON.parse(body as string);
-      done(null, json);
-    } catch {
-      done(null, body);
-    }
-  });
-
   // Set up request schema Zod compiler
   app.setValidatorCompiler(validatorCompiler);
 
   // Register CORS middleware — allowlist from opts.clientOrigin ?? env (never origin:true in production).
-  // Desktop loopback (http://127.0.0.1:*) is always allowed for the embedded backend.
+  // Desktop loopback (Origin: null and http://127.0.0.1:*) is allowed only when DESKTOP_MODE=1.
   const clientOriginRaw = opts?.clientOrigin ?? env.CLIENT_ORIGIN;
   const allowedOrigins = String(clientOriginRaw)
     .split(",")
@@ -181,7 +224,29 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
     .filter(Boolean);
   // ponytail: precompute per-boot (no startsWith/includes/some per request)
   const allowedOriginSet = new Set(allowedOrigins);
-  const configuredLoopback = allowedOrigins.some((o) => o.includes("localhost") || o.includes("127.0.0.1"));
+  const allowedHostnames = buildAllowedHostnames(allowedOrigins, opts?.host);
+
+  // Host header guard (DNS rebinding protection): allow absent Host, loopback,
+  // configured origins / env.HOST, and local NIC IPs only when HOST=0.0.0.0.
+  app.addHook("onRequest", async (request, reply) => {
+    const rawHost = request.headers.host;
+    if (rawHost === undefined) return;
+    if (Array.isArray(rawHost)) {
+      return reply.status(403).send({ statusCode: 403, error: "Forbidden", message: "Invalid Host header." });
+    }
+    const hostname = parseHostHeader(rawHost);
+    if (!hostname || !allowedHostnames.has(hostname)) {
+      return reply.status(403).send({ statusCode: 403, error: "Forbidden", message: "Invalid Host header." });
+    }
+  });
+
+  // Security response headers
+  app.addHook("onSend", async (_request, reply, payload) => {
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("X-Frame-Options", "DENY");
+    reply.header("Referrer-Policy", "no-referrer");
+    return payload;
+  });
 
   await app.register(cors, {
     origin: (origin, cb) => {
@@ -190,24 +255,17 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
         cb(null, true);
         return;
       }
-      // Desktop packaged renderer loads from file:// and fetches the
-      // loopback backend with `Origin: null`. Accept it only for the
-      // embedded desktop backend (DESKTOP_MODE=1, loopback-only listener).
-      if (origin === "null" && process.env.DESKTOP_MODE === "1") {
-        cb(null, true);
-        return;
-      }
       if (allowedOriginSet.has(origin)) {
         cb(null, true);
         return;
       }
-      // Embedded/desktop loopback: always allow 127.0.0.1 variations.
-      if (origin.startsWith("http://127.0.0.1:")) {
-        cb(null, true);
-        return;
-      }
-      // In dev, allow localhost variations if configured origin is localhost
-      if (configuredLoopback && origin.startsWith("http://localhost:")) {
+      // Desktop packaged renderer loads from file:// (Origin: null) and
+      // fetches the loopback backend (http://127.0.0.1:*). Accept only for
+      // the embedded desktop backend (DESKTOP_MODE=1, loopback-only listener).
+      if (
+        process.env.DESKTOP_MODE === "1" &&
+        (origin === "null" || /^http:\/\/127\.0\.0\.1(?::\d+)?$/.test(origin))
+      ) {
         cb(null, true);
         return;
       }
@@ -281,6 +339,34 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
         );
       });
     };
+    const failNotFound = (): void => {
+      settle(() => {
+        done(
+          Object.assign(new Error(`Workspace not found: ${trimmedWsId}`), {
+            name: "Not Found",
+            statusCode: 404,
+            code: "WORKSPACE_NOT_FOUND",
+          }),
+        );
+      });
+    };
+    const resolveLocalOrMissing = async (fallbackMessage: string): Promise<void> => {
+      // C3 local-first: registry-only workspaces (no DB URL) stay usable
+      // for local paths; unregistered workspace IDs fail with 404 (BUG-13).
+      try {
+        const record = await getWorkspaceRecord(trimmedWsId);
+        if (!record) {
+          failNotFound();
+          return;
+        }
+        if (!record.databaseUrl?.trim()) {
+          request.db = null;
+          settle(() => done());
+          return;
+        }
+      } catch {}
+      fail(fallbackMessage);
+    };
     // getWorkspaceDb can throw synchronously for local-only workspaces, so
     // resolve through Promise.resolve() to keep both sync and async failures
     // on the record-fallback path below instead of escaping as unhandled.
@@ -293,33 +379,18 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
             settle(() => done());
             return;
           }
-          // C3 local-first: registry-only workspaces (no DB URL) stay usable
-          // for local paths; PG-backed routes degrade honestly downstream.
-          try {
-            const record = await getWorkspaceRecord(trimmedWsId);
-            if (record && !record.databaseUrl?.trim()) {
-              request.db = null;
-              settle(() => done());
-              return;
-            }
-          } catch {}
-          fail(`Workspace database is not configured for workspace ${trimmedWsId}.`);
+          await resolveLocalOrMissing(`Workspace database is not configured for workspace ${trimmedWsId}.`);
           return;
         }
         request.db = wsDb.db;
         settle(() => runWithDb(wsDb.db, done));
       },
       async (err: any) => {
-        // C3: DATABASE_URL unset + registry-only workspace = local mode, not 503 here.
-        try {
-          const record = await getWorkspaceRecord(trimmedWsId);
-          if (record && !record.databaseUrl?.trim()) {
-            request.db = null;
-            settle(() => done());
-            return;
-          }
-        } catch {}
-        fail(err?.message || `Workspace database is unreachable for workspace ${trimmedWsId}.`);
+        if (dbOptional) {
+          fail(err?.message || `Workspace database is unreachable for workspace ${trimmedWsId}.`);
+          return;
+        }
+        await resolveLocalOrMissing(err?.message || `Workspace database is unreachable for workspace ${trimmedWsId}.`);
       },
     );
   });
@@ -332,29 +403,25 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
     await registerLocalModeGuard(app);
   } catch {}
 
-  // Local screenlock PIN — explicit opt-in (global LOCAL_PIN env and/or per-
-  // workspace screenlock PIN). When nothing is configured the gate is disabled
-  // and all requests pass; there is no insecure default PIN.
-  pinGate.setWorkspacePinResolver((wsId) => getWorkspacePinHash(wsId));
-  app.addHook("onRequest", pinGate.requirePin);
+  // Softly resolve API-key identity in onRequest BEFORE @fastify/rate-limit so
+  // the rate limiter can key by request.identity.id while still running BEFORE
+  // PIN/auth 401 rejections (SEC-03).
+  app.addHook("onRequest", authGate.resolveIdentitySoft);
 
-  // ── SEC-1 auth gate, MOUNTED (CrowdOS §19) ─────────────────────────────
-  // requireAuth is a strict default-deny API-key check, but it was previously
-  // registered on nothing, so every route was effectively unauthenticated while
-  // the code advertised a gate. A default-deny gate that is never mounted is a
-  // liability, not a control. It is registered globally here, after the tenant
-  // and PIN hooks so request.workspaceId is resolved before identity is set.
-  //
-  // Trust model (§19 is a single-user local app): a keyless request from a
-  // LOOPBACK peer is trusted, exactly as the socket handshake already trusts a
-  // keyless loopback connection (shared/sockets/socket-auth.ts). The embedded
-  // desktop backend listens on loopback only, so it keeps working keylessly;
-  // every non-loopback caller must present a valid key. Exemptions below are the
-  // pre-key portal/discovery surface the client needs to enumerate workspaces.
-  app.addHook("onRequest", authGate.requireAuthMounted);
-
-  // Rate limiting (per-IP, pin-independent)
+  // Rate limiting (runs in route-level onRequest, before preParsing 401s)
   await registerRateLimit(app);
+
+  // Local screenlock PIN + SEC-1 default-deny auth gate + SEC-02 centralized RBAC.
+  // Mounted in preParsing (after onRequest rate-limit and before body parsing)
+  // so 401 attempts decrement x-ratelimit-remaining and unauthenticated bad JSON
+  // is rejected as 401 rather than 400.
+  pinGate.setWorkspacePinResolver((wsId) => getWorkspacePinHash(wsId));
+  app.addHook("preParsing", async (request, reply, payload) => {
+    await pinGate.requirePin(request, reply);
+    if (reply.sent) return payload;
+    await authGate.requireAuthMounted(request, reply);
+    return payload;
+  });
 
   // Register all REST routes
   await app.register(registerRoutes);

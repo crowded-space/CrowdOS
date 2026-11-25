@@ -5,10 +5,10 @@ Opt-in local screenlock against casual physical access — not full auth. When n
 
 ## Feature Scope
 In-scope:
-- Global `LOCAL_PIN` override plus per-workspace scrypt hashes with timing-safe verify, strict `4..128` validation, and async non-blocking verify for the request path (`pin-gate.ts`).
-- HTTP guard `requirePin` with health exemption, global-first precedence, per-workspace targeting, and DB-less management-path allowance (`pin-gate.ts:190`).
-- Legacy drift, closed: the `verifyHandshakePin` socket checker was never implemented — HTTP `requirePin` is the only PIN guard, and it reads `x-pin` exclusively (`pin-gate.ts:167`).
-- 15s single-entry PIN-entry cache with explicit invalidation (`pin-gate.ts:116`).
+- Global `LOCAL_PIN` override (compared via SHA-256 + `crypto.timingSafeEqual`) plus per-workspace scrypt hashes with timing-safe verify, strict `4..128` validation, and async non-blocking verify for the request path (`pin-gate.ts`).
+- HTTP guard `requirePin` with health exemption, per-IP failed-PIN lockout (`10` `401`s per `60_000ms` → `429 rate_limited`, resettable via `resetPinBruteForceForTests()`), global-first precedence, per-workspace targeting, and DB-less management-path allowance (`pin-gate.ts`).
+- Socket screenlock verification helper `verifyWorkspacePinForSocket(workspaceId, pin)` exported on `pinGate` (SEC-11), mirroring `requirePin` global-first and per-workspace isolation semantics.
+- 15s single-entry PIN-entry cache with explicit invalidation (`pin-gate.ts`).
 Non-goals (other domains):
 - Hash persistence and current-PIN-proof rotation → Workspace (`workspace-pin.ts:85` writes registry + DB; this domain only hashes/verifies).
 - API-key auth and roles → Auth (`authGate.requireAuth`, `api-key-service.ts`; never mixed with PIN checks).
@@ -27,15 +27,15 @@ Non-goals (other domains):
 
 ## Flow
 1. Extract: `extractPin` reads the `x-pin` header ONLY; empty string when absent (`pin-gate.ts:167`). `Authorization`/`x-api-key` are deliberately NOT read — see the credential-channel decision below.
-2. Exempt: `OPTIONS` and `/health` + `/api/health` (query-stripped) return before any check (`pin-gate.ts:191`).
-3. Global branch: when `LOCAL_PIN` is set, exact-match global or async-match any workspace hash passes as `local-user`; anything else is 401 (`pin-gate.ts:195`).
-4. Targeted branch: `x-workspace-id` header (or preset `request.workspaceId`) resolves the hash via the injected resolver first, cached registry entries second (`pin-gate.ts:215`, `pin-gate.ts:219`); hash present requires async verify or 401, hash absent allows (`pin-gate.ts:230`, `pin-gate.ts:239`).
-5. Portal branch: with no target, disabled-anywhere allows; a presented any-workspace match allows; PIN-less management paths allow; otherwise 401 (`pin-gate.ts:246`, `pin-gate.ts:253`, `pin-gate.ts:261`, `pin-gate.ts:268`).
-6. Hash load: `loadWorkspacePinEntries` dynamically imports `workspace-registry.ts` (avoids a static Workspace↔Shared cycle) and maps records to `(id, hash)` with DB-unavailable collapsing to `[]` (`pin-gate.ts:106`).
-7. Cache: single-key `TtlCache` (15s, capacity 1) fronts the registry read; screen-lock writes and tests drop it via `invalidatePinCache` (`pin-gate.ts:116`, `pin-gate.ts:128`).
-8. Verify: sync `verifyScreenLockPin` and async twin parse `scrypt$salt$hash`, enforce 16-byte salt + 32-byte key lengths, compare with `timingSafeEqual`, and return `false` (never throw) on any malformed input (`pin-gate.ts:62`, `pin-gate.ts:84`).
-9. Extraction: `extractPin` reads the `x-pin` header alone (no `Authorization`/`x-api-key` fallback), `requirePin` accepts a global exact match or any-workspace async match, and allows everything only when fully disabled (`pin-gate.ts:167`, `pin-gate.ts:184`, `pin-gate.ts:240-244`).
-10. Wiring: `create-app.ts` injects the resolver (`getWorkspacePinHash`), installs `requirePin` as an `onRequest` hook after tenant routing, and reuses `isWorkspaceManagementPath` for DB-optional routing (`create-app.ts:331`, `create-app.ts:332`, `create-app.ts:244`).
+2. Exempt & Lockout: `OPTIONS` and `/health` + `/api/health` (query-stripped) return before any check; locked-out IPs (`>= 10` `401`s in `60_000ms`) receive `429 rate_limited` before scrypt verification.
+3. Global branch: when `LOCAL_PIN` is set, SHA-256 + `timingSafeEqual` match (`verifyGlobalPin`) or async match against any workspace hash passes as `local-user`; anything else records a failure and returns 401.
+4. Targeted branch: `x-workspace-id` header (or preset `request.workspaceId`) resolves the hash via `resolveWorkspacePinHash` (injected resolver first, cached registry entries second); hash present requires async verify or 401 (+ failure count), hash absent allows.
+5. Portal branch: with no target, disabled-anywhere allows; a presented any-workspace match allows; PIN-less management paths allow; otherwise records failure and returns 401.
+6. Socket helper (`verifyWorkspacePinForSocket`): accepts `(workspaceId, pin)` and mirrors the same global `LOCAL_PIN` (`verifyGlobalPin`) and per-workspace isolated scrypt hash verification asynchronously.
+7. Hash load: `loadWorkspacePinEntries` dynamically imports `workspace-gate.js` (`listWorkspaceRecords`) and maps records to `(id, hash)` with DB-unavailable collapsing to `[]`.
+8. Cache: single-key `TtlCache` (15s, capacity 1) fronts the registry read; screen-lock writes and tests drop it via `invalidatePinCache`.
+9. Verify: sync `verifyScreenLockPin` and async twin parse `scrypt$salt$hash`, enforce 16-byte salt + 32-byte key lengths, compare with `timingSafeEqual`, and return `false` (never throw) on any malformed input.
+10. Wiring: `create-app.ts` injects the resolver (`getWorkspacePinHash`), installs `requirePin` in `preParsing` after `@fastify/rate-limit` (`onRequest`) so `401` PIN failures decrement `x-ratelimit-remaining`, and reuses `isWorkspaceManagementPath` for DB-optional routing.
 
 ## Current Implementation
 | File | Role |
@@ -58,9 +58,11 @@ Key functions: `getGlobalPin` (trimmed or `null`); `validateScreenLockPin` (trim
 - `matchesWorkspacePin` — `true` when the candidate async-verifies against any workspace hash.
 - `PUBLIC_PATHS` — frozen health set exempt from PIN and rate-limit scoping (`/health`, `/api/health`).
 - `isWorkspaceManagementPath` — `true` for workspace list, DB probe, and per-workspace screen-lock routes.
-- `requirePin` — Fastify `onRequest` guard implementing the global/targeted/portal precedence.
-- `getPinForTests` — test seam returning the effective global PIN.
-- `pinGate` — facade exposing the fifteen ports above.
+- `requirePin` — Fastify `preParsing` guard implementing lockout + global/targeted/portal precedence.
+- `verifyWorkspacePinForSocket` — async socket screenlock verification helper honoring `LOCAL_PIN` (`verifyGlobalPin`) and per-workspace isolation.
+- `resetPinBruteForceForTests` — clears the per-IP failed-PIN lockout map in tests.
+- `getPinForTests` — test seam returning the effective global PIN (`pinGate.getPin`).
+- `pinGate` — facade exposing the ports above (`requirePin`, `getPin`, `getGlobalPin`, `isScreenLockConfigured`, `matchesWorkspacePin`, `invalidatePinCache`, `hashScreenLockPin`, `verifyScreenLockPin`, `validateScreenLockPin`, `setWorkspacePinResolver`, `verifyWorkspacePinForSocket`, `resetPinBruteForceForTests`).
 
 ## Relations
 Gates this domain calls:

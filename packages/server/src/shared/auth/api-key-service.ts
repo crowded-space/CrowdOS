@@ -36,10 +36,10 @@ export const API_KEY_PREFIX = "crowd_";
  * wire + re-export only.)
  */
 export function isPortalDiscoveryPath(method: string, path: string): boolean {
-  // Shared boundary: GET list, GET screen-lock status, the DB probe path.
+  // SEC-04: never exempt the unauthenticated DB connection probe (SSRF risk).
+  if (path === "/api/workspaces/database/test") return false;
+  // Shared boundary: GET list, GET screen-lock status.
   if (isWorkspaceManagementPath(path)) {
-    // The probe is POST-only and read-only; the shared list is method-agnostic.
-    if (path === "/api/workspaces/database/test") return method === "POST" || method === "GET";
     // Every other shared path is exempt for READS only. In particular
     // POST /api/workspaces (create) and the screen-lock WRITE endpoints stay
     // behind the gate.

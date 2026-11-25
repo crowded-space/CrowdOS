@@ -1,17 +1,52 @@
 import type { FastifyRequest, FastifyReply } from "fastify";
 
-import { verifyKey, createApiKey, revokeKey, seedBootstrapAdminKey, generateApiKey, hashApiKey, verifyHashMatch, API_KEY_PREFIX } from "./api-key-service.js";
-import { isLoopbackPeer } from "../core/loopback.js";
-import { isWorkspaceManagementPath } from "./pin-gate.js";
+import {
+  verifyKey,
+  createApiKey,
+  revokeKey,
+  seedBootstrapAdminKey,
+  generateApiKey,
+  hashApiKey,
+  verifyHashMatch,
+  isPortalDiscoveryPath,
+  API_KEY_PREFIX,
+} from "./api-key-service.js";
+import { isLoopbackPeer, isDirectLoopbackPeer } from "../core/loopback.js";
 import type { ApiKeyRecord, ApiKeyRole } from "./api-key-service.js";
 
-export { verifyKey, createApiKey, revokeKey, seedBootstrapAdminKey, generateApiKey, hashApiKey, verifyHashMatch, API_KEY_PREFIX };
+export {
+  verifyKey,
+  createApiKey,
+  revokeKey,
+  seedBootstrapAdminKey,
+  generateApiKey,
+  hashApiKey,
+  verifyHashMatch,
+  isPortalDiscoveryPath,
+  isDirectLoopbackPeer,
+  API_KEY_PREFIX,
+};
 export type { ApiKeyRecord, ApiKeyRole };
 
 /**
  * SEC-1 authentication gate — strict-only (default-deny API-key auth).
  */
 const ROLE_RANK: Record<ApiKeyRole, number> = { viewer: 1, operator: 2, admin: 3 };
+const AUTH_BRUTE_FORCE_MAX = 15;
+const AUTH_BRUTE_FORCE_WINDOW_MS = 60_000;
+const AUTH_BRUTE_FORCE_MAP_CAP = 10_000;
+const IDENTITY_CHECKED_SYM = Symbol("crowdos.identityChecked");
+
+const authFailures = new Map<string, { count: number; resetAt: number }>();
+
+const ADMIN_MUTATION_PREFIXES = [
+  "/api/workspaces",
+  "/api/workspace/database",
+  "/api/mcp",
+  "/api/tools/execute-test",
+  "/api/safety",
+  "/api/approvals/grants",
+] as const;
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -28,35 +63,64 @@ function isExemptPath(url: string): boolean {
   return path === "/health" || path === "/api/health";
 }
 
+function matchesPathPrefix(path: string, prefix: string): boolean {
+  return path === prefix || path.startsWith(`${prefix}/`);
+}
+
 /**
- * The pre-key portal / workspace-discovery surface (CrowdOS §2 portal flow).
- *
- * These routes must answer BEFORE a caller can know a key, because they are how
- * the portal enumerates and enters a workspace. READ-ONLY discovery only:
- * mutating workspace operations stay behind the gate, and the desktop app still
- * reaches those through loopback trust.
- *
- * The workspace-path boundary itself is NOT redefined here — it is imported from
- * the PIN gate, which already owns the canonical `isWorkspaceManagementPath`
- * list shared with the tenant-DB routing hook. A second parallel list would be
- * free to drift from that one, and the two must agree or the portal breaks in a
- * way neither gate can see. This function only narrows that shared boundary by
- * method and adds the one read the portal needs that the shared list lacks.
+ * SEC-02 centralized role requirement for verified API-key callers.
+ * Reads require `viewer`+ (except `/metrics` → `admin`); mutations require
+ * `operator`+ (except privileged admin surfaces).
  */
-function isPortalDiscoveryPath(method: string, path: string): boolean {
-  // Shared boundary: GET list, GET screen-lock status, the DB probe path.
-  if (isWorkspaceManagementPath(path)) {
-    // The probe is POST-only and read-only; the shared list is method-agnostic.
-    if (path === "/api/workspaces/database/test") return method === "POST" || method === "GET";
-    // Every other shared path is exempt for READS only. In particular
-    // POST /api/workspaces (create) and the screen-lock WRITE endpoints stay
-    // behind the gate.
-    return method === "GET";
+export function requiredRoleForRequest(method: string, path: string): ApiKeyRole {
+  const upper = method.toUpperCase();
+  if (upper === "GET" || upper === "HEAD" || upper === "OPTIONS") {
+    return matchesPathPrefix(path, "/metrics") ? "admin" : "viewer";
   }
-  // GET /api/workspaces/:id — entering a workspace from the portal. Not in the
-  // shared list because the tenant-routing hook does not need it, but the portal
-  // cannot resolve which workspace to enter without it.
-  return method === "GET" && /^\/api\/workspaces\/[^/]+$/.test(path);
+  if (ADMIN_MUTATION_PREFIXES.some((prefix) => matchesPathPrefix(path, prefix))) {
+    return "admin";
+  }
+  return "operator";
+}
+
+function clientIpOf(request: FastifyRequest): string {
+  return String(request.ip || request.socket?.remoteAddress || "unknown").trim() || "unknown";
+}
+
+function getAuthLockoutRetryMs(ip: string, now = Date.now()): number | null {
+  const entry = authFailures.get(ip);
+  if (!entry) return null;
+  if (now >= entry.resetAt) {
+    authFailures.delete(ip);
+    return null;
+  }
+  if (entry.count >= AUTH_BRUTE_FORCE_MAX) {
+    return Math.max(1, entry.resetAt - now);
+  }
+  return null;
+}
+
+function recordAuthFailure(ip: string, now = Date.now()): void {
+  if (authFailures.size >= AUTH_BRUTE_FORCE_MAP_CAP && !authFailures.has(ip)) {
+    for (const [k, v] of authFailures) {
+      if (now >= v.resetAt) authFailures.delete(k);
+    }
+    if (authFailures.size >= AUTH_BRUTE_FORCE_MAP_CAP) {
+      const oldestKey = authFailures.keys().next().value;
+      if (oldestKey !== undefined) authFailures.delete(oldestKey);
+    }
+  }
+  const existing = authFailures.get(ip);
+  if (!existing || now >= existing.resetAt) {
+    authFailures.set(ip, { count: 1, resetAt: now + AUTH_BRUTE_FORCE_WINDOW_MS });
+    return;
+  }
+  existing.count += 1;
+}
+
+/** Reset the per-IP failed-auth brute-force window (tests only). */
+export function resetAuthBruteForceForTests(): void {
+  authFailures.clear();
 }
 
 function extractApiKey(request: FastifyRequest): string {
@@ -75,6 +139,26 @@ function sendUnauthorized(reply: FastifyReply): void {
     statusCode: 401,
     error: "Unauthorized",
     message: "Missing or invalid API key.",
+  });
+}
+
+function sendForbidden(reply: FastifyReply, minimum: ApiKeyRole): void {
+  void reply.status(403).send({
+    statusCode: 403,
+    error: "Forbidden",
+    message: `Requires ${minimum} role.`,
+  });
+}
+
+function sendRateLimited(reply: FastifyReply, retryAfterMs: number): void {
+  if (typeof (reply as any).header === "function") {
+    reply.header("retry-after", String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
+  }
+  void reply.status(429).send({
+    statusCode: 429,
+    error: "rate_limited",
+    message: "Too many failed authentication attempts. Try again later.",
+    retryAfterMs,
   });
 }
 
@@ -110,19 +194,51 @@ export async function requireAuth(request: FastifyRequest, reply: FastifyReply) 
 }
 
 /**
- * Mounted default-deny gate for the global onRequest hook (CrowdOS §19).
+ * Soft identity resolver for `onRequest` before `@fastify/rate-limit`:
+ * populates `request.identity` when a valid API key is presented so rate-limit
+ * bucketing keys on `request.identity.id`, without rejecting or mutating response
+ * status so the rate limiter always executes first.
+ */
+export async function resolveIdentitySoft(request: FastifyRequest): Promise<void> {
+  if (request.method === "OPTIONS") return;
+  const path = String(request.url || "").split("?")[0];
+  if (isExemptPath(request.url)) return;
+  if (isPortalDiscoveryPath(request.method, path)) return;
+
+  const ip = clientIpOf(request);
+  if (getAuthLockoutRetryMs(ip) !== null) return;
+
+  const key = extractApiKey(request);
+  if (!key) return;
+
+  let record: ApiKeyRecord | null = null;
+  try {
+    record = await verifyKey(key);
+  } catch {
+    record = null;
+  }
+  (request as unknown as Record<symbol, boolean>)[IDENTITY_CHECKED_SYM] = true;
+  if (!record) return;
+
+  request.identity = record;
+  (request as any).userId = `apikey:${record.id}`;
+  (request as any).workspaceId = (request as any).workspaceId || "default";
+}
+
+/**
+ * Mounted default-deny gate (CrowdOS §19).
  *
  * Layered trust, most-specific first:
  *   1. Liveness probes and the pre-key portal/discovery surface are exempt.
- *   2. A presented API key is verified; success resolves identity server-side.
- *   3. No key + LOOPBACK peer is trusted — the same trust boundary the socket
- *      handshake already applies (shared/sockets/socket-auth.ts), and the reason
- *      the embedded desktop backend keeps working keylessly. The desktop
- *      listener is loopback-only, so this grants nothing to remote callers.
- *   4. Everything else is denied with the strict 401 shape.
+ *   2. Per-IP failed-credential lockout (15 401s / 60_000ms -> 429 rate_limited).
+ *   3. A presented API key is verified; success resolves identity server-side
+ *      and enforces centralized role-based access control (SEC-02).
+ *   4. No key + DIRECT LOOPBACK peer (no non-loopback proxy headers) is
+ *      trusted — mirroring socket handshake trust.
+ *   5. Everything else is denied with the strict 401 shape.
  *
- * Identity is only ever derived from a verified key or from the peer address —
- * client-declared identity headers are never trusted.
+ * Identity is only ever derived from a verified key or from the direct peer
+ * address — client-declared identity headers are never trusted.
  */
 export async function requireAuthMounted(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   if (request.method === "OPTIONS") return;
@@ -130,32 +246,54 @@ export async function requireAuthMounted(request: FastifyRequest, reply: Fastify
   if (isExemptPath(request.url)) return;
   if (isPortalDiscoveryPath(request.method, path)) return;
 
-  const key = extractApiKey(request);
-  if (key) {
-    let record: ApiKeyRecord | null = null;
-    try {
-      record = await verifyKey(key);
-    } catch {
-      record = null;
-    }
-    if (record) {
-      request.identity = record;
-      (request as any).userId = `apikey:${record.id}`;
-      (request as any).workspaceId = (request as any).workspaceId || "default";
-      return;
-    }
-    // A wrong key on a loopback peer still fails: an explicitly presented
-    // credential is authoritative, so a bad key cannot be laundered by address.
-    sendUnauthorized(reply);
+  const ip = clientIpOf(request);
+  const lockoutRetryMs = getAuthLockoutRetryMs(ip);
+  if (lockoutRetryMs !== null) {
+    sendRateLimited(reply, lockoutRetryMs);
     return;
   }
 
-  if (isLoopbackPeer(request.ip)) {
+  let record: ApiKeyRecord | null = request.identity ?? null;
+  const alreadyChecked = Boolean((request as unknown as Record<symbol, boolean>)[IDENTITY_CHECKED_SYM]);
+  const key = extractApiKey(request);
+
+  if (!record && key) {
+    if (!alreadyChecked) {
+      try {
+        record = await verifyKey(key);
+      } catch {
+        record = null;
+      }
+    }
+    if (!record) {
+      // A wrong key on a loopback peer still fails: an explicitly presented
+      // credential is authoritative, so a bad key cannot be laundered by address.
+      recordAuthFailure(ip);
+      sendUnauthorized(reply);
+      return;
+    }
+    request.identity = record;
+    (request as any).userId = `apikey:${record.id}`;
+    (request as any).workspaceId = (request as any).workspaceId || "default";
+  }
+
+  if (record) {
+    authFailures.delete(ip);
+    const required = requiredRoleForRequest(request.method, path);
+    if (ROLE_RANK[record.role] < ROLE_RANK[required]) {
+      sendForbidden(reply, required);
+      return;
+    }
+    return;
+  }
+
+  if (isDirectLoopbackPeer(request.ip, request.headers)) {
     (request as any).userId = "loopback-user";
     (request as any).workspaceId = (request as any).workspaceId || "default";
     return;
   }
 
+  recordAuthFailure(ip);
   sendUnauthorized(reply);
 }
 
@@ -192,13 +330,18 @@ export async function requireAdmin(request: FastifyRequest, reply: FastifyReply)
 
 export const authGate = {
   requireAuth,
-  /** Global onRequest hook (default-deny + loopback trust + portal exemptions). */
+  /** Global gate (default-deny + direct loopback trust + portal exemptions + RBAC). */
   requireAuthMounted,
+  /** Soft onRequest identity resolver for rate-limit key bucketing. */
+  resolveIdentitySoft,
+  requiredRoleForRequest,
   requireAdmin,
   requireRole,
   isStrictAuth,
   isPortalDiscoveryPath,
   isLoopbackPeer,
+  isDirectLoopbackPeer,
+  resetAuthBruteForceForTests,
   verifyKey,
   createApiKey,
   revokeKey,

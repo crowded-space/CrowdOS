@@ -1,5 +1,5 @@
 import type { FastifyRequest, FastifyReply } from "fastify";
-import { randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
 import { getDb } from "../config/database.js";
 import { workspaces } from "../../db/schema.js";
 import { TtlCache } from "../core/ttl-cache.js";
@@ -19,6 +19,11 @@ const HASH_PREFIX = "scrypt";
 const SALT_BYTES = 16;
 const KEY_BYTES = 32;
 const SCRYPT_OPTS = { N: 16384, r: 8, p: 1 } as const;
+const PIN_BRUTE_FORCE_MAX = 10;
+const PIN_BRUTE_FORCE_WINDOW_MS = 60_000;
+const PIN_BRUTE_FORCE_MAP_CAP = 10_000;
+
+const pinFailures = new Map<string, { count: number; resetAt: number }>();
 
 export const SCREEN_LOCK_PIN_MIN_LENGTH = 4;
 export const SCREEN_LOCK_PIN_MAX_LENGTH = 128;
@@ -172,6 +177,79 @@ function extractPin(request: FastifyRequest): string {
   return "";
 }
 
+function verifyGlobalPin(candidate: string, expected: string): boolean {
+  const a = createHash("sha256").update(candidate, "utf8").digest();
+  const b = createHash("sha256").update(expected, "utf8").digest();
+  return timingSafeEqual(a, b);
+}
+
+async function resolveWorkspacePinHash(targetWsId: string): Promise<string | null> {
+  let hash: string | null = null;
+  if (workspacePinResolver) {
+    try {
+      hash = await workspacePinResolver(targetWsId);
+    } catch {}
+  }
+  if (!hash) {
+    const entries = await loadWorkspacePinEntriesCached();
+    const match = entries.find((e) => e.id === targetWsId);
+    hash = match?.hash ?? null;
+  }
+  return hash;
+}
+
+function pinClientIp(request: FastifyRequest): string {
+  return String(request.ip || request.socket?.remoteAddress || "unknown").trim() || "unknown";
+}
+
+function getPinLockoutRetryMs(ip: string, now = Date.now()): number | null {
+  const entry = pinFailures.get(ip);
+  if (!entry) return null;
+  if (now >= entry.resetAt) {
+    pinFailures.delete(ip);
+    return null;
+  }
+  if (entry.count >= PIN_BRUTE_FORCE_MAX) {
+    return Math.max(1, entry.resetAt - now);
+  }
+  return null;
+}
+
+function recordPinFailure(ip: string, now = Date.now()): void {
+  if (pinFailures.size >= PIN_BRUTE_FORCE_MAP_CAP && !pinFailures.has(ip)) {
+    for (const [k, v] of pinFailures) {
+      if (now >= v.resetAt) pinFailures.delete(k);
+    }
+    if (pinFailures.size >= PIN_BRUTE_FORCE_MAP_CAP) {
+      const oldestKey = pinFailures.keys().next().value;
+      if (oldestKey !== undefined) pinFailures.delete(oldestKey);
+    }
+  }
+  const existing = pinFailures.get(ip);
+  if (!existing || now >= existing.resetAt) {
+    pinFailures.set(ip, { count: 1, resetAt: now + PIN_BRUTE_FORCE_WINDOW_MS });
+    return;
+  }
+  existing.count += 1;
+}
+
+/** Reset the per-IP failed-PIN lockout window (tests only). */
+export function resetPinBruteForceForTests(): void {
+  pinFailures.clear();
+}
+
+function sendPinRateLimited(reply: FastifyReply, retryAfterMs: number): void {
+  if (typeof (reply as any).header === "function") {
+    reply.header("retry-after", String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
+  }
+  void reply.status(429).send({
+    statusCode: 429,
+    error: "rate_limited",
+    message: "Too many failed PIN attempts. Try again later.",
+    retryAfterMs,
+  });
+}
+
 function sendUnauthorized(reply: FastifyReply): void {
   void reply.status(401).send({
     statusCode: 401,
@@ -187,22 +265,36 @@ export async function requirePin(request: FastifyRequest, reply: FastifyReply): 
   if (request.method === "OPTIONS") return;
   if (isExemptPath(request.url)) return;
 
+  const ip = pinClientIp(request);
+  const lockoutRetryMs = getPinLockoutRetryMs(ip);
+  if (lockoutRetryMs !== null) {
+    sendPinRateLimited(reply, lockoutRetryMs);
+    return;
+  }
+
+  const reject = () => {
+    recordPinFailure(ip);
+    sendUnauthorized(reply);
+  };
+
   const pin = extractPin(request);
   const global = getGlobalPin();
 
   // 1. Global LOCAL_PIN env var (operator override):
   if (global !== null) {
-    if (pin && pin === global) {
+    if (pin && verifyGlobalPin(pin, global)) {
+      pinFailures.delete(ip);
       (request as any).userId = "local-user";
       (request as any).workspaceId = (request as any).workspaceId || "default";
       return;
     }
     if (pin && (await matchesWorkspacePin(pin))) {
+      pinFailures.delete(ip);
       (request as any).userId = "local-user";
       (request as any).workspaceId = (request as any).workspaceId || "default";
       return;
     }
-    sendUnauthorized(reply);
+    reject();
     return;
   }
 
@@ -211,24 +303,15 @@ export async function requirePin(request: FastifyRequest, reply: FastifyReply): 
   const rawWsId = (request as any).workspaceId || (Array.isArray(wsIdHeader) ? wsIdHeader[0] : wsIdHeader);
   if (rawWsId && typeof rawWsId === "string" && rawWsId.trim()) {
     const targetWsId = rawWsId.trim();
-    let hash: string | null = null;
-    if (workspacePinResolver) {
-      try {
-        hash = await workspacePinResolver(targetWsId);
-      } catch {}
-    }
-    if (!hash) {
-      const entries = await loadWorkspacePinEntriesCached();
-      const match = entries.find((e) => e.id === targetWsId);
-      hash = match?.hash ?? null;
-    }
+    const hash = await resolveWorkspacePinHash(targetWsId);
 
     if (hash) {
       if (pin && (await verifyScreenLockPinAsync(pin, hash))) {
+        pinFailures.delete(ip);
         (request as any).userId = "local-user";
         return;
       }
-      sendUnauthorized(reply);
+      reject();
       return;
     }
 
@@ -247,6 +330,7 @@ export async function requirePin(request: FastifyRequest, reply: FastifyReply): 
 
   // If a pin was presented and matches any workspace, allow:
   if (pin && (await matchesWorkspacePin(pin))) {
+    pinFailures.delete(ip);
     (request as any).userId = "local-user";
     (request as any).workspaceId = (request as any).workspaceId || "default";
     return;
@@ -261,7 +345,44 @@ export async function requirePin(request: FastifyRequest, reply: FastifyReply): 
   }
 
   // Screenlock is configured and candidate was wrong or missing on protected route:
-  sendUnauthorized(reply);
+  reject();
+}
+
+/**
+ * Socket-layer screenlock verification helper (SEC-11): mirrors HTTP
+ * `requirePin` precedence (global `LOCAL_PIN` via SHA-256 + `timingSafeEqual`,
+ * isolated per-workspace scrypt hash, or disabled-open when unconfigured).
+ */
+export async function verifyWorkspacePinForSocket(
+  workspaceId: string | null | undefined,
+  pin: string | null | undefined,
+): Promise<boolean> {
+  const candidate = typeof pin === "string" ? pin.trim() : "";
+  const global = getGlobalPin();
+  const targetWsId = typeof workspaceId === "string" ? workspaceId.trim() : "";
+
+  if (targetWsId) {
+    if (global !== null && candidate && verifyGlobalPin(candidate, global)) {
+      return true;
+    }
+    const hash = await resolveWorkspacePinHash(targetWsId);
+    if (hash) {
+      return Boolean(candidate && (await verifyScreenLockPinAsync(candidate, hash)));
+    }
+    return global === null;
+  }
+
+  if (global !== null) {
+    if (!candidate) return false;
+    if (verifyGlobalPin(candidate, global)) return true;
+    return matchesWorkspacePin(candidate);
+  }
+
+  if (!(await isScreenLockConfigured())) {
+    return true;
+  }
+
+  return Boolean(candidate && (await matchesWorkspacePin(candidate)));
 }
 
 /** Test seam: the effective global PIN (null = unset). Workspace state needs a DB. */
@@ -280,4 +401,6 @@ export const pinGate = {
   verifyScreenLockPin,
   validateScreenLockPin,
   setWorkspacePinResolver,
+  verifyWorkspacePinForSocket,
+  resetPinBruteForceForTests,
 };

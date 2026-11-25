@@ -1,7 +1,7 @@
 import type { IncomingHttpHeaders } from "node:http";
 
 import { authGate } from "../auth/auth-gate.js";
-import { isLoopbackPeer } from "../core/loopback.js";
+import { isDirectLoopbackPeer } from "../core/loopback.js";
 import type { ApiKeyRole } from "../../db/schema.js";
 
 /**
@@ -24,7 +24,15 @@ export interface SocketIdentity {
 // §19 trust boundary: the predicate is shared with the REST auth gate so both
 // transports provably agree on "same machine". Re-exported here because this
 // module is the historical import site for socket callers and its tests.
-export { isLoopbackPeer } from "../core/loopback.js";
+export { isLoopbackPeer, isDirectLoopbackPeer } from "../core/loopback.js";
+
+/** Proxy-aware socket loopback trust predicate mirroring REST `isDirectLoopbackPeer`. */
+export function isDirectLoopbackSocket(handshake: {
+  address?: string | null;
+  headers?: IncomingHttpHeaders;
+}): boolean {
+  return isDirectLoopbackPeer(handshake.address, handshake.headers);
+}
 
 export function extractHandshakeKey(
   auth: Record<string, unknown> | undefined,

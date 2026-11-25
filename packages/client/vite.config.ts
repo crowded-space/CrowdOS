@@ -38,16 +38,18 @@ export default defineConfig(() => {
     },
     server: {
       port: 22077,
-      host: '0.0.0.0',
+      host: process.env.VITE_HOST || '127.0.0.1',
       proxy: {
         '/api': {
           target: backendTarget,
           changeOrigin: true,
+          xfwd: true,
         },
         '/socket.io': {
           target: backendTarget,
           ws: true,
           changeOrigin: true,
+          xfwd: true,
           configure: (proxy) => {
             // Suppress noisy proxy errors expected during dev:
             //   ECONNRESET  — backend restarting or rejecting connections

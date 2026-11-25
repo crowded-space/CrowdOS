@@ -23,7 +23,7 @@ try {
 }
 
 const built = await buildServer({
-  host: "0.0.0.0",
+  host: env.HOST ?? "127.0.0.1",
   port: env.PORT,
 });
 

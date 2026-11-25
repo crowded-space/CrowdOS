@@ -3,25 +3,22 @@
 ## Purpose
 SEC-1 HTTP authentication gate: strict-only default-deny API-key auth with server-resolved identity and role hierarchy. Key hashing/verification and bootstrap seeding live in the sibling `api-key-service.ts`; the local screenlock PIN is the child Auth/Pin domain, not this one.
 
-**The gate is MOUNTED.** `create-app.ts` registers `authGate.requireAuthMounted` as a global
-`onRequest` hook, after the tenant-DB and PIN hooks. Before the 2026-09-21 calibration pass the gate
-existed, was tested, and was registered on nothing — a default-deny control that never ran while the
-code advertised it. The mounted entry point adds exactly two things the strict-only preHandler did
-not have: a narrow pre-key portal exemption list, and loopback-peer trust that mirrors the socket
-handshake boundary.
+**The gate is MOUNTED.** `create-app.ts` resolves API-key identity softly via `authGate.resolveIdentitySoft` in `onRequest` (before `registerRateLimit`) and enforces `authGate.requireAuthMounted` in `preParsing` (after `@fastify/rate-limit` and `pinGate.requirePin`), so failed `401` attempts decrement `x-ratelimit-remaining` while authenticated keys still bucket by `request.identity?.id`.
 
 ## Feature Scope
 In-scope:
-- Strict auth: `Authorization: Bearer`, `X-API-Key`, or `?api_key=` extraction with scrypt verification against non-revoked `api_keys` rows (`auth-gate.ts`, `api-key-service.ts`).
-- Server-resolved identity (`request.identity`, `userId = apikey:<id>`) with spoofable client identity headers ignored (`auth-gate.ts:103-104`).
-- Role hierarchy `viewer < operator < admin` via `requireRole` and admin-only `requireAdmin` (`auth-gate.ts:165`, `auth-gate.ts:184`).
-- Legacy shared-token mode (`AUTH_STRICT=false`) with open-in-dev fallback, preserved verbatim for rollback (`auth-gate.ts:88`).
-- Bootstrap admin key seeding with once-only stdout emission (`api-key-service.ts:227-232`).
+- Strict auth: `Authorization: Bearer` or `X-API-Key` extraction (`?api_key=` removed) with scrypt verification against non-revoked `api_keys` rows (`auth-gate.ts`, `api-key-service.ts`).
+- Server-resolved identity (`request.identity`, `userId = apikey:<id>`) with spoofable client identity headers ignored (`auth-gate.ts`).
+- Centralized RBAC in `requireAuthMounted` via `requiredRoleForRequest`: `GET`/`HEAD`/`OPTIONS` require `viewer`+ (except `/metrics` → `admin`); `POST`/`PUT`/`PATCH`/`DELETE` require `operator`+ (except `/api/workspaces` mutations, `/api/workspace/database`, `/api/mcp`, `/api/tools/execute-test`, `/api/safety`, `/api/approvals/grants` → `admin`), returning `403` `Requires <role> role.`.
+- Proxy-aware direct loopback trust (`isDirectLoopbackPeer` in `shared/core/loopback.ts`): trusts keyless loopback peers (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`) only when no non-loopback proxy-forwarded headers (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `X-Forwarded-Host`) or external proxy-hop headers (`Via`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `Fastly-Client-IP`, `X-Cluster-Client-IP`) are present.
+- Per-IP failed-credential brute-force guard (`15` `401`s per `60_000ms` → `429 rate_limited`, resettable via `resetAuthBruteForceForTests()`).
+- Role hierarchy `viewer < operator < admin` via `requireRole` and admin-only `requireAdmin` (`auth-gate.ts`).
+- Bootstrap admin key seeding with once-only stdout emission (`api-key-service.ts`).
 Non-goals (other domains):
-- Local screenlock PIN enforcement → Auth/Pin (`pinGate.requirePin`, `pin-gate.ts:190`); this gate never reads PINs.
-- Socket handshake identity → Sockets (`socket-auth.ts` verifies keys via this gate, plus loopback-peer trust minted server-side in `register-socket-server.ts`).
-- Per-route rate limiting → Routes (`registerRateLimit` runs after the auth hook so it can key on identity).
-- Workspace sharding/DB routing → Workspace (`getWorkspaceDb` tenant hook, independent of auth).
+- Local screenlock PIN enforcement → Auth/Pin (`pinGate.requirePin`, `pin-gate.ts`); this gate never reads PINs.
+- Socket handshake identity → Sockets (`socket-auth.ts` verifies keys via this gate and exposes `isDirectLoopbackSocket` / `isLoopbackPeer` from `shared/core/loopback.ts`).
+- Per-route rate limiting → Routes (`registerRateLimit` runs in `onRequest` after `resolveIdentitySoft` and before `preParsing` auth rejections).
+- Host header check, CORS tightening, `onSend` security headers, and workspace tenant DB routing → `create-app.ts` / Workspace.
 - Key management UI/rotation endpoints → none observed (no REST route mints or revokes keys).
 
 ## Expect
@@ -35,45 +32,45 @@ Non-goals (other domains):
 - `[Inferred]` `AUTH_STRICT` is snapshotted at module import while `DESKTOP_MODE` is read live — flipping strictness needs a restart, desktop bypass does not (`auth-gate.ts:18`, `auth-gate.ts:28`).
 
 ## Flow
-1. Hook: `create-app.ts buildServer()` installs `authGate.requireAuthMounted` as a global `onRequest` hook, AFTER the tenant-DB `x-workspace-id` routing hook and after `pinGate.requirePin`, so `request.workspaceId` is resolved before identity is minted. Rate limiting is registered after the gate so the limiter can key on identity (`create-app.ts`).
-1a. Mounted dispatch order: `OPTIONS` → health → portal discovery → presented key → loopback peer → 401. An explicitly presented BAD key is rejected even from loopback (a supplied credential is authoritative and cannot be laundered by peer address).
-2. Dispatch: `requireAuth` branches on the import-time `AUTH_STRICT` const into strict or legacy paths (`auth-gate.ts:116`).
-3. Strict extract: `extractApiKey` tries `Bearer`, then `x-api-key`, then `?api_key=` (`auth-gate.ts:62-71`); `OPTIONS` and health paths return before any check (`auth-gate.ts:82`).
- 4. Strict verify: `verifyKey` rejects non-prefixed keys, selects the single candidate whose sha256(key) hint matches, confirms with one scrypt + `timingSafeEqual`, and touches `last_used_at` fire-and-forget on match (`api-key-service.ts:66`, `api-key-service.ts:33`, `api-key-service.ts:78`); verification throws collapse to `null` then 401 (`auth-gate.ts:71`).
-   2026-09-25 audit fix (cross-domain, done during the Tools batch): authentication used to run scrypt against EVERY active key — sequential at first, then concurrent — so cost still grew with stored-key count and blew per-request budgets (observed 5s request-path timeouts). O(1) now: `createApiKey` stores `key_hint = sha256(plaintext)` (migration `0023_api_keys_key_hint.sql` + schema mirror + local rows); `verifyKey` looks the hint up instantly and runs exactly ONE scrypt against the hinted row. The hint reveals nothing about a 256-bit random key, and scrypt still confirms every match. Rows without a hint (legacy/local fallback) keep a concurrent full-scan path; revocation union semantics unchanged.
-  2026-10-07 db-audit repair: `0011_drop_api_keys.sql` drops the table + enum, so on a fresh DB the original 0023 ALTER failed ("relation api_keys does not exist") and — because drizzle applies the pending batch in one transaction — rolled back EVERY migration after 0022 (first-run desktop migrate included). 0023 now recreates the 0002 shape (enum + table, both idempotent) before its ALTER/index so fresh and stale DBs converge; no doc-visible contract change.
-5. Strict identity: the matched row becomes `request.identity` with `(request as any).userId = apikey:<id>` and a default `workspaceId = "default"` (`auth-gate.ts:103-104`).
-6. Legacy path: unset token logs one dev-mode warning and trusts `x-user-id` as `user-1`; set token must equal `x-api-key`/`Bearer`/`x-admin-token` or 401, then trusts `x-user-id`/`x-workspace-id` headers (`auth-gate.ts:88`, `auth-gate.ts:98`, `auth-gate.ts:112`).
-7. Role gate: `requireRole(minimum)` re-runs `requireAuth`, skips further checks when already replied, else 403s below-rank roles (`auth-gate.ts:165-177`).
-8. Admin gate: strict-only, requires an `api_keys` row with `role === "admin"`, 403ing otherwise (`auth-gate.ts:184-191`); no legacy token path exists in-domain.
-9. Workspace stub: `requireWorkspaceAccess` re-runs auth and resolves a workspace id but enforces nothing beyond auth (`auth-gate.ts:121`).
-10. Socket mirror: `socket-auth.ts` verifies handshake keys via this gate (`verifyKey` → `apikey:<id>`); keyless handshakes are accepted only from loopback peers with a server-minted `loopback` identity (`local-user`/`default`), never from client claims (`register-socket-server.ts`, `socket-auth.ts:isLoopbackPeer`).
-11. Bootstrap: on boot `index.ts` calls `seedBootstrapAdminKey`, which no-ops when any non-revoked admin exists and otherwise mints a `bootstrap-admin` key printed once to stdout (`index.ts:54-60`, `api-key-service.ts:227-232`).
+1. Hook ordering (`create-app.ts`): `Host` header validation (`onRequest`, `403` on unknown hosts) → tenant DB routing (`onRequest`, `404 WORKSPACE_NOT_FOUND` for unregistered `x-workspace-id`) → `registerLocalModeGuard` (`onRequest`) → `authGate.resolveIdentitySoft` (`onRequest`) → `registerRateLimit` (`routeOptions.onRequest`) → `pinGate.requirePin` & `authGate.requireAuthMounted` (`preParsing`). `onSend` sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.
+1a. Mounted dispatch order (`requireAuthMounted`): `OPTIONS` → `/health` & `/api/health` → `isPortalDiscoveryPath` → per-IP brute-force lockout (`15` `401`s / `60_000ms` → `429 rate_limited`) → verified key (`request.identity` + `requiredRoleForRequest` RBAC) → direct loopback peer (`isDirectLoopbackPeer(request.ip, request.headers)` → `loopback-user`) → `401` (+ record failure). An explicitly presented BAD key is rejected even from direct loopback.
+2. Soft identity pre-resolution (`resolveIdentitySoft`): skips exempt/portal paths and locked-out IPs, verifies a presented key once (marking an internal symbol on `request` so `requireAuthMounted` does not re-run scrypt on bad keys), and populates `request.identity` for `@fastify/rate-limit` key bucketing without emitting `401`/`403`/`429`.
+3. Strict extract: `extractApiKey` reads `Authorization: Bearer` then `x-api-key` (`?api_key=` removed); `OPTIONS` and health paths return before any check.
+4. Strict verify: `verifyKey` rejects non-`crowd_`-prefixed keys, selects the candidate matching `sha256(key)` `keyHint` (with concurrent fallback for legacy hint-less rows), confirms with scrypt + `timingSafeEqual`, and touches `last_used_at` best-effort (`api-key-service.ts`).
+5. Centralized RBAC (`requiredRoleForRequest`): `GET`/`HEAD`/`OPTIONS` require `viewer`+ (except `/metrics` → `admin`); mutations require `operator`+ (except `/api/workspaces`, `/api/workspace/database`, `/api/mcp`, `/api/tools/execute-test`, `/api/safety`, `/api/approvals/grants` → `admin`). Below-rank keys receive `403` `{ statusCode: 403, error: "Forbidden", message: "Requires <role> role." }`.
+6. Role & admin route preHandlers: `requireRole(minimum)` and `requireAdmin` run `requireAuth` (key-strict) and check `ROLE_RANK`.
+7. Socket mirror: `socket-auth.ts` verifies handshake keys via `authGate.verifyKey` (`apikey:<id>`) and exposes `isDirectLoopbackSocket(handshake)` + `isLoopbackPeer` from `shared/core/loopback.ts`.
+8. Bootstrap & bind defaults: `index.ts` binds `env.HOST ?? "127.0.0.1"` and calls `seedBootstrapAdminKey`; `packages/client/vite.config.ts` binds `process.env.VITE_HOST || '127.0.0.1'` and sets `xfwd: true` on `/api` and `/socket.io` proxies.
 
 ## Current Implementation
 | File | Role |
 | ---- | ---- |
-| `auth-gate.ts` | HTTP gate: mode dispatch, key extraction, strict/legacy verifiers, role/admin guards, `authGate` facade |
-| `api-key-service.ts` | Key store: scrypt hash/verify, `crowd_` minting, active-key scan, create/revoke, bootstrap admin seed |
+| `auth-gate.ts` | HTTP gate: key extraction, `resolveIdentitySoft`, `requireAuthMounted` (with brute-force guard + `requiredRoleForRequest` RBAC), `requireRole`/`requireAdmin`, `authGate` facade |
+| `api-key-service.ts` | Key store + `isPortalDiscoveryPath`: scrypt hash/verify, `crowd_` minting, active-key union, create/revoke, bootstrap admin seed |
 | `pin-gate.ts` | Child domain (Auth/Pin): screenlock PIN only, not part of this gate’s contract |
-| `../../shared/core/loopback.ts` | §19 loopback predicate — the single source of truth shared by REST and Sockets |
-| `../../create-app.ts` | Mounts `requireAuthMounted` as a global `onRequest` hook (after tenant + PIN hooks) |
-| `../../auth-gate-mount.test.ts` | 9 tests: mounted behavior over the real server factory + REST/socket parity |
+| `../../shared/core/loopback.ts` | §19 loopback predicates (`isLoopbackPeer`, `isDirectLoopbackPeer`) shared by REST and Sockets |
+| `../../create-app.ts` | Wires `Host` check, CORS allowlist, tenant `404`/`503`, `resolveIdentitySoft`, `registerRateLimit`, `preParsing` PIN+auth, and `onSend` security headers |
+| `../../auth-gate-mount.test.ts` | 9 tests: mounted behavior over `buildServer()` + REST/socket `isLoopbackPeer` parity |
+| `../../auth-rbac-proxy.test.ts` | Regression suite: `X-Forwarded-For`/`Forwarded` bypass prevention, `SEC-04` DB probe auth, `SEC-02` RBAC, `401` rate-limit decrement, auth/PIN brute-force `429`, `Host` `403`, security headers, CORS tightening, `text/plain` rejection, unknown workspace `404` |
 
-Key types/functions: `ApiKeyRecord { id, label, role }`; `ApiKeyRole` (`admin|operator|viewer`, from `db/schema.ts:969`); `API_KEY_PREFIX = "crowd_"`; `verifyKey` (prefix-guard + timing-safe scan); `createApiKey` (default `viewer`); `revokeKey` (revoke-if-active); `seedBootstrapAdminKey`; `ROLE_RANK`; Fastify `request.identity` declaration merge (`auth-gate.ts:22`).
+Key types/functions: `ApiKeyRecord { id, label, role }`; `ApiKeyRole` (`admin|operator|viewer`, from `db/schema.ts`); `API_KEY_PREFIX = "crowd_"`; `verifyKey`; `createApiKey`; `revokeKey`; `seedBootstrapAdminKey`; `requiredRoleForRequest`; `resolveIdentitySoft`; `resetAuthBruteForceForTests`; `ROLE_RANK`; Fastify `request.identity` declaration merge.
 
 ## Ports
 - `isStrictAuth` — always `true` (strict-only; legacy flag removed).
-- `requireAuth` — global preHandler (strict verification only).
+- `requireAuth` — preHandler (strict key verification only).
+- `requireAuthMounted` (`authGate.requireAuthMounted`) — global `preParsing` gate mounted in `create-app.ts` (portal discovery exemptions, per-IP brute-force `429`, API-key verify + centralized RBAC `403`, direct loopback trust).
+- `resolveIdentitySoft` (`authGate.resolveIdentitySoft`) — `onRequest` soft key resolver executed before `@fastify/rate-limit` for `request.identity?.id` bucketing.
+- `requiredRoleForRequest` (`authGate.requiredRoleForRequest`) — centralized `(method, path) => ApiKeyRole` RBAC helper.
 - `requireRole` — factory returning a preHandler enforcing a minimum `viewer|operator|admin` rank.
-- `requireAdmin` — preHandler enforcing admin role.
+- `requireAdmin` — preHandler enforcing `admin` role.
+- `isPortalDiscoveryPath` (`authGate.isPortalDiscoveryPath`) — pre-key portal exemption predicate (re-exported from `api-key-service.ts`).
+- `isLoopbackPeer` (`authGate.isLoopbackPeer`) — §19 raw loopback address predicate (`shared/core/loopback.ts`).
+- `isDirectLoopbackPeer` (`authGate.isDirectLoopbackPeer`) — proxy-aware loopback predicate (`shared/core/loopback.ts`).
+- `resetAuthBruteForceForTests` (`authGate.resetAuthBruteForceForTests`) — clears the per-IP failed-credential brute-force map in tests.
 - `verifyKey` — verifies a presented key against active rows (re-exported; Sockets calls it via the gate).
 - `createApiKey` — mints a key row (default `viewer`).
 - `revokeKey` — revokes a key row if active.
 - `seedBootstrapAdminKey` — mints the once-printed bootstrap admin when none exists.
-- `authGate.requireAuthMounted` — the GLOBAL onRequest hook actually registered in `create-app.ts`.
-- `authGate.isPortalDiscoveryPath` — the pre-key portal exemption predicate (also unit-tested).
-- `authGate.isLoopbackPeer` — the §19 same-machine trust predicate, shared with Sockets.
 - `authGate` — facade exposing the ports above.
 
 ## Relations
@@ -101,21 +98,15 @@ Exempt paths (the complete list — kept as small as the portal flow actually re
 - `/health`, `/api/health` — liveness/readiness probes.
 - `GET /api/workspaces` — the portal must enumerate workspaces before a key is known.
 - `GET /api/workspaces/:id` — entering a workspace from the portal.
-- `POST /api/workspaces/database/test` — pre-creation connection probe; validates a URL and touches no
-  workspace state.
 - `GET /api/workspaces/:id/screen-lock` — the lock screen must render before a key is known.
 
-Deliberately NOT exempt: every workspace MUTATION (`POST /api/workspaces`, `PATCH`, `DELETE`), the
-screen-lock WRITE endpoints, and every other API route. The desktop app reaches those through loopback
-trust; a remote caller must present a key.
+Deliberately NOT exempt: `POST /api/workspaces/database/test` (SEC-04 closed unauthenticated SSRF exemption; direct loopback still works via `isDirectLoopbackPeer`), every workspace MUTATION (`POST /api/workspaces`, `PATCH`, `DELETE`), the screen-lock WRITE endpoints, and every other API route. The desktop app reaches those through direct loopback trust; a remote caller must present an API key with the required role.
 
-Loopback trust (mirrors the socket handshake boundary exactly):
-- Trusted addresses: `127.0.0.1`, `::1`, `::ffff:127.0.0.1`. The predicate lives in ONE place
-  (`shared/core/loopback.ts`) and both transports import it, so the boundaries cannot drift.
-- Rationale: §19 is a single-user local-app threat model. The embedded desktop backend listens on
-  loopback only, so a keyless loopback request grants nothing a remote caller could obtain.
-- A presented-but-invalid key fails even on loopback — address trust never overrides a supplied
-  credential.
+Loopback trust (mirrors the socket handshake boundary):
+- Raw predicate `isLoopbackPeer`: `127.0.0.1`, `::1`, `::ffff:127.0.0.1` (`shared/core/loopback.ts`).
+- Proxy-aware predicate `isDirectLoopbackPeer(address, headers)` / `isDirectLoopbackSocket(handshake)`: requires `isLoopbackPeer(address)` AND rejects non-loopback `x-forwarded-for`, `forwarded`, `x-real-ip`, `x-forwarded-host`, or external proxy-hop headers (`via`, `cf-connecting-ip`, `true-client-ip`, `x-client-ip`, `fastly-client-ip`, `x-cluster-client-ip`).
+- Rationale: §19 is a single-user local-app threat model. `index.ts` defaults to `env.HOST ?? "127.0.0.1"` and Vite defaults to `process.env.VITE_HOST || '127.0.0.1'` with `xfwd: true`.
+- A presented-but-invalid key fails even on direct loopback — address trust never overrides a supplied credential.
 Credential channels (one credential per header):
 - `Authorization` (Bearer) and `x-api-key` are API-key channels ONLY — a presented value is always
   verified as an API key (`extractApiKey`, `auth-gate.ts:62-71`), never as a screenlock PIN.
