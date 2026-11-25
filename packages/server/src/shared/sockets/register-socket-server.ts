@@ -40,7 +40,7 @@ import type {
 import type { AgentProfile } from "../../agents/agent-gate.js";
 import { logMetric, logWarn } from "../core/structured-log.js";
 import { queueGate } from "../../queue/queue-gate.js";
-import { activeRuns, beginRun, endRun, runKey, DuplicateRunError } from "../core/active-runs.js";
+import { activeRuns, beginRun, cancelTargets, endRun, runKey, DuplicateRunError } from "../core/active-runs.js";
 
 const mentionParser = new MentionParser();
 // Agent execution is routed through runtimeGate
@@ -653,21 +653,20 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
     // channel, optionally scoped to a single agent. Every active controller for
     // the key is aborted (the registry is array-safe), and the runtime layer
     // converts the abort into status 'cancelled' (no failure message persisted).
+    // Audit HIGH-2: with a `runId`, the abort is scoped to that ONE run (the
+    // executor binds row ids onto the signals), so Stop on a jobs card can
+    // never kill unrelated runs sharing the channel.
     socket.on("user:cancel", async (payload) => {
-      const { channelId, agentId } = payload || ({} as any);
+      const { channelId, agentId, runId } = payload || ({} as any);
       if (!channelId) return;
       let cancelled = 0;
-      for (const [key, entries] of [...activeRuns.entries()]) {
-        const [runChannel, runAgent] = key.split(":");
-        if (runChannel !== channelId) continue;
-        if (agentId && runAgent !== agentId) continue;
-        for (const entry of entries) {
-          cancelled++;
-          broker.emit("agent:status", { agentId: runAgent, status: "idle" }, { channelId });
-          entry.controller.abort(new Error(`Run cancelled by user (channel=${channelId}).`));
-        }
+      for (const { key, entry } of cancelTargets({ channelId, agentId, runId })) {
+        const runAgent = key.split(":")[1];
+        cancelled++;
+        broker.emit("agent:status", { agentId: runAgent, status: "idle" }, { channelId });
+        entry.controller.abort(new Error(`Run cancelled by user (channel=${channelId}).`));
       }
-      console.log(`[Socket] user:cancel in #${channelId}${agentId ? ` agent=${agentId}` : ""} — aborted ${cancelled} run(s)`);
+      console.log(`[Socket] user:cancel in #${channelId}${agentId ? ` agent=${agentId}` : ""}${runId ? ` run=${runId}` : ""} — aborted ${cancelled} run(s)`);
     });
 
     socket.on("user:message", async (payload) => {
@@ -800,6 +799,11 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
         }
         const { run, checkpoint } = result;
         const resumeContext = checkpoint ? { watermarkSeq: checkpoint.watermarkSeq, completedCallIds: checkpoint.completedCallIds, historyRef: checkpoint.historyRef, updatedAt: checkpoint.updatedAt } : { watermarkSeq: 0, completedCallIds: [] as string[] };
+        // audit MEDIUM-6: resume honors the run's original runtime. Only a
+        // concrete known runtime is forwarded; "auto"/unknown values use the
+        // same validator as the pin path and stay absent so the Router re-decides.
+        // The validator's set matches queue/run-worker.ts KNOWN_RUNTIMES.
+        const resumeExplicitRuntime = runtimeTypeFromString(run.runtimeType);
         const queueMode = queueGate.mode();
         // RUN-006 (socket leg): the ack carries delivery honesty like the REST
         // route — an enqueue failure used to emit run:resume:ok regardless.
@@ -815,6 +819,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
               messageId,
               userInput: "",
               workspaceId: run.workspaceId ?? undefined,
+              ...(resumeExplicitRuntime ? { explicitRuntime: resumeExplicitRuntime } : {}),
               // @ts-ignore
               resumeContext,
               // @ts-ignore
@@ -865,6 +870,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
             userInput: "",
             broker,
             runId: run.id,
+            ...(resumeExplicitRuntime ? { explicitRuntime: resumeExplicitRuntime } : {}),
             resumeContext,
           }, deps.executeRun);
         }

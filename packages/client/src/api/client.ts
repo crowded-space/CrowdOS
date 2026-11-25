@@ -434,12 +434,11 @@ export const apiClient = {
       'Failed to fetch recent events'
     );
   },
+  // LOW-7 (2026-11-18): never swallow fetch failures. The store's
+  // fetchArtifacts deliberately routes a throw into artifactsFetchError; an
+  // empty-list fallback here made that honest error slot dead code.
   async getArtifacts(runId: string) {
-    try {
-      return await fetchJsonOrThrow(`${BACKEND_URL}/api/artifacts?runId=${encodeURIComponent(runId)}`, { method: 'GET' }, 'Failed to fetch artifacts');
-    } catch {
-      return { artifacts: [] };
-    }
+    return await fetchJsonOrThrow(`${BACKEND_URL}/api/artifacts?runId=${encodeURIComponent(runId)}`, { method: 'GET' }, 'Failed to fetch artifacts');
   },
   // ART-1: list rows truncate patch/contentRef to 500 chars. Fetch the full
   // row before apply/revert so Apply never writes a truncated body.

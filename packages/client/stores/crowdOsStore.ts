@@ -14,6 +14,9 @@ import { apiClient, setActiveWorkspaceId } from '../src/api/client';
 import { setActiveWorkspaceIdGetter, withTenantHeaders } from '../src/config/pin';
 import { isScreenlockError, useScreenLockStore } from './screenLockStore';
 import { loadOperatorProfile } from '../components/workspace/operator-profile-model';
+import { projectJobStatusEvent } from './job-projection';
+import { jobFailureItems } from './inbox-projection';
+import { resolveChannelLabel } from './channel-label';
 
 // UX-7: DEMO_FALLBACK honesty — when false, outages show errors, not seeded demo data
 const DEMO_FALLBACK: boolean = (() => {
@@ -111,8 +114,9 @@ export interface jobRow {
   updatedAt: string;
 }
 // Phase D: inbox row. Derived, never a second model: approvals project from
-// approvalRequests, failures from messages with a failed or cancelled turn,
-// and mentions from channels whose hasMention flag is set. kind decides the
+// approvalRequests, failures from messages with a failed or cancelled turn
+// (the server never sets turnStatus) plus failed runs projected from
+// jobsByRun, and mentions from channels whose hasMention flag is set. kind decides the
 // badge (approval amber, mention rose) with icon plus text, never color-only.
 // Deep-link target is channel-only via setActiveChannel; run and inbox
 // targets come later (recorded gap, never invented).
@@ -707,7 +711,7 @@ interface CrowdOSState {
   channelSeq: Record<string, number>;
   reconnectDigest: { message: string; visible: boolean } | null;
   cancellingByAgent: Record<string, boolean>;
-  cancelRun: (channelId: string, agentId?: string) => void;
+  cancelRun: (channelId: string, agentId?: string, runId?: string) => void;
   clearReconnectDigest: () => void;
   /** §30: joins the channel room within the given workspace scope (defaults to the active one). */
   emitChannelJoin: (channelId: string, workspaceId?: string | null) => void;
@@ -758,7 +762,6 @@ interface CrowdOSState {
   // resume/compensations/get), so Stop (existing cancelRun transport) +
   // Retry (existing POST resume) are the only actions.
   jobsByRun: Record<string, jobRow>;
-  setJobsByRun: (runId: string, patch: Partial<jobRow>) => void;
   stopRun: (runId: string) => void;
   // Phase D: inbox Later flag, local-only (no server defer endpoint exists).
   // Deferred approval ids hide from Pending but stay listed under Later.
@@ -766,8 +769,9 @@ interface CrowdOSState {
   deferLater: (approvalId: string) => void;
   undeferInbox: (approvalId: string) => void;
   // Phase D: inboxItems DERIVED selector, not a stored slice. Projects live
-  // from approvalRequests plus message failures plus channel mentions, so the
-  // inbox can never drift into a second approval model.
+  // from approvalRequests plus two failure sources (message turnStatus and
+  // failed runs from jobsByRun, deduped by runId) plus channel mentions, so
+  // the inbox can never drift into a second approval or run model.
   inboxItems: () => inboxItem[];
 
   // Phase E slice 1: per-channel drafts (store is source; crowdos_drafts is
@@ -917,7 +921,28 @@ const initialSelectedMode: ComposerMode = (() => {
     try { emitChannelJoin(channelId, get().activeWorkspaceId); } catch {}
   }
 
-  async function fetchGapAndDigest(channelId: string, afterSeq: number) {
+  // Audit HIGH-1: reconnect gap replay covers every channel of the ACTIVE
+  // workspace (top-level + categorized), deduped, so job rows go fresh
+  // everywhere — not just the active channel. Each channel replays from its
+  // own persisted seq cursor.
+  function activeWorkspaceChannelIds(): string[] {
+    const activeWsId = get().activeWorkspaceId;
+    const ws = get().workspaces.find(w => w.id === activeWsId);
+    if (!ws) return [];
+    const ids = new Set<string>();
+    for (const c of ws.channels ?? []) { if (c?.id) ids.add(c.id); }
+    for (const category of ws.categories ?? []) {
+      for (const c of category?.channels ?? []) { if (c?.id) ids.add(c.id); }
+    }
+    return [...ids];
+  }
+
+  // Audit HIGH-1: gap replay projects run.status_changed into the jobs
+  // slice through the shared projection (job-projection.ts), batched into
+  // one set + one mirror persist per channel gap. With jobsOnly=true
+  // (non-active channels on reconnect) it does ONLY that — no message
+  // merge, no digest banner; the active channel keeps the full replay.
+  async function fetchGapAndDigest(channelId: string, afterSeq: number, jobsOnly = false) {
     try {
       const res = await fetch(`${BACKEND_URL}/api/events/recent?channelId=${encodeURIComponent(channelId)}&afterSeq=${afterSeq}&limit=100`);
       if (!res.ok) return;
@@ -928,16 +953,41 @@ const initialSelectedMode: ComposerMode = (() => {
       let runsFailed = 0;
       let newMessages = 0;
       const msgsToAdd: Message[] = [];
+      const batchJobs: Record<string, jobRow> = {};
+      const batchRuntimes: Record<string, string> = {};
+      const nowIso = new Date().toISOString();
       for (const ev of events) {
         if (typeof ev.seq === 'number') persistSeq(channelId, ev.seq);
         const type = ev.type;
         const payload = ev.payload;
         if (type === 'run.status_changed') {
-          const st = payload?.status;
-          if (st === 'completed') runsFinished++;
-          else if (st === 'failed') runsFailed++;
+          const p = (payload ?? {}) as { runId?: unknown; channelId?: unknown; agentId?: unknown; runtimeType?: unknown; status?: unknown; to?: unknown };
+          const evRunId = typeof p.runId === 'string' ? p.runId : undefined;
+          if (evRunId && typeof p.runtimeType === 'string' && p.runtimeType !== '') {
+            batchRuntimes[evRunId] = p.runtimeType;
+          }
+          const prevJob = (evRunId ? batchJobs[evRunId] : undefined)
+            ?? (evRunId ? get().jobsByRun[evRunId] as jobRow | undefined : undefined);
+          const projected = projectJobStatusEvent(
+            prevJob,
+            {
+              runId: evRunId,
+              channelId: typeof p.channelId === 'string' ? p.channelId : undefined,
+              agentId: typeof p.agentId === 'string' ? p.agentId : undefined,
+              runtimeType: p.runtimeType,
+              status: p.status ?? p.to,
+            },
+            prevJob?.runtime ?? (evRunId ? batchRuntimes[evRunId] ?? get().runRuntimeByRun[evRunId] ?? null : null),
+            nowIso,
+          );
+          if (projected && evRunId) batchJobs[evRunId] = projected;
+          if (!jobsOnly) {
+            const st = payload?.status;
+            if (st === 'completed') runsFinished++;
+            else if (st === 'failed') runsFailed++;
+          }
         }
-        if (type === 'message:new' && payload) {
+        if (!jobsOnly && type === 'message:new' && payload) {
           const p = payload as any;
           if (!p.isInternalMonologue) {
             newMessages++;
@@ -951,6 +1001,14 @@ const initialSelectedMode: ComposerMode = (() => {
           }
         }
       }
+      if (Object.keys(batchJobs).length > 0 || Object.keys(batchRuntimes).length > 0) {
+        set((state: any) => ({
+          jobsByRun: Object.keys(batchJobs).length > 0 ? { ...state.jobsByRun, ...batchJobs } : state.jobsByRun,
+          runRuntimeByRun: Object.keys(batchRuntimes).length > 0 ? { ...state.runRuntimeByRun, ...batchRuntimes } : state.runRuntimeByRun,
+        }));
+        persistJobsByRun(get().jobsByRun as Record<string, jobRow>);
+      }
+      if (jobsOnly) return;
       if (msgsToAdd.length > 0) {
         set((state: any) => {
           const existingIds = new Set(state.messages.map((m: Message) => m.id));
@@ -985,8 +1043,14 @@ const initialSelectedMode: ComposerMode = (() => {
       return;
     }
     if (wasDisconnected) {
-      const afterSeq = seqCursors[activeCh] ?? 0;
-      await fetchGapAndDigest(activeCh, afterSeq);
+      // Audit HIGH-1: replay the gap for ALL channels of the active
+      // workspace so jobsByRun goes fresh workspace-wide. The active channel
+      // keeps today's full replay (messages + digest); the other channels
+      // run the jobs-only mode — no message merge, no digest, no join.
+      for (const ch of activeWorkspaceChannelIds()) {
+        if (ch === activeCh) await fetchGapAndDigest(ch, seqCursors[ch] ?? 0);
+        else await fetchGapAndDigest(ch, seqCursors[ch] ?? 0, true);
+      }
       emitChannelJoinDebounced(activeCh);
       wasDisconnected = false;
     } else {
@@ -1776,41 +1840,26 @@ const initialSelectedMode: ComposerMode = (() => {
     if (typeof seq === 'number' && channelId) persistSeq(channelId, seq);
     if (!channelId || !status) return;
     const st = String(status).toLowerCase();
-    // Phase D: project the jobs slice from this SAME ingestion (never a
-    // second run model). step/tokens/cost stay null: no payload or artifact
-    // field carries them, so the view renders a dash, never a zero.
-    // elapsedMs is honest wall-clock observation between the first and
-    // latest event for the run.
+    // Phase D: project the jobs slice from this SAME ingestion through the
+    // shared projection (job-projection.ts) — the gap replay builds its rows
+    // through it too, never a second run model. step/tokens/cost stay null:
+    // no payload or artifact field carries them, so the view renders a dash,
+    // never a zero. elapsedMs is honest wall-clock observation between the
+    // first and latest event for the run.
     if (statusRunId) {
       const nowIso = new Date().toISOString();
       const prevJob = get().jobsByRun[statusRunId] as jobRow | undefined;
-      const prevAgentIds = prevJob?.agentIds ?? [];
-      const nextAgentIds = agentId && !prevAgentIds.includes(agentId)
-        ? [...prevAgentIds, agentId]
-        : prevAgentIds;
-      const firstSeenAt = prevJob?.firstSeenAt ?? nowIso;
-      const seenMs = Date.parse(firstSeenAt);
-      const nowMs = Date.parse(nowIso);
-      const nextJob: jobRow = {
-        runId: statusRunId,
-        channelId,
-        agentIds: nextAgentIds,
-        runtime: (typeof statusRuntime === 'string' && statusRuntime !== '')
-          ? statusRuntime
-          : (prevJob?.runtime ?? get().runRuntimeByRun[statusRunId] ?? null),
-        status: String(status),
-        step: prevJob?.step ?? null,
-        elapsedMs: Number.isFinite(seenMs) && Number.isFinite(nowMs)
-          ? Math.max(0, nowMs - seenMs)
-          : null,
-        tokens: prevJob?.tokens ?? null,
-        cost: prevJob?.cost ?? null,
-        firstSeenAt,
-        updatedAt: nowIso,
-      };
-      const nextJobs = { ...get().jobsByRun, [statusRunId]: nextJob };
-      set({ jobsByRun: nextJobs });
-      persistJobsByRun(nextJobs);
+      const nextJob = projectJobStatusEvent(
+        prevJob,
+        { runId: statusRunId, channelId, agentId, runtimeType: statusRuntime, status },
+        prevJob?.runtime ?? get().runRuntimeByRun[statusRunId] ?? null,
+        nowIso,
+      );
+      if (nextJob) {
+        const nextJobs = { ...get().jobsByRun, [statusRunId]: nextJob };
+        set({ jobsByRun: nextJobs });
+        persistJobsByRun(nextJobs);
+      }
     }
     if (st === 'cancelled') {
       if (agentId) {
@@ -1876,7 +1925,10 @@ const initialSelectedMode: ComposerMode = (() => {
             if (Notification.permission === 'granted') {
               const agentName = get().agents.find((a: Agent) => a.id === agentId)?.name || 'Agent';
               const title = st === 'completed' ? `Run completed: ${agentName}` : `Run failed: ${agentName}`;
-              const body = `Channel #${channelId} • ${st}`;
+              // LOW-9: name the channel, never leak its raw UUID. Unknown or
+              // deleted channels fall back to a friendly "#unknown" label; the
+              // click deep-link below still carries the real channelId.
+              const body = `Channel ${resolveChannelLabel(channelId, get().workspaces)} • ${st}`;
               // Phase D: click routes to the run/channel deep-link
               // (best-effort dynamic import, never breaks the shell).
               // No native bridge: window.crowdos exposes invoke/on +
@@ -1988,7 +2040,7 @@ const initialSelectedMode: ComposerMode = (() => {
     outbox: parsedOutbox,
     appliesTo: {},
 
-    cancelRun: (channelId: string, agentId?: string) => {
+    cancelRun: (channelId: string, agentId?: string, runId?: string) => {
       const targetChannel = channelId || get().activeChannelId;
       if (!targetChannel) return;
       if (agentId) {
@@ -2012,7 +2064,10 @@ const initialSelectedMode: ComposerMode = (() => {
         }
         set((s: any) => ({ cancellingByAgent: { ...s.cancellingByAgent, ...updates } }));
       }
-      try { socket.emit('user:cancel' as any, { channelId: targetChannel, agentId }); } catch {}
+      // Audit HIGH-2: runId scopes the server-side abort to ONE run (the
+      // executor binds row ids onto the registry signals) so Stop on a jobs
+      // card can never kill unrelated runs in the same channel.
+      try { socket.emit('user:cancel' as any, { channelId: targetChannel, agentId, runId }); } catch {}
       setTimeout(() => {
         set((s: any) => {
           const next = { ...s.cancellingByAgent };
@@ -4059,32 +4114,6 @@ const initialSelectedMode: ComposerMode = (() => {
       }
     },
 
-    setJobsByRun: (runId, patch) => {
-      if (!runId) return;
-      const nowIso = new Date().toISOString();
-      const prev = get().jobsByRun[runId] as jobRow | undefined;
-      const firstSeenAt = prev?.firstSeenAt
-        ?? (typeof patch.firstSeenAt === 'string' ? patch.firstSeenAt : nowIso);
-      const merged: jobRow = {
-        runId,
-        channelId: patch.channelId ?? prev?.channelId ?? '',
-        agentIds: patch.agentIds ?? prev?.agentIds ?? [],
-        runtime: patch.runtime !== undefined ? patch.runtime : (prev?.runtime ?? null),
-        status: patch.status ?? prev?.status ?? 'unknown',
-        step: patch.step !== undefined ? patch.step : (prev?.step ?? null),
-        elapsedMs: patch.elapsedMs !== undefined ? patch.elapsedMs : (prev?.elapsedMs ?? null),
-        tokens: patch.tokens !== undefined ? patch.tokens : (prev?.tokens ?? null),
-        cost: patch.cost !== undefined ? patch.cost : (prev?.cost ?? null),
-        firstSeenAt,
-        updatedAt: nowIso,
-      };
-      // Channel-less rows are not renderable; skip rather than store them.
-      if (!merged.channelId) return;
-      const nextJobs = { ...get().jobsByRun, [runId]: merged };
-      set({ jobsByRun: nextJobs });
-      persistJobsByRun(nextJobs);
-    },
-
     // Phase D: Stop reuses the existing cancelRun transport (socket
     // user:cancel). No pauseRun: the server exposes no pause endpoint
     // (routes/runs.ts has only resume/compensations/get), so Stop + Retry
@@ -4094,7 +4123,9 @@ const initialSelectedMode: ComposerMode = (() => {
       const channelId = job?.channelId || get().activeChannelId;
       if (!channelId) return;
       const agentId = job && job.agentIds.length === 1 ? job.agentIds[0] : undefined;
-      get().cancelRun(channelId, agentId);
+      // Run-scoped (audit HIGH-2): the runId rides the payload so the server
+      // aborts exactly this run instead of every run in the channel.
+      get().cancelRun(channelId, agentId, runId);
     },
 
     // Phase D: inbox Later flag, local-only (no server defer endpoint
@@ -4231,7 +4262,10 @@ const initialSelectedMode: ComposerMode = (() => {
 
     // Phase D: inboxItems DERIVED projector (not a stored slice).
     // Approvals project live from approvalRequests (pending only, deferred
-    // hidden); failures from messages whose turnStatus is failed/cancelled;
+    // hidden); failures come from two sources — messages whose turnStatus is
+    // failed/cancelled (server never sets it; only locally synthesized
+    // cancellations carry it) AND failed runs projected from jobsByRun via
+    // jobFailureItems, deduped by runId so a run never appears twice;
     // mentions from channels with hasMention set (top-level + categories).
     // Deep-link target is channel-only via setActiveChannel; run/inbox
     // targets come later (recorded gap, never invented).
@@ -4239,6 +4273,7 @@ const initialSelectedMode: ComposerMode = (() => {
       const state = get();
       const deferred = state.inboxDeferred as Record<string, true>;
       const out: inboxItem[] = [];
+      const messageFailureRunIds = new Set<string>();
       for (const req of state.approvalRequests as ApprovalRequest[]) {
         if (req.status !== 'pending') continue;
         if (deferred[req.id]) continue;
@@ -4255,15 +4290,21 @@ const initialSelectedMode: ComposerMode = (() => {
       for (const msg of state.messages as Message[]) {
         const st = (msg as Message).turnStatus;
         if (st !== 'failed' && st !== 'cancelled') continue;
+        const msgRunId = (msg.metadata as any)?.runId ?? null;
+        if (msgRunId) messageFailureRunIds.add(msgRunId);
         out.push({
           id: 'failure:' + msg.id,
           kind: 'failure',
           title: st === 'failed' ? 'Run failed' : 'Run cancelled',
           detail: msg.content ? msg.content.slice(0, 120) : null,
           channelId: msg.channelId,
-          runId: (msg.metadata as any)?.runId ?? null,
+          runId: msgRunId,
           approvalId: null,
         });
+      }
+      for (const item of jobFailureItems(state.jobsByRun as Record<string, jobRow>)) {
+        if (item.runId && messageFailureRunIds.has(item.runId)) continue;
+        out.push(item);
       }
       for (const ws of state.workspaces as Workspace[]) {
         const top = (ws.channels || []) as Channel[];

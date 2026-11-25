@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { CrowSigil } from '@/components/ui/CrowSigil';
 import AgentRow from './AgentRow';
 import { isStoppableRunStatus } from './run-stoppability';
+import { isAgentStopping } from './roster-stoppability';
 
 // Terminal run states mirror JobsView/RunHeader (server run-state-machine).
 // Terminal rows render a static snapshot and hide Stop; non-terminal rows
@@ -61,11 +62,13 @@ export function RosterPanel(): React.JSX.Element {
   const presenceByAgent = useMemo(() => {
     const jobs = Object.values(jobsByRun ?? {}).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
     const byAgent = new Map<string, { runId: string; elapsedMs: number | null; cost: number | null; liveSince: string | null; live: boolean; stopping: boolean; canStop: boolean }>();
-    const cancellingKeys = Object.keys(cancellingByAgent ?? {});
     for (const job of jobs) {
       const terminal = TERMINAL_ROSTER_RUN_STATUSES.has(String(job.status).toLowerCase());
-      const stopping = cancellingKeys.some(k => k.startsWith(job.channelId + ':'));
       for (const agentId of job.agentIds) {
+        // Audit LOW-11: scope "Stopping..." to this agent's own key (or the
+        // channel wildcard); a sibling's cancel in the same channel must not
+        // freeze this row. The channel-wide header Stop is intentionally different.
+        const stopping = isAgentStopping(cancellingByAgent ?? {}, job.channelId, agentId);
         const prev = byAgent.get(agentId);
         // Jobs sorted newest-first: first live job wins; a terminal job only
         // fills the slot when no live job named this agent.

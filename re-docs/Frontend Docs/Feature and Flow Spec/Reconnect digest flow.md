@@ -1,18 +1,19 @@
 # Reconnect digest flow
-> Type: Flow · Status: aligned · Updated: 2026-10-04
+> Type: Flow · Status: aligned · Updated: 2026-11-18
 ## Intent
 Survive a dropped socket without losing history: show offline state, replay the missed gap on reconnect, summarize it, then resume live render.
 ## Architectural decision
 - [Observed] Gap replay is REST-based (`/api/events/recent?afterSeq`), not socket backlog — reconnect fetches what the seq cursor missed (`crowdOsStore.ts:589-595`). The endpoint serves the server's §29 local event log (append-only, per channel) and is no longer a no-op: as of 2026-09-21 it returns real events ordered ascending by `seq`, with `afterSeq` exclusive.
 - [Observed] The digest banner is summary-only; missed `message:new` payloads are merged into state separately, so the banner can auto-clear without losing data (`crowdOsStore.ts:623-645`).
 - [Observed] A module-level `wasDisconnected` flag gates gap-fetch so a first connect only rejoins, while a post-drop connect replays (`crowdOsStore.ts:569,656-663`).
+- [Observed] Reconnect replay covers every channel of the ACTIVE workspace, not just the active one: `activeWorkspaceChannelIds` (top-level + categorized, deduped) drives a per-channel replay from each channel's own persisted seq cursor. Every replayed channel projects `run.status_changed` into the jobs slice through the shared `projectJobStatusEvent` (`job-projection.ts` — the same row model live ingestion uses; audit HIGH-1), batched into one set + one `persistJobsByRun` per channel gap; message merge and the digest banner stay active-channel-only (`crowdOsStore.ts` connect handler + `fetchGapAndDigest`).
 - [Observed] The persistent degraded-state strip carries one recovery action: socket/browser loss retries `socket.connect()`; database-degraded local mode opens the workspace settings overview.
 ## How it works
 1. Disconnect: socket `disconnect` sets `wasDisconnected = true` and shows an "Offline — reconnecting…" banner (`crowdOsStore.ts:667-671`); `connect_error` shows a retrying banner (`crowdOsStore.ts:672-674`).
 2. Reconnect: socket auto-reconnects same-origin with 1 s → 5 s backoff and rejoins the persisted channel on every `connect` (`src/config/socket.ts:16-28,98-105`).
-3. Replay gap: on `connect` after a disconnect, the store reads the per-channel seq cursor and calls `fetchGapAndDigest(activeCh, afterSeq)` before rejoining (`crowdOsStore.ts:656-659`).
-4. Merge: gap events persist seq per event, dedupe `message:new` payloads by id into `messages`, and cap/persist the mirror (`crowdOsStore.ts:600-633`).
-5. Digest: run completions/failures and new-message counts compose a "While you were away: …" banner that auto-clears after ~9 s (`crowdOsStore.ts:634-646`).
+3. Replay gap: on `connect` after a disconnect, the store replays EVERY channel of the active workspace (`activeWorkspaceChannelIds`: top-level + categorized, deduped), each from its own persisted seq cursor (`seqCursors[id] ?? 0`), before rejoining; the active channel keeps the full replay, the others run `fetchGapAndDigest` in jobs-only mode (`crowdOsStore.ts` connect handler).
+4. Merge: gap events persist seq per event; the active channel dedupes `message:new` payloads by id into `messages` and caps/persists the mirror; EVERY replayed channel projects `run.status_changed` into `jobsByRun` + `runRuntimeByRun` through `projectJobStatusEvent` — one batched set + one `persistJobsByRun` per channel gap — so job cards can no longer go permanently stale after a reconnect (audit HIGH-1).
+5. Digest: active-channel-only — run completions/failures and new-message counts from the ACTIVE channel's gap compose a "While you were away: …" banner that auto-clears after ~9 s (`crowdOsStore.ts:634-646`).
 6. Resume render: `MainChatArea` toasts the digest on visibility and renders the inline banner until cleared (`MainChatArea.tsx:54,149-151,778-788`); channel switches also gap-fetch on entry when a cursor exists (`crowdOsStore.ts:2483-2488`).
 6. Resume render: `MainChatArea` fires a `Connection update` toast carrying the digest message and renders the inline banner with a named `Dismiss connection notice` control until cleared (`MainChatArea.tsx:149-152,789-799`); channel switches also gap-fetch on entry when a cursor exists (`crowdOsStore.ts:2483-2488`).
 7. Manual recovery: `OfflineBanner.tsx` uses connectivity state to show either Retry connection (calls `socket.connect()` while disconnected) or Database settings (opens settings overview via `App.tsx`); Retry and Dismiss are distinct — Retry re-handshakes, Dismiss only clears the viewed notice.
@@ -26,17 +27,19 @@ Survive a dropped socket without losing history: show offline state, replay the 
 ## Components involved
 | Area doc | Role |
 |---|---|
-| <../Domain Spec/Stores.md> | Owns seq cursors, `fetchGapAndDigest`, digest banner state, and message merge |
+| <../Domain Spec/Stores.md> | Owns seq cursors, `fetchGapAndDigest`, the shared `projectJobStatusEvent` row model (`job-projection.ts`), digest banner state, and message merge |
 | <../Domain Spec/Client Infra.md> | Owns socket singleton, reconnect backoff, and debounced `channel:join` rejoin |
 ## Current state
 Disconnect/degraded strip with recovery action → backoff or manual reconnect → seq-based gap fetch → deduped merge → timed digest → resume render matches the area docs.
 ## Alignment notes
+- 2026-11-18 Audit HIGH-1: reconnect gap replay now projects `run.status_changed` into the jobs slice for ALL channels of the active workspace via the shared projection `projectJobStatusEvent` (`job-projection.ts`) — live ingestion and replay both build `jobRow` through it, so a reconnect can no longer leave stale rows (e.g. stuck "resumable") that the `crowdos_jobs_by_run` mirror would rehydrate on boot. Digest + message replay remain active-channel-only; `emitChannelJoinDebounced` stays active-channel-only.
 - 2026-10-04 Phase E: `flushOutbox` runs after gap replay on reconnect (replayed history lands first; fresh connects flush too so restart-queued rows never wait a full disconnect cycle) (`crowdOsStore.ts:964-970`); outbox rows emit via the existing `user:message` transport in `queuedAt` order, idempotent by entry id, emit failure marks the row `failed` (never silent loss). Composer keeps its text (will-send copy). Honest pending marker: no unread divider is rendered on reconnect (store keeps no last-read anchor — see Message rendering). Offline `queueSend` entry point lives in `MainChatArea.tsx:562-576`.
 ## User Decision:
 
 ## Target Contract
 > Status: Target. Flow-scoped view. Authority stays in linked area and domain docs.
-* Gap replay stays REST-based via /api/events/recent?afterSeq, never socket backlog. wasDisconnected gates gap-fetch: first connect only rejoins, post-drop replays.
+* Gap replay stays REST-based via /api/events/recent?afterSeq, never socket backlog. wasDisconnected gates gap-fetch: first connect only rejoins, post-drop replays — across every channel of the active workspace, each from its own persisted seq cursor.
+* Reconnect replay projects run.status_changed into the jobs slice for every active-workspace channel through ONE shared projection (`projectJobStatusEvent`); non-active channels get jobs projection only — no messages, no digest, no join.
 * Digest banner stays summary-only with message:new merged separately. Banner auto-clear never loses data.
 * Digest covers run status plus message:new; presence, approvals, artifacts have an explicit replay-or-live contract. Silent gap loss is forbidden.
 * reconnectDigest persists across reload or is explicitly in-memory-only with a documented loss window.

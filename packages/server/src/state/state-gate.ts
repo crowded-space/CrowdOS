@@ -10,9 +10,15 @@ import { runsGate } from "../runs/runs-gate.js";
 import { messageGate } from "../messages/message-gate.js";
 import type { RunStatus } from "../runs/runs-gate.js";
 import type { AppendMessageInput, AppendMessageOpts } from "../messages/message-gate.js";
-import type { BrokerEventMap, EventBroker } from "../event-broker/event-broker-gate.js";
+import type { EventBroker } from "../event-broker/event-broker-gate.js";
+import {
+  emitRunStatus,
+  flushPendingRunStatusEvents,
+  resetPendingStatusEventsForTests as resetRunStatusEmitterForTests,
+  type RunStatusChangedPayload,
+} from "../shared/core/run-status-emitter.js";
 
-type StatusChangedPayload = BrokerEventMap["run.status_changed"];
+type StatusChangedPayload = RunStatusChangedPayload;
 
 export interface RunTransitionInput {
   runId: string;
@@ -45,70 +51,32 @@ export async function applyRunTransition(input: RunTransitionInput) {
     errorCode: outcome.row.errorCode,
   };
   const room = { channelId: outcome.row.channelId };
-  // Single emission point for executor-driven transitions.
-  try {
-    const broker = input.broker ?? (await import("../event-broker/event-broker-gate.js")).getSharedBroker();
-    if (!broker) {
-      // STATE-005: no silent drop - the payload is buffered so a later
-      // flushPendingStatusEvents() repairs the gap (durable repair across
-      // hard kills stays a Runs-domain sweep concern - see State.md Gaps).
-      console.warn("[stateGate] run.status_changed deferred: no shared broker registered (buffered for replay)");
-      bufferPendingStatusEvent(outcome.row.id, payload, room.channelId);
-    } else {
-      // A delivered status supersedes any stale buffered one for this run
-      // (drop it before flushing so we never emit stale-then-fresh for one hop).
-      pendingStatusEvents.delete(outcome.row.id);
-      // STATE-005: repair older gaps while a live broker is in hand, then
-      // deliver this change.
-      if (pendingStatusEvents.size > 0) await flushPendingStatusEvents(broker);
-      broker.emit("run.status_changed", payload, room);
+  // Single emission point for executor-driven transitions. The shared emitter
+  // (audit MEDIUM-5) owns the STATE-005 buffer, so a broker hiccup can never
+  // drop this transition. A broker-resolution failure degrades to "no broker",
+  // which the emitter buffers rather than throwing into execution.
+  let broker: EventBroker | null | undefined = input.broker;
+  if (!broker) {
+    try {
+      broker = (await import("../event-broker/event-broker-gate.js")).getSharedBroker();
+    } catch {
+      broker = null;
     }
-  } catch (err) {
-    console.error("[stateGate] Failed to emit run.status_changed:", err);
-    bufferPendingStatusEvent(outcome.row.id, payload, room.channelId);
   }
+  await emitRunStatus(broker, payload, room);
   return outcome;
 }
 
-// -- STATE-005 repair leg: buffered run.status_changed -----------------
-// Emit is best-effort after persist; a missing broker or a throwing emit
-// used to drop the status change forever. The gate keeps the latest payload
-// per run; a caller (boot / socket registration / sweep tick) repairs the
-// gap via flushPendingStatusEvents(). Latest-wins per runId, so a replay can
-// never regress a run's observed status.
-const PENDING_STATUS_EVENT_CAP = 500;
-const pendingStatusEvents = new Map<string, { payload: StatusChangedPayload; channelId: string }>();
-
-function bufferPendingStatusEvent(runId: string, payload: StatusChangedPayload, channelId: string): void {
-  if (pendingStatusEvents.size >= PENDING_STATUS_EVENT_CAP && !pendingStatusEvents.has(runId)) {
-    const oldest = pendingStatusEvents.keys().next();
-    if (!oldest.done) {
-      console.warn(`[stateGate] pending status buffer full (${PENDING_STATUS_EVENT_CAP}); evicting oldest run ${oldest.value}`);
-      pendingStatusEvents.delete(oldest.value);
-    }
-  }
-  pendingStatusEvents.set(runId, { payload, channelId });
-}
-
-/** Re-emit buffered status changes; returns how many were delivered. */
+// -- STATE-005 repair leg: thin delegates --------------------------------
+// Buffer mechanics live in shared/core/run-status-emitter.ts (audit MEDIUM-5)
+// so resumeRun / orphan-sweep and the gate share one repair queue. These
+// wrappers keep the public gate surface byte-compatible.
 export async function flushPendingStatusEvents(broker?: EventBroker | null): Promise<number> {
-  const target = broker ?? (await import("../event-broker/event-broker-gate.js")).getSharedBroker();
-  if (!target) return 0;
-  let flushed = 0;
-  for (const [runId, pending] of [...pendingStatusEvents]) {
-    try {
-      target.emit("run.status_changed", pending.payload, { channelId: pending.channelId });
-      pendingStatusEvents.delete(runId);
-      flushed += 1;
-    } catch (err) {
-      console.error("[stateGate] Failed to flush buffered run.status_changed:", err);
-    }
-  }
-  return flushed;
+  return flushPendingRunStatusEvents(broker);
 }
 
 export function resetPendingStatusEventsForTests(): void {
-  pendingStatusEvents.clear();
+  resetRunStatusEmitterForTests();
 }
 
 export async function applyMessage(input: AppendMessageInput, opts: AppendMessageOpts = {}) {

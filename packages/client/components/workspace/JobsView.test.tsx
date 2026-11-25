@@ -39,6 +39,10 @@ const seed = vi.hoisted(() => ({
   setActiveChannel: vi.fn(),
 }));
 
+const defaultJobsByRun = seed.jobsByRun;
+const defaultCancellingByAgent = seed.cancellingByAgent;
+const defaultAgents = seed.agents;
+
 vi.mock('../../stores/crowdOsStore', () => ({
   useCrowdOSStore: (selector: (s: typeof seed) => unknown) => selector(seed),
 }));
@@ -54,6 +58,11 @@ import JobsView from './JobsView';
 // in user language.
 
 beforeEach(() => {
+  // Restore the module-seeded defaults so job/cancelling overrides in one
+  // test never leak into the next (the hoisted seed is shared).
+  seed.jobsByRun = defaultJobsByRun;
+  seed.cancellingByAgent = defaultCancellingByAgent;
+  seed.agents = defaultAgents;
   seed.stopRun.mockClear();
   seed.retryRun.mockClear();
   seed.fetchArtifacts.mockClear();
@@ -65,6 +74,10 @@ function renderJobs(): string {
   // markers (e.g. "Step <!-- -->2/5"); strip them so substring assertions
   // see the rendered text the user reads.
   return renderToString(<JobsView />).replace(/<!-- -->/g, '');
+}
+
+function buttonTag(html: string, ariaLabel: string): string {
+  return html.match(new RegExp('<button[^>]*aria-label="' + ariaLabel + '"[^>]*>'))?.[0] ?? '';
 }
 
 describe('JobsView readability (UI audit §2.11)', () => {
@@ -100,5 +113,110 @@ describe('JobsView readability (UI audit §2.11)', () => {
     for (const label of ['Stop run run-1', 'Retry run run-1', 'Jump to channel for run run-1', 'Open diffs for run run-1', 'Open logs for run run-1']) {
       expect(html).toContain(label);
     }
+  });
+});
+
+// 2026-11-18 audit MEDIUM-4 / LOW-11: created/queued runs wait in the queue,
+// not in the in-process registry that socket user:cancel aborts (see
+// run-stoppability.ts), so JobsView must disable Stop honestly instead of
+// offering a dead control; and channel-wide "Stopping..." feedback must not
+// freeze a single-agent row because a SIBLING agent is cancelling.
+describe('JobsView stop affordances (audit MEDIUM-4 / LOW-11)', () => {
+  it('keeps Stop disabled for a queued run and explains the wait', () => {
+    seed.jobsByRun = {
+      'run-2': {
+        runId: 'run-2',
+        channelId: 'ch-1',
+        agentIds: ['agent-1'],
+        runtime: 'agentic',
+        step: null,
+        elapsedMs: null,
+        tokens: null,
+        cost: null,
+        status: 'queued',
+        firstSeenAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:05.000Z',
+      },
+    };
+    const html = renderJobs();
+    const stop = buttonTag(html, 'Stop run run-2');
+    expect(stop).toContain('disabled=""');
+    expect(stop).toContain('title="Waiting for a worker \u2014 Stop becomes available once the run starts."');
+    // Not resumable: the resume route only accepts parked runs.
+    expect(buttonTag(html, 'Retry run run-2')).toContain('disabled=""');
+  });
+
+  it('does not leak Stopping feedback from another agent onto a single-agent row', () => {
+    seed.jobsByRun = {
+      'run-3': {
+        runId: 'run-3',
+        channelId: 'ch-1',
+        agentIds: ['agent-1'],
+        runtime: 'agentic',
+        step: '1/3',
+        elapsedMs: 12000,
+        tokens: 10,
+        cost: 0.0001,
+        status: 'running',
+        firstSeenAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:12.000Z',
+      },
+    };
+    seed.cancellingByAgent = { 'ch-1:agent-2': true };
+    const html = renderJobs();
+    expect(html).not.toContain('Stopping...');
+    const stop = buttonTag(html, 'Stop run run-3');
+    expect(stop).not.toContain('disabled=""');
+    expect(stop).toContain('title="Stop this run"');
+  });
+
+  it('keeps the channel-wide fallback for a multi-agent row', () => {
+    seed.jobsByRun = {
+      'run-4': {
+        runId: 'run-4',
+        channelId: 'ch-1',
+        agentIds: ['agent-1', 'agent-2'],
+        runtime: 'swarm',
+        step: '1/3',
+        elapsedMs: 12000,
+        tokens: 10,
+        cost: 0.0001,
+        status: 'running',
+        firstSeenAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:12.000Z',
+      },
+    };
+    seed.cancellingByAgent = { 'ch-1:agent-2': true };
+    const html = renderJobs();
+    expect(html).toContain('Stopping...');
+    expect(buttonTag(html, 'Stop run run-4')).toContain('disabled=""');
+  });
+});
+
+// 2026-11-18 audit LOW-12: a job can outlive the agent that ran it. The agent
+// label must fall back to friendly copy, never the raw UUID.
+describe('JobsView agent labels (audit LOW-12)', () => {
+  it('renders "Unknown agent" instead of a raw id when no roster entry matches', () => {
+    const unknownId = '00000000-0000-4000-8000-000000000000';
+    seed.jobsByRun = {
+      'run-5': {
+        runId: 'run-5',
+        channelId: 'ch-1',
+        agentIds: [unknownId],
+        runtime: 'agentic',
+        step: null,
+        elapsedMs: null,
+        tokens: null,
+        cost: null,
+        status: 'completed',
+        firstSeenAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:05.000Z',
+      },
+    };
+
+    const html = renderJobs();
+
+    expect(html).toContain('Unknown agent');
+    expect(html).not.toContain(unknownId);
   });
 });

@@ -59,7 +59,10 @@ export function StatusStrip(props: statusStripProps): React.JSX.Element | null {
   const costLabel = [tokenText !== '' ? tokenText + ' tok' : '', costText].filter(Boolean).join(' \u00b7 ');
   const startedMs = typeof runStartedAt === 'string' ? Date.parse(runStartedAt) : NaN;
   const hasLiveElapsed = Number.isFinite(startedMs);
-  const hasStaticElapsed = !hasLiveElapsed && typeof elapsedMs === 'number' && Number.isFinite(elapsedMs);
+  // LOW-8 (2026-11-18): a static snapshot of 0 is not an observation — an
+  // unknown start must never render a fabricated "0s" (unknown segments hide).
+  // Positive static values remain honest.
+  const hasStaticElapsed = !hasLiveElapsed && typeof elapsedMs === 'number' && Number.isFinite(elapsedMs) && elapsedMs > 0;
   const showElapsed = hasLiveElapsed || hasStaticElapsed;
   const [now, setNow] = useState(function () { return Date.now(); });
   useEffect(function () {

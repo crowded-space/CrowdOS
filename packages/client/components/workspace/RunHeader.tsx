@@ -66,9 +66,15 @@ export function RunHeader(args: runHeaderProps): React.JSX.Element {
     const id = setInterval(function () { setNow(Date.now()); }, 1000);
     return function () { clearInterval(id); };
   }, [hasLiveElapsed, job ? job.firstSeenAt : null]);
+  // LOW-8 (2026-11-18): a static 0 with an unknown/unparsable start is not an
+  // observation — never let it masquerade as "0s". Positive static values and
+  // genuine live ticks stay honest.
+  const fallbackMs = job && typeof job.elapsedMs === 'number' && Number.isFinite(job.elapsedMs) && job.elapsedMs > 0
+    ? job.elapsedMs
+    : null;
   const elapsedLabel = hasLiveElapsed
     ? formatElapsedMs(Math.max(0, now - (startedMs as number)))
-    : formatElapsedMs(job ? job.elapsedMs : null);
+    : formatElapsedMs(fallbackMs);
   let artifactCost: number | null = null;
   for (const a of artifacts) {
     const meta = a.metadata as { cost?: unknown } | null | undefined;

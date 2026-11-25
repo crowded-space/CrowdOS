@@ -229,7 +229,7 @@ export type SocketServerToClientEvents = {
 
 export interface SocketClientToServerEvents {
   "user:message": (payload: UserMessageEventPayload) => void;
-  "user:cancel": (payload: { channelId: string; agentId?: string }) => void;
+  "user:cancel": (payload: { channelId: string; agentId?: string; runId?: string }) => void;
   "run:resume": (payload: { runId: string }) => void;
   "run:compensations:list": (payload: { runId: string }) => void;
   "run:compensation:undo": (payload: { runId: string; compId: string }) => void;

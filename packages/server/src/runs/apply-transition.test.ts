@@ -262,6 +262,35 @@ describe("RUN-006 resume delivery honesty", () => {
     expect(socketSrc).toContain("delivery, ...(deliveryDetail ? { deliveryDetail } : {})");
     expect(socketSrc).toContain('status: run.status, delivery: "failed", deliveryDetail:');
   });
+
+  it("MEDIUM-6: REST queue resume forwards only a concrete row runtime as explicitRuntime", async () => {
+    const Fastify = (await import("fastify")).default;
+    const { runsRoutes } = await import("../routes/runs.js");
+    const app = Fastify();
+    await app.register(runsRoutes);
+    await app.ready();
+
+    resumeScript.mode = "bullmq";
+    resumeScript.enqueue.mockReset().mockResolvedValue(undefined);
+    resumeScript.resumeRun.mockReset().mockResolvedValue({
+      run: { id: "run-m6", agentId: "ag-1", channelId: "ch-1", workspaceId: null, status: "queued", runtimeType: "research" },
+      checkpoint: null,
+    });
+    await app.inject({ method: "POST", url: "/api/runs/run-m6/resume" });
+    expect(resumeScript.enqueue).toHaveBeenCalledTimes(1);
+    expect(resumeScript.enqueue.mock.calls[0][0]).toMatchObject({ runId: "run-m6", explicitRuntime: "research" });
+
+    // "auto" (or any unknown runtime) must stay absent so the Router re-decides.
+    resumeScript.resumeRun.mockResolvedValue({
+      run: { id: "run-m6", agentId: "ag-1", channelId: "ch-1", workspaceId: null, status: "queued", runtimeType: "auto" },
+      checkpoint: null,
+    });
+    await app.inject({ method: "POST", url: "/api/runs/run-m6/resume" });
+    expect(resumeScript.enqueue).toHaveBeenCalledTimes(2);
+    expect(Object.keys(resumeScript.enqueue.mock.calls[1][0])).not.toContain("explicitRuntime");
+
+    await app.close();
+  });
 });
 
 describe("RUN-026 executor stale-state refusal", () => {

@@ -5,11 +5,11 @@ import { useShallow } from 'zustand/react/shallow';
 import { isStoppableRunStatus } from './run-stoppability';
 
 // Terminal run states from the server state machine (run-state-machine.ts).
-// Stop is enabled only for live stoppable states (run-stoppability.ts): the
-// socket user:cancel transport aborts only in-process runs, so parked
-// resumable/orphaned rows disable Stop and use Retry. Only resumable rows
-// enable Retry because POST /api/runs/:id/resume rejects every other state
-// (routes/runs.ts).
+// Stop is enabled only for live in-process states (run-stoppability.ts): the
+// socket user:cancel transport aborts only runs an executor registered, so
+// created/queued queue waits and parked resumable/orphaned rows disable Stop
+// (parked rows use Retry). Only resumable rows enable Retry because
+// POST /api/runs/:id/resume rejects every other state (routes/runs.ts).
 const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 
 function formatElapsedMs(ms: number | null | undefined): string {
@@ -108,7 +108,7 @@ export function JobsView(): React.JSX.Element {
     if (statusFilter !== "all" && job.status !== statusFilter) return false;
     if (channelFilter !== "all" && job.channelId !== channelFilter) return false;
     if (needle) {
-      const hay = job.agentIds.map(function (id) { return (agentNameById[id] || id).toLowerCase(); }).join(" ");
+      const hay = job.agentIds.map(function (id) { return (agentNameById[id] || 'Unknown agent').toLowerCase(); }).join(" ");
       if (hay.indexOf(needle) === -1) return false;
     }
     return true;
@@ -224,9 +224,20 @@ export function JobsView(): React.JSX.Element {
               const resumable = job.status.toLowerCase() === String("resumable");
               const orphaned = job.status.toLowerCase() === String("orphaned");
               const cancelling = job.status.toLowerCase() === String("cancelling");
-              const stopping = Object.keys(cancellingByAgent).some(k => k.startsWith(job.channelId + String(":")));
+              const waitingForWorker = job.status.toLowerCase() === String("created") || job.status.toLowerCase() === String("queued");
+              // Audit LOW-11: cancellingByAgent is keyed `${channelId}:${agentId}`.
+              // A single-agent row only claims "Stopping..." for its OWN agent, so
+              // a sibling agent's cancel never freezes this card. Multi/unknown-
+              // agent rows keep the channel-wide fallback (the key cannot say
+              // which of the row's agents is cancelling).
+              const stopping = job.agentIds.length === 1
+                ? Boolean(cancellingByAgent[job.channelId + String(":") + job.agentIds[0]])
+                : Object.keys(cancellingByAgent).some(k => k.startsWith(job.channelId + String(":")));
+              // LOW-12: a run can outlive its agent. Never render the raw id
+              // in a user-facing label; fall back to friendly copy (the same
+              // source the agent filter haystack above uses).
               const agentsLabel = job.agentIds.length > 0
-                ? job.agentIds.map(id => agentNameById[id] || id).join(String(", "))
+                ? job.agentIds.map(id => agentNameById[id] || 'Unknown agent').join(String(", "))
                 : String("\u2014");
               const channelLabel = channelNameById[job.channelId] || job.channelId;
               const actionButtonClass = "w-7 h-7 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 flex items-center justify-center transition cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30";
@@ -251,7 +262,7 @@ export function JobsView(): React.JSX.Element {
                       <button
                         onClick={() => stopRun(job.runId)}
                         disabled={!stoppable || stopping}
-                        title={terminal ? String("Run already ") + job.status : resumable ? String("Parked run — use Retry to resume") : orphaned ? String("Parked run — Stop unavailable") : cancelling ? String("Run is already stopping") : String("Stop this run")}
+                        title={terminal ? String("Run already ") + job.status : resumable ? String("Parked run — use Retry to resume") : orphaned ? String("Parked run — Stop unavailable") : cancelling ? String("Run is already stopping") : waitingForWorker ? String("Waiting for a worker — Stop becomes available once the run starts.") : String("Stop this run")}
                         aria-label={String("Stop run ") + job.runId}
                         className={actionButtonClass}
                       >

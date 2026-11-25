@@ -9,6 +9,7 @@ import {
   type CompensationRow,
 } from "./runs-repository.js";
 import type { RunCheckpoint, CompensationInverseOp } from "../db/schema.js";
+import { emitRunStatus } from "../shared/core/run-status-emitter.js";
 
 export async function resumeRun(runId: string, workspaceId?: string | null): Promise<{ run: RunRow; checkpoint: RunCheckpoint | null } | null> {
   const current = await getRunById(runId, workspaceId);
@@ -16,25 +17,21 @@ export async function resumeRun(runId: string, workspaceId?: string | null): Pro
   if (current.status !== "resumable") return null;
   const result = await applyTransition(runId, "queued", { reason: "resume_requested", workspaceId });
   if (!result || !result.changed) return null;
-  try {
-    const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
-    const broker = getSharedBroker();
-    if (broker) {
-      broker.emit("run.status_changed", {
-        runId: result.row.id,
-        agentId: result.row.agentId,
-        channelId: result.row.channelId,
-        workspaceId: result.row.workspaceId,
-        runtimeType: result.row.runtimeType,
-        status: result.to,
-        from: result.from,
-        reason: result.reason,
-        errorCode: result.row.errorCode,
-      } as never, { channelId: result.row.channelId } as never);
-    } else {
-      console.warn("[Runs] dropped run.status_changed: no shared broker registered");
-    }
-  } catch {}
+  // audit MEDIUM-5: route the resume transition through the shared buffered
+  // emitter — a throwing/missing broker keeps the event for a later flush
+  // instead of dropping it in a bare try/catch.
+  const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+  await emitRunStatus(getSharedBroker(), {
+    runId: result.row.id,
+    agentId: result.row.agentId,
+    channelId: result.row.channelId,
+    workspaceId: result.row.workspaceId,
+    runtimeType: result.row.runtimeType,
+    status: result.to,
+    from: result.from,
+    reason: result.reason,
+    errorCode: result.row.errorCode,
+  }, { channelId: result.row.channelId });
   const checkpoint = (result.row.checkpoint as RunCheckpoint | null) ?? (current.checkpoint as RunCheckpoint | null) ?? null;
   return { run: result.row, checkpoint };
 }

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { runsGate } from "../runs/runs-gate.js";
 import { queueGate } from "../queue/queue-gate.js";
+import { runtimeTypeFromString } from "../runtime/types.js";
 
 export async function runsRoutes(app: FastifyInstance) {
   // Local-first: loopback is the trust boundary; no role gates (single user).
@@ -20,6 +21,11 @@ export async function runsRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: "run not resumable", runId: id });
     }
     const { run, checkpoint } = result;
+    // audit MEDIUM-6: resume honors the run's original runtime. Only a concrete
+    // known runtime is forwarded; "auto"/unknown stays absent so the Router
+    // re-decides. Same validator as the pin path; its set matches
+    // queue/run-worker.ts KNOWN_RUNTIMES.
+    const resumeExplicitRuntime = runtimeTypeFromString(run.runtimeType);
     const queueMode = queueGate.mode();
     const resumeContext = checkpoint ? { watermarkSeq: checkpoint.watermarkSeq, completedCallIds: checkpoint.completedCallIds, historyRef: checkpoint.historyRef, updatedAt: checkpoint.updatedAt } : { watermarkSeq: 0, completedCallIds: [] as string[] };
     // Q-2/Q-5: delivery honesty. An enqueue/inline failure used to log and
@@ -37,6 +43,7 @@ export async function runsRoutes(app: FastifyInstance) {
           messageId,
           userInput: "",
           workspaceId: run.workspaceId ?? undefined,
+          ...(resumeExplicitRuntime ? { explicitRuntime: resumeExplicitRuntime } : {}),
           // @ts-ignore extra resume payload not typed in EnqueueRunInput
           resumeContext,
           // @ts-ignore
@@ -75,6 +82,7 @@ export async function runsRoutes(app: FastifyInstance) {
             userInput: "",
             broker,
             runId: run.id,
+            ...(resumeExplicitRuntime ? { explicitRuntime: resumeExplicitRuntime } : {}),
             resumeContext,
           });
         } else {

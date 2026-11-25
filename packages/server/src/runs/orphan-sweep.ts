@@ -4,6 +4,7 @@ import { forEachWorkspaceDb } from "../workspace/workspace-gate.js";
 import { runs } from "../db/schema.js";
 import { applyTransition } from "./runs-repository.js";
 import type { EventBroker } from "../event-broker/event-broker-gate.js";
+import { emitRunStatus } from "../shared/core/run-status-emitter.js";
 
 const ORPHAN_AFTER_MS = (() => {
   const raw = Number(process.env.ORPHAN_AFTER_MS);
@@ -41,22 +42,6 @@ const LIVE_ORPHAN_STATUSES: Array<(typeof runs.$inferSelect)["status"]> = [
   "cancelling",
 ];
 
-function emitStatus(broker: EventBroker, row: { id: string; agentId: string; channelId: string; workspaceId: string | null; runtimeType: string; status: string; errorCode: string | null }, from: string, to: string, reason: string | null) {
-  try {
-    broker.emit("run.status_changed", {
-      runId: row.id,
-      agentId: row.agentId,
-      channelId: row.channelId,
-      workspaceId: row.workspaceId,
-      runtimeType: row.runtimeType,
-      status: to as unknown as never,
-      from: from as unknown as never,
-      reason,
-      errorCode: row.errorCode,
-    } as never, { channelId: row.channelId } as never);
-  } catch {}
-}
-
 export async function sweepOrphanedRuns(broker: EventBroker): Promise<number> {
   const cutoff = new Date(Date.now() - ORPHAN_AFTER_MS);
   const pendingCutoff = new Date(Date.now() - PENDING_ORPHAN_AFTER_MS);
@@ -85,7 +70,18 @@ export async function sweepOrphanedRuns(broker: EventBroker): Promise<number> {
         if (run.status === "orphaned") {
           const healed = await applyTransition(run.id, "resumable", { reason: "orphan_marked_resumable", ...scope });
           if (healed && healed.changed) {
-            emitStatus(broker, healed.row, healed.from, healed.to, healed.reason);
+            // audit MEDIUM-5: buffered emit — a broker hiccup must not drop the heal.
+            await emitRunStatus(broker, {
+              runId: healed.row.id,
+              agentId: healed.row.agentId,
+              channelId: healed.row.channelId,
+              workspaceId: healed.row.workspaceId,
+              runtimeType: healed.row.runtimeType,
+              status: healed.to,
+              from: healed.from,
+              reason: healed.reason,
+              errorCode: healed.row.errorCode,
+            }, { channelId: healed.row.channelId });
             swept++;
           }
           continue;
@@ -93,17 +89,47 @@ export async function sweepOrphanedRuns(broker: EventBroker): Promise<number> {
         if (run.status === "cancelling") {
           const healed = await applyTransition(run.id, "cancelled", { reason: "cancel_sweep_heal", ...scope });
           if (healed && healed.changed) {
-            emitStatus(broker, healed.row, healed.from, healed.to, healed.reason);
+            await emitRunStatus(broker, {
+              runId: healed.row.id,
+              agentId: healed.row.agentId,
+              channelId: healed.row.channelId,
+              workspaceId: healed.row.workspaceId,
+              runtimeType: healed.row.runtimeType,
+              status: healed.to,
+              from: healed.from,
+              reason: healed.reason,
+              errorCode: healed.row.errorCode,
+            }, { channelId: healed.row.channelId });
             swept++;
           }
           continue;
         }
         const toOrphan = await applyTransition(run.id, "orphaned", { reason: "orphan_sweep_stale", ...scope });
         if (!toOrphan || !toOrphan.changed) continue;
-        emitStatus(broker, toOrphan.row, toOrphan.from, toOrphan.to, toOrphan.reason);
+        await emitRunStatus(broker, {
+          runId: toOrphan.row.id,
+          agentId: toOrphan.row.agentId,
+          channelId: toOrphan.row.channelId,
+          workspaceId: toOrphan.row.workspaceId,
+          runtimeType: toOrphan.row.runtimeType,
+          status: toOrphan.to,
+          from: toOrphan.from,
+          reason: toOrphan.reason,
+          errorCode: toOrphan.row.errorCode,
+        }, { channelId: toOrphan.row.channelId });
         const toResumable = await applyTransition(run.id, "resumable", { reason: "orphan_marked_resumable", ...scope });
         if (toResumable && toResumable.changed) {
-          emitStatus(broker, toResumable.row, toResumable.from, toResumable.to, toResumable.reason);
+          await emitRunStatus(broker, {
+            runId: toResumable.row.id,
+            agentId: toResumable.row.agentId,
+            channelId: toResumable.row.channelId,
+            workspaceId: toResumable.row.workspaceId,
+            runtimeType: toResumable.row.runtimeType,
+            status: toResumable.to,
+            from: toResumable.from,
+            reason: toResumable.reason,
+            errorCode: toResumable.row.errorCode,
+          }, { channelId: toResumable.row.channelId });
         }
         swept++;
       }

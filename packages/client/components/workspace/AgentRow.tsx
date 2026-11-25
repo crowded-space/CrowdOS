@@ -55,16 +55,24 @@ function AgentRowInner({ id, name, species, status, level, avatar, isOmniscient,
   // dash, never a zero). Frozen under prefers-reduced-motion, never a live
   // region so the 1s tick stays screen-reader silent, and never pulsing.
   const startedMs = liveSince ? Date.parse(liveSince) : NaN;
-  const ticking = live === true && !reduceMotion && Number.isFinite(startedMs);
+  const hasKnownStart = Number.isFinite(startedMs);
+  const ticking = live === true && !reduceMotion && hasKnownStart;
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (!ticking) return;
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [ticking, liveSince]);
+  // LOW-8 (2026-11-18): with no honest start, a static 0 is not an
+  // observation — never render "0s". A positive static snapshot, or a genuine
+  // 0 from a known start frozen by a terminal row / reduced motion, stays honest.
+  const staticMs = elapsedMs ?? null;
+  const honestStaticMs = hasKnownStart || (typeof staticMs === 'number' && Number.isFinite(staticMs) && staticMs > 0)
+    ? staticMs
+    : null;
   const elapsedLabel = ticking
     ? formatElapsedMs(Math.max(0, nowMs - (startedMs as number)))
-    : formatElapsedMs(elapsedMs ?? null);
+    : formatElapsedMs(honestStaticMs);
   const costLabel = formatCost(cost ?? null);
   // Audit §2.11 (minor #13): an agent with no observed run used to render a
   // bare "— · —" whose meaning only existed in a hover tooltip. Now a run

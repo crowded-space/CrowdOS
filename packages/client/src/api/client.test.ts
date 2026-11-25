@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fetchJsonOrThrow } from "./client";
+import { apiClient, fetchJsonOrThrow } from "./client";
 
 // Audit §2.7: the server answers Zod failures with
 // { message: "Validation failed", details: [{ path, message }] }.
@@ -45,5 +45,33 @@ describe("api error surfacing", () => {
     );
 
     await expect(fetchJsonOrThrow("/api/agents", {}, "Failed.")).rejects.toThrow(/^Backend unavailable$/);
+  });
+});
+
+// Audit LOW-7 (2026-11-18): getArtifacts used to catch every failure and
+// resolve { artifacts: [] }, so the store's honest artifactsFetchError slot
+// (fetchArtifacts) was unreachable and a failed diff fetch rendered as an
+// empty list. It must propagate like getArtifact / getEventsRecent.
+describe("getArtifacts error surfacing", () => {
+  it("propagates a rejected network fetch instead of resolving an empty list", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => { throw new Error("network down"); }),
+    );
+
+    await expect(apiClient.getArtifacts("run-1")).rejects.toThrow(/network down/);
+  });
+
+  it("propagates a non-OK response with the backend message", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: false,
+        status: 500,
+        json: async () => ({ message: "Artifact store unavailable" }),
+      })),
+    );
+
+    await expect(apiClient.getArtifacts("run-1")).rejects.toThrow(/Artifact store unavailable/);
   });
 });

@@ -1,15 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { STOPPABLE_RUN_STATUSES, isStoppableRunStatus } from './run-stoppability';
 
-// RUN-STOP-001: Stop's transport (socket user:cancel -> server register-socket-server.ts
-// activeRuns) aborts only live in-process runs. The pinned RunHeader, the Jobs table,
-// and the roster Stop buttons must gate on the run states that can legally transition
-// to "cancelling" (run-state-machine.ts); a parked (resumable/orphaned) run has no
-// controller, so a Stop there is a dead control (use Retry / POST /api/runs/:id/resume).
+// RUN-STOP-001: Stop's transport (socket user:cancel -> server
+// register-socket-server.ts `cancelTargets` over the `activeRuns` registry)
+// aborts only runs an in-process executor registered via `beginRun`
+// (message-dispatch.ts). The pinned RunHeader, the Jobs table, and the roster
+// Stop buttons must gate on that TRANSPORT reach, not merely on a legal edge
+// to "cancelling" in run-state-machine.ts.
+//
+// 2026-11-18 audit MEDIUM-4 (corrected premise): this test previously treated
+// created/queued as stoppable because the state machine allows a cancelling
+// edge from them. A legal edge is not a reachable control: a created/queued
+// run waits in the queue with no activeRuns entry, so user:cancel aborts
+// nothing and only the server orphan sweep heals the stalled row later
+// (orphan-sweep.ts). Parked (resumable/orphaned) runs likewise have no
+// controller and use Retry / POST /api/runs/:id/resume.
 
 const LIVE_STOPPABLE_STATUSES = [
-  'created',
-  'queued',
   'starting',
   'running',
   'waiting_for_tool',
@@ -21,6 +28,8 @@ const LIVE_STOPPABLE_STATUSES = [
 ] as const;
 
 const NOT_STOPPABLE_STATUSES = [
+  'created',
+  'queued',
   'resumable',
   'orphaned',
   'cancelling',
@@ -30,7 +39,7 @@ const NOT_STOPPABLE_STATUSES = [
 ] as const;
 
 describe('isStoppableRunStatus', () => {
-  it('accepts every live run state that has a legal edge to cancelling', () => {
+  it('accepts every live in-process run state the cancel transport reaches', () => {
     for (const status of LIVE_STOPPABLE_STATUSES) {
       expect(isStoppableRunStatus(status)).toBe(true);
     }
@@ -39,7 +48,7 @@ describe('isStoppableRunStatus', () => {
     }
   });
 
-  it('rejects parked, terminal, and already-stopping states', () => {
+  it('rejects queue waits, parked, terminal, and already-stopping states', () => {
     for (const status of NOT_STOPPABLE_STATUSES) {
       expect(isStoppableRunStatus(status)).toBe(false);
     }

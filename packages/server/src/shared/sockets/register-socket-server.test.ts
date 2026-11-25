@@ -753,6 +753,50 @@ describe("CAN-1 · cancellation & duplicate-trigger integrity", () => {
     }
   });
 
+  it("user:cancel with runId aborts only that run (HIGH-2)", { timeout: 20_000 }, async () => {
+    const hang = makeHangingExecutor();
+    // Mirror the real RuntimeExecutor: bind the run row id onto the entry's
+    // signal once the run is known, so the transport can target it by id.
+    // bindRunId is resolved AFTER setup() (which runs vi.resetModules() and
+    // re-imports the server graph): the static-import copy of active-runs.js
+    // is a DIFFERENT module registry than the one the socket server uses.
+    let bindFn: ((signal: AbortSignal, runId: string) => boolean) | null = null;
+    const bindAndRun = async (req: any) => {
+      bindFn?.(req.abortSignal, `run-${hang.calls.length}`);
+      return hang.executor(req);
+    };
+    const harness = await setup({}, { executeRun: bindAndRun as any });
+    bindFn = (await import("../core/active-runs.js")).bindRunId;
+    try {
+      const connect = connectOf(harness);
+      harness.setChannelOverride(async (id: string) => (id === "chR" ? { id: "chR", name: "runs" } : null));
+      seedAgent(harness.store, "agent-one", "One");
+      seedAgent(harness.store, "agent-two", "Two");
+
+      const { key } = await seedKey(harness);
+      const session = await connect({ auth: { key } });
+      expect(session.error).toBeUndefined();
+
+      session.client.emit("user:message", { channelId: "chR", content: "@One go" });
+      session.client.emit("user:message", { channelId: "chR", content: "@Two go" });
+      await waitFor(() => hang.calls.length === 2);
+
+      // Run-scoped cancel kills only run-1 (agent-two).
+      session.client.emit("user:cancel", { channelId: "chR", runId: "run-1" });
+      await waitFor(() => hang.signals[1]?.aborted === true && !hang.signals[0]?.aborted);
+
+      // Channel-only cancel still takes the remaining one.
+      session.client.emit("user:cancel", { channelId: "chR" });
+      await waitFor(() => hang.signals[0]?.aborted === true);
+      await waitFor(() => harness.socketsInternals.activeRuns().length === 0);
+    } finally {
+      hang.releaseAll();
+      await sleep(50);
+      await harness.cleanup();
+      activeHarness = null;
+    }
+  });
+
   it("disconnect still leaves in-flight runs untouched (HM2 preserved)", { timeout: 20_000 }, async () => {
     const hang = makeHangingExecutor();
     const harness = await setup({}, { executeRun: hang.executor as any });

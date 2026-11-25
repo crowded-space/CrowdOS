@@ -3,6 +3,7 @@ import type { EventBroker } from '../event-broker/event-broker-gate.js'
 import { runsGate } from '../runs/runs-gate.js'
 import type { RunRow, RunStatus } from '../runs/runs-gate.js'
 import { redactLogPayload } from '../shared/core/redact.js'
+import { bindRunId } from '../shared/core/active-runs.js'
 import type { IRuntime, RuntimeResult, RuntimeType } from './types.js'
 import { ContextAssembler } from './kernel/context-assembler.js'
 import { interpret } from './interpreter.js'
@@ -124,6 +125,12 @@ export class RuntimeExecutor {
       } else {
         run = await this.openRun(broker, agent.id, channelId, workspaceId, resolvedType)
       }
+
+      // Audit HIGH-2: bind the run row id onto the registry entry's abort
+      // signal so a `user:cancel` carrying a runId aborts exactly this run —
+      // not every run sharing the channel. Silent skip when there is no
+      // signal (scheduler/queue path) or no row (openRun failed).
+      if (abortSignal && run) bindRunId(abortSignal, run.id)
 
       const packet = await this.assembler.assemble({
         agent,

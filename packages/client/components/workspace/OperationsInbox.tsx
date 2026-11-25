@@ -5,12 +5,16 @@ import { useShallow } from 'zustand/react/shallow';
 
 /**
  * Operations inbox (Phase D): pending approvals + failures + mentions.
- * Approvals project live from approvalRequests (pending only); failures
- * from messages whose turnStatus is failed/cancelled; mentions from
- * channels with hasMention set. Derived via store inboxItems, never a
- * second approval model. Later is local-only via deferLater (no server
- * defer endpoint exists). Deep-links are channel-only via setActiveChannel;
- * run/inbox targets come later (recorded gap, never invented).
+ * Approvals project live from approvalRequests (pending only); failures come
+ * from message-level cancelled turns AND failed runs projected from
+ * jobsByRun (jobFailureItems); mentions from channels with hasMention set.
+ * Derived via store inboxItems, never a second approval or run model.
+ * Retry is offered only for a linked run the server still reports as
+ * `resumable` — the same gate as the Jobs panel, because
+ * POST /api/runs/:id/resume rejects every other state. Later is local-only
+ * via deferLater (no server defer endpoint exists). Deep-links are
+ * channel-only via setActiveChannel; run/inbox targets come later (recorded
+ * gap, never invented).
  */
 export function OperationsInbox(): React.JSX.Element {
   const store = useCrowdOSStore(useShallow(function (s) { return {
@@ -24,6 +28,8 @@ export function OperationsInbox(): React.JSX.Element {
     retryRun: s.retryRun,
     activeChannelId: s.activeChannelId,
     workspaces: s.workspaces,
+    agents: s.agents,
+    jobsByRun: s.jobsByRun,
   }; }));
   const approvalRequests = store.approvalRequests;
   const inboxDeferred = store.inboxDeferred;
@@ -35,6 +41,8 @@ export function OperationsInbox(): React.JSX.Element {
   const retryRun = store.retryRun;
   const activeChannelId = store.activeChannelId;
   const workspaces = store.workspaces;
+  const agents = store.agents;
+  const jobsByRun = store.jobsByRun;
   const [approveBusy, setApproveBusy] = useState<string | null>(null);
   const [retryBusy, setRetryBusy] = useState<string | null>(null);
   const [inboxError, setInboxError] = useState<string | null>(null);
@@ -45,6 +53,8 @@ export function OperationsInbox(): React.JSX.Element {
       for (const ch of (cat.channels || [])) channelNameById[ch.id] = '#' + ch.name;
     }
   }
+  const agentNameById: Record<string, string> = {};
+  for (const ag of agents) agentNameById[ag.id] = ag.name;
   const pending = approvalRequests.filter(function (r) { return r.status === 'pending' && !inboxDeferred[r.id]; });
   const later = approvalRequests.filter(function (r) { return r.status === 'pending' && inboxDeferred[r.id]; });
   const items = inboxItems();
@@ -168,20 +178,34 @@ export function OperationsInbox(): React.JSX.Element {
               <ul className="space-y-1.5">
                 {failures.map(function (item) {
                   const busy = retryBusy === item.id;
+                  const linkedJob = item.runId ? jobsByRun[item.runId] : undefined;
+                  const linkedStatus = linkedJob?.status?.toLowerCase();
+                  const canRetry = linkedStatus === 'resumable';
+                  // LOW-12: jobFailureItems stores the raw agent ids in detail
+                  // (joined by ", "). Resolve them through the roster at render;
+                  // message-level failure detail is free text and stays as-is.
+                  const detail = item.detail && linkedJob && linkedJob.agentIds.join(', ') === item.detail
+                    ? linkedJob.agentIds.map(function (id) { return agentNameById[id] || 'Unknown agent'; }).join(', ')
+                    : item.detail;
+                  const retryTitle = !item.runId
+                    ? 'No run linked, retry unavailable'
+                    : canRetry
+                      ? 'Retry this run (resume from checkpoint)'
+                      : 'Only resumable (parked) runs can be retried' + (linkedStatus ? ' — this run is ' + linkedStatus : '');
                   return (
                     <li key={item.id} className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-2 py-1.5">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono bg-zinc-800 text-zinc-300 border-zinc-700">
                           <TriangleAlert size={11} aria-hidden="true" />failure
                         </span>
-                        <span className="text-[11px] font-mono text-zinc-200 truncate" title={item.detail ?? item.title}>{item.title}</span>
+                        <span className="text-[11px] font-mono text-zinc-200 truncate" title={detail ?? item.title}>{item.title}</span>
                       </div>
-                      {item.detail && <p className="text-[10px] font-mono text-zinc-500 mt-0.5 px-0.5 truncate" title={item.detail}>{item.detail}</p>}
+                      {detail && <p className="text-[10px] font-mono text-zinc-500 mt-0.5 px-0.5 truncate" title={detail}>{detail}</p>}
                       <span className="mt-1.5 inline-flex items-center gap-1">
                         <button
                           onClick={function () { handleRetry(item.id, item.runId); }}
-                          disabled={!item.runId || busy}
-                          title={item.runId ? 'Retry this run (resume from checkpoint)' : 'No run linked, retry unavailable'}
+                          disabled={!item.runId || !canRetry || busy}
+                          title={retryTitle}
                           aria-label={'Retry ' + item.id}
                           className="w-7 h-7 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 flex items-center justify-center transition cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30"
                         >
