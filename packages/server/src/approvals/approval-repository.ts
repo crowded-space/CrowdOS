@@ -11,6 +11,36 @@ function toApprovalStatus(s: string): ApprovalStatus {
   return s as ApprovalStatus;
 }
 
+function isMissingDbError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  if ((err as { code?: unknown }).code === "NO_DATABASE") return true;
+  const msg = String((err as { message?: unknown }).message ?? "");
+  return /database_url is not set/i.test(msg);
+}
+
+async function resolveApprovalReadDb(workspaceId?: string | null): Promise<ReturnType<typeof getDb> | null> {
+  if (workspaceId) {
+    try {
+      const dbMod = await import("../shared/config/database.js");
+      if ("dbScopeKey" in dbMod && typeof dbMod.dbScopeKey === "function" && dbMod.dbScopeKey() !== "global") {
+        return getDb();
+      }
+      if ("dbForWorkspace" in dbMod && typeof dbMod.dbForWorkspace === "function") {
+        return await dbMod.dbForWorkspace(workspaceId);
+      }
+    } catch (err) {
+      if (isMissingDbError(err)) return null;
+      throw err;
+    }
+  }
+  try {
+    return getDb();
+  } catch (err) {
+    if (isMissingDbError(err)) return null;
+    throw err;
+  }
+}
+
 export async function createRequest(input: CreateApprovalInput): Promise<ApprovalRow> {
   const db = getDb();
   const id = randomUUID();
@@ -49,14 +79,16 @@ export async function createApprovedRequest(input: CreateApprovalInput & { decid
   return createRequest({ ...input, status: "approved", expiresAt, decidedBy: input.decidedBy });
 }
 
-export async function getById(id: string): Promise<ApprovalRow | null> {
-  const db = getDb();
+export async function getById(id: string, workspaceId?: string | null): Promise<ApprovalRow | null> {
+  const db = await resolveApprovalReadDb(workspaceId);
+  if (!db) return null;
   const [row] = await db.select().from(approvalRequests).where(eq(approvalRequests.id, id)).limit(1);
   return row ?? null;
 }
 
-export async function findPendingByRun(runId: string): Promise<ApprovalRow[]> {
-  const db = getDb();
+export async function findPendingByRun(runId: string, workspaceId?: string | null): Promise<ApprovalRow[]> {
+  const db = await resolveApprovalReadDb(workspaceId);
+  if (!db) return [];
   return db
     .select()
     .from(approvalRequests)
@@ -64,17 +96,20 @@ export async function findPendingByRun(runId: string): Promise<ApprovalRow[]> {
     .limit(200);
 }
 
-export async function listByRun(runId: string): Promise<ApprovalRow[]> {
-  const db = getDb();
+export async function listByRun(runId: string, workspaceId?: string | null): Promise<ApprovalRow[]> {
+  const db = await resolveApprovalReadDb(workspaceId);
+  if (!db) return [];
   return db.select().from(approvalRequests).where(eq(approvalRequests.runId, runId)).orderBy(desc(approvalRequests.createdAt)).limit(200);
 }
 
 export async function findReusableGrant(
   toolName: string,
   scopeHash: string,
-  requestedBy: string
+  requestedBy: string,
+  workspaceId?: string | null
 ): Promise<ApprovalRow | null> {
-  const db = getDb();
+  const db = await resolveApprovalReadDb(workspaceId);
+  if (!db) return null;
   const now = new Date();
   // Reusable grant: approved, same tool, same scope hash, same requester, not expired
   // Also consider scope matching if scope is null? Must match hash.
@@ -148,7 +183,8 @@ export async function decide(id: string, input: DecideApprovalInput): Promise<Ap
 }
 
 export async function expirePendingApprovals(): Promise<ApprovalRow[]> {
-  const db = getDb();
+  const db = await resolveApprovalReadDb();
+  if (!db) return [];
   const now = new Date();
   // ponytail: single UPDATE...WHERE (1 RTT, not 1+N)
   return db
@@ -163,8 +199,9 @@ export async function sweepExpired(): Promise<number> {
   return rows.length;
 }
 
-export async function findPending(approvalId: string): Promise<ApprovalRow | null> {
-  const db = getDb();
+export async function findPending(approvalId: string, workspaceId?: string | null): Promise<ApprovalRow | null> {
+  const db = await resolveApprovalReadDb(workspaceId);
+  if (!db) return null;
   const [row] = await db
     .select()
     .from(approvalRequests)

@@ -5,6 +5,38 @@ import { TtlCache } from "../shared/core/ttl-cache.js";
 import { skills, agentSkills, agents, toolkitModules } from "../db/schema.js";
 import type { SkillDefinition, SkillWorkflowPattern, CreateSkillInput, UpdateSkillInput } from "./skill-types.js";
 
+function isMissingDbError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  if ((err as { code?: unknown }).code === "NO_DATABASE") return true;
+  const msg = String((err as { message?: unknown }).message ?? "");
+  return /database_url is not set/i.test(msg);
+}
+
+async function throwLocalModeDegraded(what: string): Promise<never> {
+  try {
+    const { localModeNotImplemented } = await import("../shared/core/local-mode-guard.js");
+    const payload = localModeNotImplemented(what);
+    throw Object.assign(new Error(payload.message), payload);
+  } catch (err) {
+    if ((err as { code?: unknown })?.code === "LOCAL_MODE_DEGRADED") throw err;
+    throw Object.assign(
+      new Error(`${what} requires a database connection; this workspace is running on local files.`),
+      { statusCode: 501, error: "Not Implemented", code: "LOCAL_MODE_DEGRADED" },
+    );
+  }
+}
+
+async function resolveSkillDbOrDegraded(what: string): Promise<ReturnType<typeof getDb>> {
+  try {
+    return getDb();
+  } catch (err) {
+    if (isMissingDbError(err)) {
+      return throwLocalModeDegraded(what);
+    }
+    throw err;
+  }
+}
+
 function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
@@ -208,7 +240,7 @@ export class SkillService {
   }
 
   async assignSkill(agentId: string, skillId: string): Promise<void> {
-    const db = getDb();
+    const db = await resolveSkillDbOrDegraded("Skill assignments");
     const existing = await db.query.agentSkills.findFirst({
       where: and(eq(agentSkills.agentId, agentId), eq(agentSkills.skillId, skillId)),
     });
@@ -234,7 +266,7 @@ export class SkillService {
   }
 
   async removeSkill(agentId: string, skillId: string): Promise<boolean> {
-    const db = getDb();
+    const db = await resolveSkillDbOrDegraded("Skill assignments");
     const result = await db.delete(agentSkills).where(and(eq(agentSkills.agentId, agentId), eq(agentSkills.skillId, skillId))).returning({ skillId: agentSkills.skillId });
     this.invalidateAgentCaches(agentId);
     return result.length > 0;

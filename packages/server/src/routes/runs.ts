@@ -1,26 +1,56 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import { runsGate } from "../runs/runs-gate.js";
 import { queueGate } from "../queue/queue-gate.js";
 import { runtimeTypeFromString } from "../runtime/types.js";
+import { validatorCompiler } from "../shared/core/validation.js";
+
+const runIdParamSchema = z.object({
+  id: z.string().min(1),
+});
+
+const runCompParamsSchema = z.object({
+  id: z.string().min(1),
+  compId: z.string().min(1),
+});
+
+function workspaceIdFrom(request: unknown): string | null {
+  const ws = (request as { workspaceId?: unknown })?.workspaceId;
+  return typeof ws === "string" && ws.trim() ? ws.trim() : null;
+}
 
 export async function runsRoutes(app: FastifyInstance) {
+  if (!app.validatorCompiler) {
+    app.setValidatorCompiler(validatorCompiler);
+  }
+
   // Local-first: loopback is the trust boundary; no role gates (single user).
-  app.post("/api/runs/:id/resume", async (request, reply) => {
-    const { id } = request.params as { id: string };
-    // RUN-025: resumeRun's null contract covers "not resumable"; a transport
-    // failure (DB down) still throws. Map it to the same 400 shape with the
-    // real cause so a DB outage does not surface as an opaque 500.
-    let result: Awaited<ReturnType<typeof runsGate.resumeRun>>;
-    try {
-      result = await runsGate.resumeRun(id);
-    } catch (err) {
-      request.log.error({ err }, "[runs] resumeRun transport failure");
-      return reply.status(400).send({ error: "run not resumable", runId: id, cause: err instanceof Error ? err.message : String(err) });
-    }
-    if (!result) {
-      return reply.status(400).send({ error: "run not resumable", runId: id });
-    }
-    const { run, checkpoint } = result;
+  app.post<{ Params: z.infer<typeof runIdParamSchema> }>(
+    "/api/runs/:id/resume",
+    { schema: { params: runIdParamSchema } },
+    async (request, reply) => {
+      const { id } = request.params;
+      const workspaceId = workspaceIdFrom(request);
+      if (workspaceId) {
+        const existing = await runsGate.getById(id, workspaceId);
+        if (existing && existing.workspaceId !== workspaceId) {
+          return reply.status(403).send({ error: "Forbidden", message: "Run belongs to another workspace" });
+        }
+      }
+      // RUN-025: resumeRun's null contract covers "not resumable"; a transport
+      // failure (DB down) still throws. Map it to the same 400 shape with the
+      // real cause so a DB outage does not surface as an opaque 500.
+      let result: Awaited<ReturnType<typeof runsGate.resumeRun>>;
+      try {
+        result = await runsGate.resumeRun(id, workspaceId);
+      } catch (err) {
+        request.log.error({ err }, "[runs] resumeRun transport failure");
+        return reply.status(400).send({ error: "run not resumable", runId: id, cause: err instanceof Error ? err.message : String(err) });
+      }
+      if (!result) {
+        return reply.status(400).send({ error: "run not resumable", runId: id });
+      }
+      const { run, checkpoint } = result;
     // audit MEDIUM-6: resume honors the run's original runtime. Only a concrete
     // known runtime is forwarded; "auto"/unknown stays absent so the Router
     // re-decides. Same validator as the pin path; its set matches
@@ -101,36 +131,62 @@ export async function runsRoutes(app: FastifyInstance) {
     return reply.send({ runId: run.id, status: run.status, resumeFrom: checkpoint, delivery, ...(deliveryDetail ? { deliveryDetail } : {}) });
   });
 
-  app.get("/api/runs/:id/compensations", async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const [run, entries] = await Promise.all([runsGate.getById(id), runsGate.listCompensations(id)]);
-    if (!run) return reply.status(404).send({ error: "run not found" });
-    return reply.send({ runId: id, entries });
-  });
-
-  app.post("/api/runs/:id/compensations/:compId/undo", async (request, reply) => {
-    const { id, compId } = request.params as { id: string; compId: string };
-    const run = await runsGate.getById(id);
-    if (!run) return reply.status(404).send({ error: "run not found" });
-    const result = await runsGate.undoCompensation(id, compId);
-    if (!result.ok) return reply.status(400).send({ error: result.error });
-    const entries = await runsGate.listCompensations(id);
-    try {
-      const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
-      const broker = getSharedBroker();
-      if (broker) {
-        broker.emit("run.compensations" as never, { runId: id, entries } as never, { channelId: run.channelId } as never);
-      } else {
-        console.warn("[runs] dropped run.compensations: no shared broker registered");
+  app.get<{ Params: z.infer<typeof runIdParamSchema> }>(
+    "/api/runs/:id/compensations",
+    { schema: { params: runIdParamSchema } },
+    async (request, reply) => {
+      const { id } = request.params;
+      const workspaceId = workspaceIdFrom(request);
+      const run = await runsGate.getById(id, workspaceId);
+      if (!run) return reply.status(404).send({ error: "run not found" });
+      if (workspaceId && run.workspaceId !== workspaceId) {
+        return reply.status(403).send({ error: "Forbidden", message: "Run belongs to another workspace" });
       }
-    } catch {}
-    return reply.send({ runId: id, entries });
-  });
+      const entries = await runsGate.listCompensations(id, workspaceId);
+      return reply.send({ runId: id, entries });
+    },
+  );
 
-  app.get("/api/runs/:id", async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const [run, entries] = await Promise.all([runsGate.getById(id), runsGate.listCompensations(id)]);
-    if (!run) return reply.status(404).send({ error: "run not found" });
-    return reply.send({ run, compensations: entries });
-  });
+  app.post<{ Params: z.infer<typeof runCompParamsSchema> }>(
+    "/api/runs/:id/compensations/:compId/undo",
+    { schema: { params: runCompParamsSchema } },
+    async (request, reply) => {
+      const { id, compId } = request.params;
+      const workspaceId = workspaceIdFrom(request);
+      const run = await runsGate.getById(id, workspaceId);
+      if (!run) return reply.status(404).send({ error: "run not found" });
+      if (workspaceId && run.workspaceId !== workspaceId) {
+        return reply.status(403).send({ error: "Forbidden", message: "Run belongs to another workspace" });
+      }
+      const result = await runsGate.undoCompensation(id, compId, workspaceId);
+      if (!result.ok) return reply.status(400).send({ error: result.error });
+      const entries = await runsGate.listCompensations(id, workspaceId);
+      try {
+        const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+        const broker = getSharedBroker();
+        if (broker) {
+          broker.emit("run.compensations" as never, { runId: id, entries } as never, { channelId: run.channelId } as never);
+        } else {
+          console.warn("[runs] dropped run.compensations: no shared broker registered");
+        }
+      } catch {}
+      return reply.send({ runId: id, entries });
+    },
+  );
+
+  app.get<{ Params: z.infer<typeof runIdParamSchema> }>(
+    "/api/runs/:id",
+    { schema: { params: runIdParamSchema } },
+    async (request, reply) => {
+      const { id } = request.params;
+      const workspaceId = workspaceIdFrom(request);
+      const run = await runsGate.getById(id, workspaceId);
+      if (!run) return reply.status(404).send({ error: "run not found" });
+      if (workspaceId && run.workspaceId !== workspaceId) {
+        return reply.status(403).send({ error: "Forbidden", message: "Run belongs to another workspace" });
+      }
+      const entries = await runsGate.listCompensations(id, workspaceId);
+      return reply.send({ run, compensations: entries });
+    },
+  );
 }

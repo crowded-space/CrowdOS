@@ -61,11 +61,11 @@ Non-goals (other domains):
 - `approvalGate.create` — inserts request with TTL defaulting by status.
 - `approvalGate.createPending` — forces `status: pending`.
 - `approvalGate.createApproved` — forces `status: approved` with reusable expiry.
-- `approvalGate.getById` — fetch one row by id (`null` on miss).
-- `approvalGate.findPending` — fetch one row by id only if `pending`.
-- `approvalGate.findPendingByRun` — up to 200 `pending` rows for a run.
-- `approvalGate.listByRun` — up to 200 rows for a run, newest first.
-- `approvalGate.findReusableGrant` — unexpired `approved` grant by `(tool, scope, requester)` with global fallback.
+- `approvalGate.getById` — fetch one row by id (`null` on miss or DB-less local mode); optional `workspaceId`.
+- `approvalGate.findPending` — fetch one row by id only if `pending` (`null` in DB-less local mode); optional `workspaceId`.
+- `approvalGate.findPendingByRun` — up to 200 `pending` rows for a run (`[]` in DB-less local mode); optional `workspaceId`.
+- `approvalGate.listByRun` — up to 200 rows for a run, newest first (`[]` in DB-less local mode); optional `workspaceId`.
+- `approvalGate.findReusableGrant` — unexpired `approved` grant by `(tool, scope, requester)` (`null` in DB-less local mode); optional `workspaceId`.
 - `approvalGate.decide` — atomic pending-only claim + optional reusable extension; `null` on loss/miss.
 - `approvalGate.expirePendingApprovals` — bulk `pending → expired`, returns rows (sweeper-only owner).
 - `approvalGate.sweepExpired` — same expiry, returns count.
@@ -153,3 +153,4 @@ Q4: Confirm the canonical fallback poll is 1s to 5s and fix the stale 400ms to 2
 - Residual (AP-005/009 scope): AP-013 (double-lookup hot path) and the socket `scope:'reusable'` legacy passthrough remain; the socket decide does not forward a reuse flag (client socket path unused today).
 - AP-016 fixed 2026-10-07: concurrent sweeps (API inline timer + worker timer, no leader election) converge by construction — the atomic bulk expire gives each row exactly one owner, and the runs CAS (`runsRepository.applyTransition` WHERE status=from) admits a single `waiting_for_approval → running` resume even when two sweeps flip disjoint rows of the same run; emits stay one `approval.decided` per flipped row. No advisory lock by design (comment `approval-sweeper.ts:10-18`). Guarded by the AP-016 overlap case in `src/approvals/approval-sweeper.test.ts` (hermetic; barrier forces the CAS collision).
 - DB-004 fixed 2026-10-07: dead `approval_requests.scope_hash` + `approval_requests_scope_hash_idx` (0012, never read — code uses `scope`) dropped by migration 0028; `approval_grants.scope_hash` (different table, live) untouched. Guarded by `src/db/approval-scope-hash-drop.test.ts` (hermetic; live column/index checks DB-gated on DATABASE_URL).
+- BUG-02 local-mode honesty: `approval-repository.ts` degrades `getById`, `findPending`, `findPendingByRun`, `listByRun`, `findReusableGrant`, `expirePendingApprovals`, and `sweepExpired` to `null` / `[]` / `0` when no database resolves (`NO_DATABASE` / `DATABASE_URL` unset / local-tier `workspaceId`), so `routes/approvals.ts` returns `404` on unknown/missing decision targets and `0` on sweep instead of `500`. Guarded by `src/routes/local-mode-routes.test.ts`.

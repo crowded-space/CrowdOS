@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
+  getCategoryById,
   listCategories,
   createCategory,
   updateCategory,
@@ -9,6 +10,13 @@ import {
 } from "../channels/channel-gate.js";
 import { maybeSend304 } from "../shared/core/http-cache.js";
 import { globalBroker } from "../shared/sockets/register-socket-server.js";
+import { validatorCompiler } from "../shared/core/validation.js";
+
+const listCategoriesQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(200),
+  offset: z.coerce.number().int().min(0).optional(),
+  cursor: z.coerce.number().int().min(0).optional(),
+});
 
 const createCategorySchema = z.object({
   name: z.string().min(1),
@@ -33,26 +41,33 @@ function emitWorkspaceSync(): void {
   globalBroker?.emit("workspace:sync", {});
 }
 
+function callerWorkspaceId(request: unknown): string | null {
+  const ws = (request as { workspaceId?: unknown })?.workspaceId;
+  return typeof ws === "string" && ws.trim() ? ws.trim() : null;
+}
+
 export async function categoryRoutes(app: FastifyInstance) {
+  if (!app.validatorCompiler) {
+    app.setValidatorCompiler(validatorCompiler);
+  }
+
   // GET /api/categories - List categories with nested channels, limit+cursor compat (capped 200)
-  app.get("/api/categories", async (req: any, reply: any) => {
-    const limitRaw = req.query?.limit != null ? Number(req.query.limit) : 200;
-    const limit = Math.min(200, Math.max(1, Number.isFinite(limitRaw) ? limitRaw : 200));
-    const cursorRaw = req.query?.cursor ?? req.query?.offset;
-    let offset = 0;
-    if (cursorRaw != null) {
-      const parsed = Number(cursorRaw);
-      if (Number.isFinite(parsed) && parsed >= 0) offset = Math.floor(parsed);
-    }
-    const list = await listCategories({
-      limit,
-      offset,
-      workspaceId: (req as any).workspaceId ?? null,
-      db: (req as any).db,
-    });
-    if (maybeSend304(req, reply, list)) return;
-    return list;
-  });
+  app.get<{ Querystring: z.infer<typeof listCategoriesQuerySchema> }>(
+    "/api/categories",
+    { schema: { querystring: listCategoriesQuerySchema } },
+    async (req, reply) => {
+      const limit = req.query.limit;
+      const offset = req.query.cursor ?? req.query.offset ?? 0;
+      const list = await listCategories({
+        limit,
+        offset,
+        workspaceId: (req as any).workspaceId ?? null,
+        db: (req as any).db,
+      });
+      if (maybeSend304(req, reply, list)) return;
+      return list;
+    },
+  );
 
   // POST /api/categories - Create a category
   app.post<{ Body: z.infer<typeof createCategorySchema> }>(
@@ -83,6 +98,17 @@ export async function categoryRoutes(app: FastifyInstance) {
     request: FastifyRequest<{ Params: { id: string }; Body: z.infer<typeof updateCategorySchema> }>,
     reply: FastifyReply,
   ) {
+    const callerWs = callerWorkspaceId(request);
+    if (callerWs) {
+      const existing = await getCategoryById(request.params.id, (request as any).db);
+      if (!existing) {
+        return reply.status(404).send({ error: "Not Found", message: "Category not found" });
+      }
+      if (existing.workspaceId !== callerWs) {
+        return reply.status(403).send({ error: "Forbidden", message: "Category belongs to another workspace" });
+      }
+    }
+
     const updated = await updateCategory(
       request.params.id,
       {
@@ -119,6 +145,16 @@ export async function categoryRoutes(app: FastifyInstance) {
     "/api/categories/:id",
     { schema: { params: paramIdSchema } },
     async (request, reply) => {
+      const callerWs = callerWorkspaceId(request);
+      if (callerWs) {
+        const existing = await getCategoryById(request.params.id, (request as any).db);
+        if (!existing) {
+          return reply.status(404).send({ error: "Not Found", message: "Category not found" });
+        }
+        if (existing.workspaceId !== callerWs) {
+          return reply.status(403).send({ error: "Forbidden", message: "Category belongs to another workspace" });
+        }
+      }
       const removed = await removeCategory(request.params.id, (request as any).db);
       if (!removed) {
         return reply.status(404).send({ error: "Not Found", message: "Category not found" });

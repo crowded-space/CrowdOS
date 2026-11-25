@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 // When run via `tsx scripts/generate-env-doc.mjs`, tsx resolves .ts imports.
 // We import with explicit .ts extension relative to this file.
-import { envSchema } from '../src/Shared/config/env.ts';
+import { envSchema } from '../src/shared/config/env.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..', '..');

@@ -52,11 +52,21 @@ export function isRunsEnabled(): boolean {
 async function resolveWriteDb(workspaceId?: string | null) {
   if (workspaceId) {
     try {
-      const { dbForWorkspace } = await import("../shared/config/database.js");
-      return await dbForWorkspace(workspaceId);
+      const dbMod = await import("../shared/config/database.js");
+      if ("dbScopeKey" in dbMod && typeof dbMod.dbScopeKey === "function" && dbMod.dbScopeKey() !== "global") {
+        return getDb();
+      }
+      if ("dbForWorkspace" in dbMod && typeof dbMod.dbForWorkspace === "function") {
+        return await dbMod.dbForWorkspace(workspaceId);
+      }
     } catch (err) {
-      const { isNoDatabaseError } = await import("../shared/config/database.js");
-      if (isNoDatabaseError(err)) return null;
+      try {
+        const dbMod = await import("../shared/config/database.js");
+        if ("isNoDatabaseError" in dbMod && typeof dbMod.isNoDatabaseError === "function" && dbMod.isNoDatabaseError(err)) {
+          return null;
+        }
+      } catch {}
+      if ((err as { code?: unknown })?.code === "NO_DATABASE") return null;
       throw err;
     }
   }
@@ -65,6 +75,10 @@ async function resolveWriteDb(workspaceId?: string | null) {
   } catch {
     return null;
   }
+}
+
+async function resolveOptionalDb(workspaceId?: string | null) {
+  return resolveWriteDb(workspaceId);
 }
 
 async function resolveDb(workspaceId?: string | null) {
@@ -142,32 +156,33 @@ export async function applyTransition(
   return null;
 }
 
-export async function completeRun(runId: string): Promise<RunRow | null> {
-  const result = await applyTransition(runId, "completed");
+export async function completeRun(runId: string, workspaceId?: string | null): Promise<RunRow | null> {
+  const result = await applyTransition(runId, "completed", { workspaceId });
   return result?.row ?? null;
 }
 
-export async function failRun(runId: string, errorCode?: string | null): Promise<RunRow | null> {
-  const result = await applyTransition(runId, "failed", { errorCode: errorCode ?? "RUN_FAILED" });
+export async function failRun(runId: string, errorCode?: string | null, workspaceId?: string | null): Promise<RunRow | null> {
+  const result = await applyTransition(runId, "failed", { errorCode: errorCode ?? "RUN_FAILED", workspaceId });
   return result?.row ?? null;
 }
 
-export async function cancelRun(runId: string): Promise<RunRow | null> {
-  const first = await applyTransition(runId, "cancelling");
+export async function cancelRun(runId: string, workspaceId?: string | null): Promise<RunRow | null> {
+  const first = await applyTransition(runId, "cancelling", { workspaceId });
   if (!first || !first.changed) return first?.row ?? null;
-  const result = await applyTransition(runId, "cancelled");
+  const result = await applyTransition(runId, "cancelled", { workspaceId });
   // RUN-002: the two-hop cancel is not atomic. If hop 2 is rejected
   // (concurrent move / CAS loss), the row is still mid-cancel from hop 1 -
   // return that committed row instead of null so callers do not read a
   // committed cancel as a failure. The orphan sweeper heals it from there.
   if (result) return result.row;
-  const reread = await getRunById(runId);
+  const reread = await getRunById(runId, workspaceId);
   return reread;
 }
 
 export async function getRunById(runId: string, workspaceId?: string | null): Promise<RunRow | null> {
   if (!isRunsEnabled()) return null;
-  const db = await resolveDb(workspaceId);
+  const db = await resolveOptionalDb(workspaceId);
+  if (!db) return null;
   const [row] = await db.select().from(runs).where(eq(runs.id, runId)).limit(1);
   return row ?? null;
 }
@@ -185,7 +200,8 @@ export interface RunMeta {
  */
 export async function getRunsMetaByIds(ids: string[], workspaceId?: string | null): Promise<RunMeta[]> {
   if (!isRunsEnabled() || ids.length === 0) return [];
-  const db = await resolveDb(workspaceId);
+  const db = await resolveOptionalDb(workspaceId);
+  if (!db) return [];
   try {
     const rows = await db
       .select({ id: runs.id, runtimeType: runs.runtimeType, status: runs.status })
@@ -199,7 +215,8 @@ export async function getRunsMetaByIds(ids: string[], workspaceId?: string | nul
 
 export async function touchCheckpoint(runId: string, patchOrSeq: number | CheckpointPatch, workspaceId?: string | null): Promise<boolean> {
   if (!isRunsEnabled()) return false;
-  const db = await resolveDb(workspaceId);
+  const db = await resolveOptionalDb(workspaceId);
+  if (!db) return false;
   const now = new Date();
   const nowIso = now.toISOString();
   try {
@@ -262,7 +279,8 @@ export async function touchCheckpoint(runId: string, patchOrSeq: number | Checkp
 export async function touchRunHeartbeat(runId: string, workspaceId?: string | null): Promise<boolean> {
   if (!isRunsEnabled()) return false;
   try {
-    const db = await resolveDb(workspaceId);
+    const db = await resolveOptionalDb(workspaceId);
+    if (!db) return false;
     const updated = await db.update(runs).set({ updatedAt: new Date() }).where(eq(runs.id, runId)).returning({ id: runs.id });
     return updated.length > 0;
   } catch (err) {
@@ -293,9 +311,9 @@ export function buildCompensationInverse(args: { existed: boolean; priorContent?
   return { op: "restore", path: args.path, priorHash, priorContentRef: stored, ...(truncated ? { truncated: true } : {}) };
 }
 
-export async function addCompensation(runId: string, entry: { toolName: string; targetPath: string; inverseOp: CompensationInverseOp }): Promise<CompensationRow | null> {
+export async function addCompensation(runId: string, entry: { toolName: string; targetPath: string; inverseOp: CompensationInverseOp }, workspaceId?: string | null): Promise<CompensationRow | null> {
   if (!isRunsEnabled()) return null;
-  const db = await resolveWriteDb();
+  const db = await resolveWriteDb(workspaceId);
   if (!db) return null;
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
@@ -331,7 +349,8 @@ export async function addCompensation(runId: string, entry: { toolName: string; 
 
 export async function listCompensations(runId: string, workspaceId?: string | null): Promise<CompensationRow[]> {
   if (!isRunsEnabled()) return [];
-  const db = await resolveDb(workspaceId);
+  const db = await resolveOptionalDb(workspaceId);
+  if (!db) return [];
   try {
     return await db.select().from(runsCompensation).where(eq(runsCompensation.runId, runId)).orderBy(runsCompensation.seq);
   } catch (err) {
@@ -342,14 +361,16 @@ export async function listCompensations(runId: string, workspaceId?: string | nu
 
 export async function getCompensation(runId: string, compId: string, workspaceId?: string | null): Promise<CompensationRow | null> {
   if (!isRunsEnabled()) return null;
-  const db = await resolveDb(workspaceId);
+  const db = await resolveOptionalDb(workspaceId);
+  if (!db) return null;
   const [row] = await db.select().from(runsCompensation).where(and(eq(runsCompensation.runId, runId), eq(runsCompensation.id, compId))).limit(1);
   return row ?? null;
 }
 
 export async function deleteCompensation(compId: string, workspaceId?: string | null): Promise<void> {
   if (!isRunsEnabled()) return;
-  const db = await resolveDb(workspaceId);
+  const db = await resolveOptionalDb(workspaceId);
+  if (!db) return;
   await db.delete(runsCompensation).where(eq(runsCompensation.id, compId));
 }
 
@@ -360,7 +381,8 @@ export async function deleteCompensation(compId: string, workspaceId?: string | 
  */
 export async function deleteRunCompensation(runId: string, compId: string, workspaceId?: string | null): Promise<boolean> {
   if (!isRunsEnabled()) return false;
-  const db = await resolveDb(workspaceId);
+  const db = await resolveOptionalDb(workspaceId);
+  if (!db) return false;
   const removed = await db
     .delete(runsCompensation)
     .where(and(eq(runsCompensation.id, compId), eq(runsCompensation.runId, runId)))
@@ -370,7 +392,8 @@ export async function deleteRunCompensation(runId: string, compId: string, works
 
 export async function listRunsByStatus(statuses: RunStatus[], staleBefore?: Date, limit = 50): Promise<RunRow[]> {
   if (!isRunsEnabled()) return [];
-  const db = await resolveDb();
+  const db = await resolveOptionalDb();
+  if (!db) return [];
   try {
     const { inArray, lt } = await import("drizzle-orm");
     if (staleBefore) {

@@ -1,3 +1,6 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   envSchema,
@@ -7,6 +10,7 @@ import {
   formatConfigReport,
   initConfig,
   appConfig,
+  resolveDotenvPath,
   PROJECT_ENV_PREFIXES,
   PROJECT_ENV_EXACT,
 } from './env.js';
@@ -313,6 +317,82 @@ describe('CFG-1 · Config consolidation', () => {
     const requiredExacts = ['DATABASE_URL', 'WORKSPACE_ADMIN_TOKEN', 'PORT', 'HOST', 'CORS_ORIGIN'];
     for (const e of requiredExacts) {
       expect((PROJECT_ENV_EXACT as readonly string[]).includes(e), `missing exact ${e}`).toBe(true);
+    }
+  });
+
+  it('BUG-03: documented CROWDOS_* vars and dynamic CROWDOS_WS_<ID>_DATABASE_URL pass strict boot while typos still fail', () => {
+    const { config, issues } = loadEffectiveConfig({
+      CROWDOS_DATA_DIR: '/tmp/crowdos-data',
+      CROWDOS_WORKSPACE_REGISTRY_FILE: '/tmp/crowdos-data/workspaces.json',
+      CROWDOS_LOCALSTORE_DIR: '/tmp/crowdos-localstore',
+      CROWDOS_WS_ENV_FILE: '/tmp/crowdos-ws.env',
+      CROWDOS_WS_DB_MAX_POOLS: '16',
+      CROWDOS_WS_DB_IDLE_MS: '120000',
+      CROWDOS_WS_WS_ABC123_DATABASE_URL: 'postgresql://user:pass@localhost:5432/ws_db',
+      CROWDOS_WS_default_DATABASE_URL: 'postgresql://user:pass@localhost:5432/default_db',
+    });
+    expect(config.CROWDOS_DATA_DIR).toBe('/tmp/crowdos-data');
+    expect(config.CROWDOS_WORKSPACE_REGISTRY_FILE).toBe('/tmp/crowdos-data/workspaces.json');
+    expect(config.CROWDOS_LOCALSTORE_DIR).toBe('/tmp/crowdos-localstore');
+    expect(config.CROWDOS_WS_ENV_FILE).toBe('/tmp/crowdos-ws.env');
+    expect(config.CROWDOS_WS_DB_MAX_POOLS).toBe(16);
+    expect(config.CROWDOS_WS_DB_IDLE_MS).toBe(120_000);
+    expect(issues.unknownProjectVars).toHaveLength(0);
+
+    // Defaults for pool/idle env vars when unset
+    const defaults = loadEffectiveConfig({});
+    expect(defaults.config.CROWDOS_WS_DB_MAX_POOLS).toBe(10);
+    expect(defaults.config.CROWDOS_WS_DB_IDLE_MS).toBe(600_000);
+
+    // Invalid bounds still fail with ConfigError
+    expect(() => loadEffectiveConfig({ CROWDOS_WS_DB_MAX_POOLS: '0' })).toThrow(ConfigError);
+    expect(() => loadEffectiveConfig({ CROWDOS_WS_DB_IDLE_MS: 'not-int' })).toThrow(ConfigError);
+
+    // Near-miss dynamic var and typos remain blocked
+    expect(() => loadEffectiveConfig({ CROWDOS_WS_BAD_DATABASE_URLL: 'x' })).toThrow(ConfigError);
+    expect(() => loadEffectiveConfig({ CROWDOS_DATA_DIRR: '/tmp/x' })).toThrow(ConfigError);
+  });
+
+  it('BUG-03: dotenv resolution checks cwd/.env then ../../.env and records loadedDotenvPath accurately', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'crowdos-dotenv-test-'));
+    const serverDir = join(tmpRoot, 'packages', 'server');
+    const emptyDir = join(tmpRoot, 'isolated', 'a', 'b');
+    mkdirSync(serverDir, { recursive: true });
+    mkdirSync(emptyDir, { recursive: true });
+    const origCwd = process.cwd();
+    try {
+      // Neither cwd nor ../.. has .env
+      expect(resolveDotenvPath(emptyDir)).toBeNull();
+
+      // Root ../../.env exists when CWD is packages/server
+      const rootEnv = join(tmpRoot, '.env');
+      writeFileSync(rootEnv, 'CROWDOS_DATA_DIR=/from/root-dotenv\n', 'utf8');
+      expect(resolveDotenvPath(serverDir)).toBe(resolve(rootEnv));
+
+      // Local cwd/.env takes precedence over ../../.env
+      const localEnv = join(serverDir, '.env');
+      writeFileSync(localEnv, 'CROWDOS_DATA_DIR=/from/local-dotenv\n', 'utf8');
+      expect(resolveDotenvPath(serverDir)).toBe(resolve(localEnv));
+
+      // Verify fresh module boot from packages/server loads ../../.env when local .env is absent
+      rmSync(localEnv);
+      delete process.env.CROWDOS_DATA_DIR;
+      process.chdir(serverDir);
+      vi.resetModules();
+      const modFromRootFallback = await import('./env.js');
+      expect(modFromRootFallback.dotenvSourcePath()).toBe(resolve(rootEnv));
+      expect(modFromRootFallback.env.CROWDOS_DATA_DIR).toBe('/from/root-dotenv');
+
+      // Verify fresh module boot with no .env anywhere reports null
+      delete process.env.CROWDOS_DATA_DIR;
+      process.chdir(emptyDir);
+      vi.resetModules();
+      const modNoEnv = await import('./env.js');
+      expect(modNoEnv.dotenvSourcePath()).toBeNull();
+    } finally {
+      process.chdir(origCwd);
+      vi.resetModules();
+      rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });

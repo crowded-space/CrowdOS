@@ -61,7 +61,7 @@ Non-goals (other domains):
 - `runsGate.create` — inserts a `created` run; `null` when disabled or no database resolves (see `runs-gate.ts:30`).
 - `runsGate.complete` — guarded transition to `completed`.
 - `runsGate.fail` — guarded transition to `failed` with error code (default `RUN_FAILED`).
-- `runsGate.cancel` — two-hop `cancelling → cancelled`. First hop checked - a failed cancelling write returns instead of stranding (2026-09-25 audit fix).
+- `runsGate.cancel` — two-hop `cancelling → cancelled`; optional `workspaceId`. First hop checked - a failed cancelling write returns instead of stranding (2026-09-25 audit fix).
 - `runsGate.touchCheckpoint` — atomic single-statement checkpoint merge (number or patch overload); `boolean`, `false` when no row matched or the statement failed.
 - `runsGate.touchRunHeartbeat` — refreshes `updatedAt` only; `boolean`, `false` when no row matched.
 - `runsGate.transition` — single guarded `applyTransition(runId, to, { reason, errorCode, workspaceId? })`. The optional `workspaceId` routes through the SAME resolver reads use; no external caller threads it yet, so unthreaded calls land on `getDb()` on both sides (consistent, but split-DB rows are only readable by callers that thread it — Gaps).
@@ -69,10 +69,10 @@ Non-goals (other domains):
 - `cancelRun` returns the committed hop-1 (`cancelling`) row when hop 2 is rejected by a concurrent move (RUN-002 fixed); the orphan sweeper heals it from there instead of the caller reading a committed cancel as a failure.
 - `cancelRun` returns the committed hop-1 (`cancelling`) row when hop 2 is rejected by a concurrent move (RUN-002 fixed); the orphan sweeper heals it from there instead of the caller reading a committed cancel as a failure. Checkpoint writes refuse terminal rows (RUN-010 fixed); compensation delete has a scoped `deleteRunCompensation(runId, compId)` variant (RUN-013 fixed); `getMetaByIds` serves cross-domain metadata (RUN-012 fixed).
 - `CompensationInverseOp` carries the typed `truncated?: boolean` flag (RUN-005 fixed); `buildCompensationInverse` no longer casts to hide it.
-- `runsGate.getById` — fetch one run by id (`null` when missing/disabled); optional `workspaceId`.
+- `runsGate.getById` — fetch one run by id (`null` when missing, disabled, or DB-less local mode); optional `workspaceId`.
 - `runsGate.resumeRun` — lives in `runs-service.ts` (gate only delegates): `resumable` -> `queued` + emit; returns `{ run, checkpoint }` or `null`.
-- `runsGate.addCompensation` — appends journal row with monotonic `seq`; write-side resolver degrades to `null` (never throws) when no database resolves.
-- `runsGate.listCompensations` — lists journal rows for a run ordered by `seq`.
+- `runsGate.addCompensation` — appends journal row with monotonic `seq`; optional `workspaceId` threaded to `resolveWriteDb(workspaceId)`; write-side resolver degrades to `null` (never throws) when no database resolves.
+- `runsGate.listCompensations` — lists journal rows for a run ordered by `seq` (`[]` in DB-less local mode).
 - `runsGate.getCompensation` — fetches one journal row by `(runId, compId)`.
 - `runsGate.deleteCompensation` — deletes one journal row (port since 2026-09-25; was imported but unexposed).
 - `runsGate.listRunsByStatus` — rows by status set; `isRunsEnabled()`-guarded, `[]` on DB error. Gate port since 2026-09-25; still zero production callers (kept by closed decision Q3, Gaps notes the needle).
@@ -173,3 +173,4 @@ Q4: Confirm checkpointSeq mirror column is legacy and removable, or name its con
 - RUN-030 fixed 2026-10-07: queue worker refuses the stale non-resume backlog job of a swept/resumed run - a row in `queued` (resume-exclusive) or `resumable` is skipped before any agent/executor work (`run-worker.ts:123-136`, `refuseNonResumeJob` `run-worker.ts:38-47`); resume jobs (resumeContext) pass through. Test: `apply-transition.test.ts:326`.
 - RUN-031 fixed 2026-10-07: queue worker refuses `parentRunId` research child-trace rows (`child_trace_row`) before execution - the trace job no longer triggers a second runtime for the sub-question in bullmq mode (`run-worker.ts:42`). Test: `apply-transition.test.ts:347`.
 - 2026-11-18 audit MEDIUM-5/6 (alignment): resume/sweep transitions now use the shared buffered `emitRunStatus` (`shared/core/run-status-emitter.ts`), so a broker hiccup no longer silently drops `run.status_changed`; all four resume delivery legs pass the validated row `runtimeType` as `explicitRuntime`. Tests: `runs-service.emit.test.ts`, `shared/core/run-status-emitter.test.ts`, `runtime/resume-runtime-type.test.ts`.
+- BUG-02 local-mode honesty: `runs-repository.ts` uses `resolveOptionalDb` for read/checkpoint/compensation helpers so DB-less local mode returns `null`/`[]`/`false` instead of throwing `"DATABASE_URL is not set"` (and `addCompensation`/`cancelRun` thread optional `workspaceId`); `routes/runs.ts` enforces workspace ownership (`403`) when `request.workspaceId` is set. Guarded by `src/routes/local-mode-routes.test.ts`.

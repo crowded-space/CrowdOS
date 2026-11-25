@@ -3,13 +3,21 @@ import { resolve } from "node:path";
 import { config as loadDotenv } from "dotenv";
 import { z } from "zod";
 
-// dotenv loads exactly one file: <cwd>/.env. Record which (if any) it was so
-// boot can name its source — the classic trap is editing root .env while the
-// server (CWD=packages/server) reads packages/server/.env, or vice versa.
-const dotenvResult = loadDotenv({ quiet: true });
+export function resolveDotenvPath(cwd: string = process.cwd()): string | null {
+  const localDotenv = resolve(cwd, ".env");
+  if (existsSync(localDotenv)) return localDotenv;
+  const rootDotenv = resolve(cwd, "../..", ".env");
+  if (existsSync(rootDotenv)) return rootDotenv;
+  return null;
+}
+
+// dotenv loads the nearest configured .env (<cwd>/.env, or repo root ../../.env
+// when CWD is packages/server). Record which (if any) loaded so boot names its source.
+const chosenDotenvPath = resolveDotenvPath();
+const dotenvResult = chosenDotenvPath ? loadDotenv({ path: chosenDotenvPath, quiet: true }) : null;
 const loadedDotenvPath: string | null =
-  dotenvResult && typeof dotenvResult === "object" && (dotenvResult as { parsed?: unknown }).parsed
-    ? resolve(process.cwd(), ".env")
+  chosenDotenvPath && dotenvResult && !dotenvResult.error && existsSync(chosenDotenvPath)
+    ? chosenDotenvPath
     : null;
 
 /** Presence-only check (never reads values — secrets stay out of logs). */
@@ -142,6 +150,12 @@ export const envSchema = z.object({
       "<cwd>/sandbox. This is NOT the repository root — a mounted repository is Zone B, set " +
       "per channel/category/workspace from the Repo panel."
   ),
+  CROWDOS_DATA_DIR: optionalTextSchema("Base data directory for CrowdOS local workspace registry and state (fallback before WORKSPACE_DIR)."),
+  CROWDOS_WORKSPACE_REGISTRY_FILE: optionalTextSchema("Explicit file path override for the local workspace registry JSON file (workspaces.json)."),
+  CROWDOS_LOCALSTORE_DIR: optionalTextSchema("Explicit directory override for the local file store root used by local-tier persistence."),
+  CROWDOS_WS_ENV_FILE: optionalTextSchema("Explicit file path override for the per-workspace Postgres credentials env file."),
+  CROWDOS_WS_DB_MAX_POOLS: intSchema(1, null, 10, "Maximum number of cached per-workspace Postgres connection pools held in LRU."),
+  CROWDOS_WS_DB_IDLE_MS: intSchema(1, null, 600_000, "Idle eviction timeout in milliseconds for cached per-workspace Postgres connection pools."),
 
   WORKSPACE_ADMIN_TOKEN: optionalTextSchema("Admin bearer token gating privileged admin routes (/metrics hardening, DB config mutations)."),
 
@@ -299,10 +313,12 @@ export interface EffectiveConfigResult {
 }
 
 const SCHEMA_KEYS = new Set(Object.keys(envSchema.shape));
+const WORKSPACE_DB_URL_VAR_RE = /^CROWDOS_WS_[A-Za-z0-9_]+_DATABASE_URL$/;
 
 function isProjectNamespaceVar(key: string): boolean {
   if (OS_JUNK_ENV_ALLOWLIST.has(key)) return false;
   if (DESKTOP_ENV_ALLOWLIST.has(key)) return false;
+  if (WORKSPACE_DB_URL_VAR_RE.test(key)) return false;
   if ((PROJECT_ENV_EXACT as readonly string[]).includes(key)) return true;
   return (PROJECT_ENV_PREFIXES as readonly string[]).some((p) => key.startsWith(p));
 }

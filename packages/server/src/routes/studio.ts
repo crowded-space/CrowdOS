@@ -10,6 +10,31 @@ import { toolsGate } from "../tools/tools-gate.js";
 import { contextPipeline, runtimeGate } from "../runtime/context-gate.js";
 import { globalBroker } from "../shared/sockets/register-socket-server.js";
 import { redactSecrets, redactApiKeyFields } from "../shared/core/redact.js";
+import { validatorCompiler } from "../shared/core/validation.js";
+
+const studioAgentParamSchema = z.object({
+  id: z.string().min(1),
+});
+
+const studioOverrideParamSchema = z.object({
+  id: z.string().min(1),
+  overrideId: z.string().min(1),
+});
+
+const studioManifestBodySchema = z.object({
+  modelModuleId: z.string().min(1).optional(),
+  instructionModuleIds: z.array(z.string().min(1)).optional(),
+  skillIds: z.array(z.string().min(1)).optional(),
+  toolkitModuleId: z.string().min(1).optional(),
+  constraintsModuleId: z.string().min(1).optional(),
+});
+
+const inspectPromptBodySchema = z.object({
+  agentId: z.string().min(1),
+  channelId: z.string().min(1).optional(),
+  userInput: z.string().optional(),
+  runtimeType: z.enum(["conversational", "agentic", "swarm", "coding", "research"]).optional(),
+});
 
 function workspaceIdFrom(request: any): string | null {
   const workspaceId = request.workspaceId;
@@ -82,11 +107,15 @@ async function resolveOverrideScope(request: any): Promise<
 }
 
 export async function studioRoutes(app: FastifyInstance) {
+  if (!app.validatorCompiler) {
+    app.setValidatorCompiler(validatorCompiler);
+  }
   // Local-first: loopback is the trust boundary; no role gates (single user).
 
   // GET /api/studio/agents/:id/manifest
-  app.get<{ Params: { id: string } }>(
+  app.get<{ Params: z.infer<typeof studioAgentParamSchema> }>(
     "/api/studio/agents/:id/manifest",
+    { schema: { params: studioAgentParamSchema } },
     async (request, reply) => {
       const requestedWorkspaceId = workspaceIdFrom(request);
       const agent = await agentGate.getById(request.params.id, (request as any).db, requestedWorkspaceId);
@@ -160,16 +189,11 @@ export async function studioRoutes(app: FastifyInstance) {
 
   // PUT /api/studio/agents/:id/manifest
   app.put<{
-    Params: { id: string };
-    Body: {
-      modelModuleId?: string;
-      instructionModuleIds?: string[];
-      skillIds?: string[];
-      toolkitModuleId?: string;
-      constraintsModuleId?: string;
-    };
+    Params: z.infer<typeof studioAgentParamSchema>;
+    Body: z.infer<typeof studioManifestBodySchema>;
   }>(
     "/api/studio/agents/:id/manifest",
+    { schema: { params: studioAgentParamSchema, body: studioManifestBodySchema } },
     async (request, reply) => {
       const agentId = request.params.id;
       const { modelModuleId, instructionModuleIds, skillIds, toolkitModuleId, constraintsModuleId } = request.body;
@@ -192,38 +216,51 @@ export async function studioRoutes(app: FastifyInstance) {
       if (toolkitModuleId !== undefined) agentUpdates.toolkitModuleId = toolkitModuleId;
       if (constraintsModuleId !== undefined) agentUpdates.constraintsModuleId = constraintsModuleId;
 
-      if (Object.keys(agentUpdates).length > 0) {
-        await agentGate.update(agentId, agentUpdates, reqDb, effectiveWorkspaceId);
-      }
-
-      // 2. Update Instruction Stack if provided
-      if (instructionModuleIds && Array.isArray(instructionModuleIds)) {
-        // XD-015: atomic replace through the Agents gate (all-or-nothing per
-        // tier: PG transaction / local file swap). No direct
-        // agentInstructionStacks writes from the route.
-        await agentGate.replaceInstructionStack(agentId, instructionModuleIds, reqDb, effectiveWorkspaceId);
-      }
-
-      // 3. Update Skills if provided
-      if (skillIds && Array.isArray(skillIds)) {
-        // SK-001: atomic replace through the Skills gate (all-or-nothing in
-        // one transaction + cache invalidation owned by the domain). No
-        // direct agentSkills writes from the route. Skill links are PG-only
-        // (the catalog has no local tier): a non-empty assignment in a
-        // local-only workspace fails honestly instead of 500ing on getDb().
-        const { tier } = resolveTier(await tierContextFor(effectiveWorkspaceId));
-        if (tier === "local") {
-          if (skillIds.length > 0) {
-            const degraded = localModeDegraded("Skill assignments");
-            throw Object.assign(new Error(degraded.message), {
-              statusCode: degraded.statusCode,
-              code: degraded.code,
-              suggestion: degraded.suggestion,
-            });
-          }
-        } else {
-          await skillsGate.replaceAgentSkills(agentId, skillIds);
+      try {
+        if (Object.keys(agentUpdates).length > 0) {
+          await agentGate.update(agentId, agentUpdates, reqDb, effectiveWorkspaceId);
         }
+
+        // 2. Update Instruction Stack if provided
+        if (instructionModuleIds && Array.isArray(instructionModuleIds)) {
+          // XD-015: atomic replace through the Agents gate (all-or-nothing per
+          // tier: PG transaction / local file swap). No direct
+          // agentInstructionStacks writes from the route.
+          await agentGate.replaceInstructionStack(agentId, instructionModuleIds, reqDb, effectiveWorkspaceId);
+        }
+
+        // 3. Update Skills if provided
+        if (skillIds && Array.isArray(skillIds)) {
+          // SK-001: atomic replace through the Skills gate (all-or-nothing in
+          // one transaction + cache invalidation owned by the domain). No
+          // direct agentSkills writes from the route. Skill links are PG-only
+          // (the catalog has no local tier): a non-empty assignment in a
+          // local-only workspace fails honestly instead of 500ing on getDb().
+          const { tier } = resolveTier(await tierContextFor(effectiveWorkspaceId));
+          if (tier === "local") {
+            if (skillIds.length > 0) {
+              const degraded = localModeDegraded("Skill assignments");
+              throw Object.assign(new Error(degraded.message), {
+                statusCode: degraded.statusCode,
+                code: degraded.code,
+                suggestion: degraded.suggestion,
+              });
+            }
+          } else {
+            await skillsGate.replaceAgentSkills(agentId, skillIds);
+          }
+        }
+      } catch (err: any) {
+        if (typeof err?.statusCode === "number") throw err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (err?.code === "23503" || /not found|only authority level|cannot fallback/i.test(msg)) {
+          return reply.status(400).send({
+            statusCode: 400,
+            error: "Bad Request",
+            message: msg,
+          });
+        }
+        throw err;
       }
 
       // Invalidate remaining hot-path caches after manifest mutation
@@ -244,8 +281,9 @@ export async function studioRoutes(app: FastifyInstance) {
   // would apply.
 
   // GET /api/studio/agents/:id/runtime-overrides
-  app.get<{ Params: { id: string } }>(
+  app.get<{ Params: z.infer<typeof studioAgentParamSchema> }>(
     "/api/studio/agents/:id/runtime-overrides",
+    { schema: { params: studioAgentParamSchema } },
     async (request, reply) => {
       const resolved = await resolveOverrideScope(request);
       if (!resolved.ok) return reply.status(resolved.status).send(resolved.body);
@@ -259,10 +297,10 @@ export async function studioRoutes(app: FastifyInstance) {
   );
 
   // PUT /api/studio/agents/:id/runtime-overrides
-  app.put<{ Params: { id: string }; Body: RuntimeOverrideBody }>(
+  app.put<{ Params: z.infer<typeof studioAgentParamSchema>; Body: RuntimeOverrideBody }>(
     "/api/studio/agents/:id/runtime-overrides",
     {
-      schema: { body: runtimeOverrideBodySchema },
+      schema: { params: studioAgentParamSchema, body: runtimeOverrideBodySchema },
     },
     async (request, reply) => {
       const resolved = await resolveOverrideScope(request);
@@ -296,8 +334,9 @@ export async function studioRoutes(app: FastifyInstance) {
   );
 
   // DELETE /api/studio/agents/:id/runtime-overrides/:overrideId
-  app.delete<{ Params: { id: string; overrideId: string } }>(
+  app.delete<{ Params: z.infer<typeof studioOverrideParamSchema> }>(
     "/api/studio/agents/:id/runtime-overrides/:overrideId",
+    { schema: { params: studioOverrideParamSchema } },
     async (request, reply) => {
       const resolved = await resolveOverrideScope(request);
       if (!resolved.ok) return reply.status(resolved.status).send(resolved.body);
@@ -321,15 +360,11 @@ export async function studioRoutes(app: FastifyInstance) {
 
   // POST /api/studio/inspect-prompt
   app.post<{
-    Body: {
-      agentId: string;
-      channelId?: string;
-      userInput?: string;
-      runtimeType?: any;
-    };
+    Body: z.infer<typeof inspectPromptBodySchema>;
   }>(
     "/api/studio/inspect-prompt",
     {
+      schema: { body: inspectPromptBodySchema },
       bodyLimit: 16_384,
       config: { rateLimit: { max: 10, timeWindow: 60_000 } },
     },

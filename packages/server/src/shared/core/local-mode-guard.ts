@@ -45,6 +45,17 @@ export function localModeDegraded(what: string): { statusCode: number; error: st
   };
 }
 
+/** 501 payload for DB-only mutations in local mode. */
+export function localModeNotImplemented(what: string): { statusCode: 501; error: string; code: string; message: string; suggestion: string } {
+  return {
+    statusCode: 501,
+    error: "Not Implemented",
+    code: "LOCAL_MODE_DEGRADED",
+    message: `${what} requires a database connection; this workspace is running on local files.`,
+    suggestion: CONNECT_DB_SUGGESTION,
+  };
+}
+
 /**
  * Fastify hook: PG-only surfaces degrade honestly in local tier.
  * List-GETs with known empty shapes return 200-empty (client fan-out needs
@@ -68,12 +79,6 @@ export async function registerLocalModeGuard(app: FastifyInstance): Promise<void
         return reply.send(shape.body);
       }
     }
-    return reply.status(501).send({
-      statusCode: 501,
-      error: "Not Implemented",
-      code: "LOCAL_MODE_DEGRADED",
-      message: `${request.method} ${url} requires a database connection; this workspace is running on local files.`,
-      suggestion: CONNECT_DB_SUGGESTION,
-    });
+    return reply.status(501).send(localModeNotImplemented(`${request.method} ${url}`));
   });
 }

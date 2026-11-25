@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import {
   modelModuleSchema,
   updateModelModuleSchema,
@@ -56,6 +57,21 @@ import type {
 import { globalBroker } from "../shared/sockets/register-socket-server.js";
 import { redactSecrets } from "../shared/core/redact.js";
 import { maybeSend304 } from "../shared/core/http-cache.js";
+import { validatorCompiler } from "../shared/core/validation.js";
+
+const listModulesQuerySchema = z.object({
+  limit: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.coerce.number().int().min(1).max(500).default(500),
+  ),
+  offset: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.coerce.number().int().min(0).default(0),
+  ),
+  workspaceId: z.string().optional(),
+});
+
+type ListModulesQuery = z.infer<typeof listModulesQuerySchema>;
 
 function emitWorkspaceSync(): void {
   globalBroker?.emit("workspace:sync", {});
@@ -70,39 +86,46 @@ function workspaceIdFrom(request: any): string | null {
   return typeof q.workspaceId === "string" && q.workspaceId.trim() ? q.workspaceId.trim() : null;
 }
 
-function parseListQuery(query: unknown): { limit: number; offset: number } {
-  const q = (query ?? {}) as { limit?: unknown; offset?: unknown };
-  // Number("")/Number(null) are 0 (finite): an empty query-string limit used
-  // to clamp to 1 row instead of the documented default of 500.
-  const num = (v: unknown): number =>
-    v === null || v === undefined || v === "" ? Number.NaN : Number(v);
-  const rawLimit = num(q.limit);
-  const rawOffset = num(q.offset);
-  const limit = Number.isFinite(rawLimit) ? Math.min(500, Math.max(1, Math.floor(rawLimit))) : 500;
-  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
-  return { limit, offset };
-}
-
 export async function moduleRoutes(app: FastifyInstance) {
+  if (!app.validatorCompiler) {
+    app.setValidatorCompiler(validatorCompiler);
+  }
+
   // GET /api/modules - Return all modules aggregated — redact secrets (P0-2)
-  app.get("/api/modules", async (request, reply) => {
-    const all = await listAllModules({ ...parseListQuery(request.query), workspaceId: workspaceIdFrom(request) });
-    const body = {
-      ...all,
-      modelModules: (all.modelModules as unknown[]).map((m) => redactSecrets(m as Record<string, unknown>)),
-    };
-    if (maybeSend304(request, reply, body)) return;
-    return body;
-  });
+  app.get<{ Querystring: ListModulesQuery }>(
+    "/api/modules",
+    { schema: { querystring: listModulesQuerySchema } },
+    async (request, reply) => {
+      const all = await listAllModules({
+        limit: request.query.limit,
+        offset: request.query.offset,
+        workspaceId: workspaceIdFrom(request),
+      });
+      const body = {
+        ...all,
+        modelModules: (all.modelModules as unknown[]).map((m) => redactSecrets(m as Record<string, unknown>)),
+      };
+      if (maybeSend304(request, reply, body)) return;
+      return body;
+    },
+  );
 
   // --- Model Modules ---
-  app.get("/api/modules/model", async (request, reply) => {
-    const wsId = workspaceIdFrom(request);
-    const list = await listModelModules({ ...parseListQuery(request.query), workspaceId: wsId });
-    const body = (list as unknown[]).map((m) => redactSecrets(m as Record<string, unknown>));
-    if (maybeSend304(request, reply, body)) return;
-    return body;
-  });
+  app.get<{ Querystring: ListModulesQuery }>(
+    "/api/modules/model",
+    { schema: { querystring: listModulesQuerySchema } },
+    async (request, reply) => {
+      const wsId = workspaceIdFrom(request);
+      const list = await listModelModules({
+        limit: request.query.limit,
+        offset: request.query.offset,
+        workspaceId: wsId,
+      });
+      const body = (list as unknown[]).map((m) => redactSecrets(m as Record<string, unknown>));
+      if (maybeSend304(request, reply, body)) return;
+      return body;
+    },
+  );
 
   app.get<{ Params: ModuleParams }>(
     "/api/modules/model/:id",
@@ -167,11 +190,19 @@ export async function moduleRoutes(app: FastifyInstance) {
   );
 
   // --- Instruction Modules ---
-  app.get("/api/modules/instruction", async (request, reply) => {
-    const body = await listInstructionModules({ ...parseListQuery(request.query), workspaceId: workspaceIdFrom(request) });
-    if (maybeSend304(request, reply, body)) return;
-    return body;
-  });
+  app.get<{ Querystring: ListModulesQuery }>(
+    "/api/modules/instruction",
+    { schema: { querystring: listModulesQuerySchema } },
+    async (request, reply) => {
+      const body = await listInstructionModules({
+        limit: request.query.limit,
+        offset: request.query.offset,
+        workspaceId: workspaceIdFrom(request),
+      });
+      if (maybeSend304(request, reply, body)) return;
+      return body;
+    },
+  );
 
   app.get<{ Params: ModuleParams }>(
     "/api/modules/instruction/:id",
@@ -225,11 +256,19 @@ export async function moduleRoutes(app: FastifyInstance) {
   );
 
   // --- Toolkit Modules ---
-  app.get("/api/modules/toolkit", async (request, reply) => {
-    const body = await listToolkitModules({ ...parseListQuery(request.query), workspaceId: workspaceIdFrom(request) });
-    if (maybeSend304(request, reply, body)) return;
-    return body;
-  });
+  app.get<{ Querystring: ListModulesQuery }>(
+    "/api/modules/toolkit",
+    { schema: { querystring: listModulesQuerySchema } },
+    async (request, reply) => {
+      const body = await listToolkitModules({
+        limit: request.query.limit,
+        offset: request.query.offset,
+        workspaceId: workspaceIdFrom(request),
+      });
+      if (maybeSend304(request, reply, body)) return;
+      return body;
+    },
+  );
 
   app.get<{ Params: ModuleParams }>(
     "/api/modules/toolkit/:id",
@@ -283,11 +322,19 @@ export async function moduleRoutes(app: FastifyInstance) {
   );
 
   // --- Constraints Modules ---
-  app.get("/api/modules/constraints", async (request, reply) => {
-    const body = await listConstraintsModules({ ...parseListQuery(request.query), workspaceId: workspaceIdFrom(request) });
-    if (maybeSend304(request, reply, body)) return;
-    return body;
-  });
+  app.get<{ Querystring: ListModulesQuery }>(
+    "/api/modules/constraints",
+    { schema: { querystring: listModulesQuerySchema } },
+    async (request, reply) => {
+      const body = await listConstraintsModules({
+        limit: request.query.limit,
+        offset: request.query.offset,
+        workspaceId: workspaceIdFrom(request),
+      });
+      if (maybeSend304(request, reply, body)) return;
+      return body;
+    },
+  );
 
   app.get<{ Params: ModuleParams }>(
     "/api/modules/constraints/:id",
@@ -341,11 +388,19 @@ export async function moduleRoutes(app: FastifyInstance) {
   );
 
   // --- Capabilities Modules ---
-  app.get("/api/modules/capabilities", async (request, reply) => {
-    const body = await listCapabilitiesModules({ ...parseListQuery(request.query), workspaceId: workspaceIdFrom(request) });
-    if (maybeSend304(request, reply, body)) return;
-    return body;
-  });
+  app.get<{ Querystring: ListModulesQuery }>(
+    "/api/modules/capabilities",
+    { schema: { querystring: listModulesQuerySchema } },
+    async (request, reply) => {
+      const body = await listCapabilitiesModules({
+        limit: request.query.limit,
+        offset: request.query.offset,
+        workspaceId: workspaceIdFrom(request),
+      });
+      if (maybeSend304(request, reply, body)) return;
+      return body;
+    },
+  );
 
   app.get<{ Params: ModuleParams }>(
     "/api/modules/capabilities/:id",

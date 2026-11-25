@@ -5,6 +5,11 @@ import type { CostDashboard, CostLedgerEntry, PerRunCostRollup } from "../observ
 import { authGate } from "../shared/auth/auth-gate.js";
 import { tierContextFor } from "../workspace/workspace-gate.js";
 import { resolveTier, isConnectionError, isSchemaMismatchError, NO_DATABASE_CODE } from "../shared/config/database.js";
+import { validatorCompiler } from "../shared/core/validation.js";
+
+const traceParamsSchema = z.object({
+  runId: z.string().min(1),
+});
 
 const traceQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(OBS_LIMIT_MAX).optional(),
@@ -15,6 +20,10 @@ const costQuerySchema = z.object({
   channelId: z.string().optional(),
   agentId: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(OBS_LIMIT_MAX).optional(),
+});
+
+const costVerifyQuerySchema = z.object({
+  workspaceId: z.string().optional(),
 });
 
 // ─── Local-tier / outage honesty for cost reads ─────────────────────────
@@ -108,68 +117,91 @@ async function withOutageDegradation<T>(run: () => Promise<T>, fallback: () => T
  * - GET /api/observability/cost/verify — ledger accuracy check (±1%)
  */
 export async function observabilityRoutes(app: FastifyInstance) {
+  if (!app.validatorCompiler) {
+    app.setValidatorCompiler(validatorCompiler);
+  }
   const adminPreHandler = process.env.WORKSPACE_ADMIN_TOKEN ? authGate.requireAdmin : undefined;
 
   // Trace reconstruction (keyed by runId). Spans are process-local memory, so
   // these reads never touch a database and need no degradation.
-  app.get("/api/observability/trace/:runId", { preHandler: adminPreHandler }, async (request) => {
-    const { runId } = request.params as { runId: string };
-    const spans = observabilityGate.getTrace(runId);
-    return { runId, spans, count: spans.length };
-  });
+  app.get<{ Params: z.infer<typeof traceParamsSchema> }>(
+    "/api/observability/trace/:runId",
+    { preHandler: adminPreHandler, schema: { params: traceParamsSchema } },
+    async (request) => {
+      const { runId } = request.params;
+      const spans = observabilityGate.getTrace(runId);
+      return { runId, spans, count: spans.length };
+    },
+  );
 
-  app.get("/api/observability/traces", { preHandler: adminPreHandler }, async (request) => {
-    const query = traceQuerySchema.parse((request.query as Record<string, unknown>) ?? {});
-    const traces = observabilityGate.getAllTraces(clampObsLimit(query.limit));
-    const stats = observabilityGate.getTraceStats();
-    return { traces, stats };
-  });
+  app.get<{ Querystring: z.infer<typeof traceQuerySchema> }>(
+    "/api/observability/traces",
+    { preHandler: adminPreHandler, schema: { querystring: traceQuerySchema } },
+    async (request) => {
+      const query = request.query;
+      const traces = observabilityGate.getAllTraces(clampObsLimit(query.limit));
+      const stats = observabilityGate.getTraceStats();
+      return { traces, stats };
+    },
+  );
 
   // Cost ledger — single fetch; the rollup is derived pure from the same rows.
   // Workspace-scoped local-first reads: the gate serves file truth in local
   // tier, PG in dual. The `localMode` flag marks file-truth answers so the
   // panel can tell them apart from PG totals.
-  app.get("/api/observability/cost/ledger", { preHandler: adminPreHandler }, async (request) => {
-    const query = costQuerySchema.parse((request.query as Record<string, unknown>) ?? {});
-    const workspaceId = workspaceIdFrom(request);
-    return withOutageDegradation(async () => {
-      const ledger = await observabilityGate.getPerRunCostLedger({
-        runId: query.runId ?? null,
-        channelId: query.channelId ?? null,
-        agentId: query.agentId ?? null,
-        limit: clampObsLimit(query.limit),
-        workspaceId,
-      });
-      const rollup = observabilityGate.rollupFromEntries(ledger);
-      // Flag file-truth answers: local tier, or a dual tier whose PG leg just
-      // failed (outage window marks it local-after). Re-checked after the read
-      // so a first-call outage still flags.
-      const local = await isLocalTierRead(request);
-      return local
-        ? { ledger, rollup, count: ledger.length, localMode: true as const }
-        : { ledger, rollup, count: ledger.length };
-    }, emptyLedger);
-  });
+  app.get<{ Querystring: z.infer<typeof costQuerySchema> }>(
+    "/api/observability/cost/ledger",
+    { preHandler: adminPreHandler, schema: { querystring: costQuerySchema } },
+    async (request) => {
+      const query = request.query;
+      const workspaceId = workspaceIdFrom(request);
+      return withOutageDegradation(async () => {
+        const ledger = await observabilityGate.getPerRunCostLedger({
+          runId: query.runId ?? null,
+          channelId: query.channelId ?? null,
+          agentId: query.agentId ?? null,
+          limit: clampObsLimit(query.limit),
+          workspaceId,
+        });
+        const rollup = observabilityGate.rollupFromEntries(ledger);
+        // Flag file-truth answers: local tier, or a dual tier whose PG leg just
+        // failed (outage window marks it local-after). Re-checked after the read
+        // so a first-call outage still flags.
+        const local = await isLocalTierRead(request);
+        return local
+          ? { ledger, rollup, count: ledger.length, localMode: true as const }
+          : { ledger, rollup, count: ledger.length };
+      }, emptyLedger);
+    },
+  );
 
-  app.get("/api/observability/cost/dashboard", { preHandler: adminPreHandler }, async (request) => {
-    const query = costQuerySchema.parse((request.query as Record<string, unknown>) ?? {});
-    const workspaceId = workspaceIdFrom(request);
-    return withOutageDegradation(async () => {
-      const dashboard = await observabilityGate.getCostDashboard({
-        limit: clampObsLimit(query.limit),
-        workspaceId,
-      });
-      const local = await isLocalTierRead(request);
-      return local ? { ...dashboard, localMode: true as const } : dashboard;
-    }, emptyDashboard);
-  });
+  app.get<{ Querystring: z.infer<typeof costQuerySchema> }>(
+    "/api/observability/cost/dashboard",
+    { preHandler: adminPreHandler, schema: { querystring: costQuerySchema } },
+    async (request) => {
+      const query = request.query;
+      const workspaceId = workspaceIdFrom(request);
+      return withOutageDegradation(async () => {
+        const dashboard = await observabilityGate.getCostDashboard({
+          limit: clampObsLimit(query.limit),
+          workspaceId,
+        });
+        const local = await isLocalTierRead(request);
+        return local ? { ...dashboard, localMode: true as const } : dashboard;
+      }, emptyDashboard);
+    },
+  );
 
-  app.get("/api/observability/cost/verify", { preHandler: adminPreHandler }, async (request) => {
-    const workspaceId = workspaceIdFrom(request);
-    return withOutageDegradation(async () => {
-      const res = await observabilityGate.verifyLedgerAccuracy({ workspaceId });
-      const local = await isLocalTierRead(request);
-      return local ? { ...res, localMode: true as const } : res;
-    }, emptyVerify);
-  });
+  app.get<{ Querystring: z.infer<typeof costVerifyQuerySchema> }>(
+    "/api/observability/cost/verify",
+    { preHandler: adminPreHandler, schema: { querystring: costVerifyQuerySchema } },
+    async (request) => {
+      const workspaceId = workspaceIdFrom(request);
+      return withOutageDegradation(async () => {
+        const res = await observabilityGate.verifyLedgerAccuracy({ workspaceId });
+        const local = await isLocalTierRead(request);
+        return local ? { ...res, localMode: true as const } : res;
+      }, emptyVerify);
+    },
+  );
 }

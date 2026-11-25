@@ -1,21 +1,46 @@
 ﻿import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import { toolsGate, UNIVERSAL_TOOL_IDS } from "../tools/tools-gate.js";
 import { authGate } from "../shared/auth/auth-gate.js";
 import { maybeSend304 } from "../shared/core/http-cache.js";
+import { validatorCompiler } from "../shared/core/validation.js";
+
+const listToolsQuerySchema = z.object({
+  category: z.string().optional(),
+  authLevel: z.coerce.number().int().min(0).max(3).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+});
+
+const toolNameParamSchema = z.object({
+  name: z.string().min(1),
+});
+
+const executeTestBodySchema = z.object({
+  agentId: z.string().min(1).default("agent-l1"),
+  toolName: z.string().min(1),
+  args: z.record(z.string(), z.unknown()).default({}),
+  channelId: z.string().min(1).optional(),
+  workspaceId: z.string().min(1).optional(),
+});
 
 export async function toolRoutes(app: FastifyInstance) {
+  if (!app.validatorCompiler) {
+    app.setValidatorCompiler(validatorCompiler);
+  }
+
   // Mirrors observability.ts: strict admin only when admin auth is configured,
   // so the loopback desktop app keeps working on tokenless setups.
   const adminPreHandler = process.env.WORKSPACE_ADMIN_TOKEN ? authGate.requireAdmin : undefined;
 
   // GET /api/tools — list omits parameters blobs (use GET /:name for full schema)
-  app.get<{ Querystring: { category?: string; authLevel?: number; limit?: number } }>(
+  app.get<{ Querystring: z.infer<typeof listToolsQuerySchema> }>(
     "/api/tools",
+    { schema: { querystring: listToolsQuerySchema } },
     async (request, reply) => {
-      const limit = Math.min(Math.max(Number(request.query.limit ?? 100), 1), 200);
+      const limit = request.query.limit;
       const tools = toolsGate.list({
         category: request.query.category,
-        authLevel: request.query.authLevel ? Number(request.query.authLevel) : undefined,
+        authLevel: request.query.authLevel,
       }).slice(0, limit);
       const body = tools.map(({ parameters: _omitted, ...t }) => ({
         id: t.id,
@@ -36,8 +61,9 @@ export async function toolRoutes(app: FastifyInstance) {
   );
 
   // GET /api/tools/:name
-  app.get<{ Params: { name: string } }>(
+  app.get<{ Params: z.infer<typeof toolNameParamSchema> }>(
     "/api/tools/:name",
+    { schema: { params: toolNameParamSchema } },
     async (request, reply) => {
       const tool = toolsGate.get(request.params.name);
       if (!tool) {
@@ -61,17 +87,25 @@ export async function toolRoutes(app: FastifyInstance) {
   );
 
   // POST /api/tools/execute-test
-  app.post<{ Body: { agentId?: string; toolName: string; args: Record<string, any> } }>(
+  app.post<{ Body: z.infer<typeof executeTestBodySchema> }>(
     "/api/tools/execute-test",
     {
       preHandler: adminPreHandler,
+      schema: { body: executeTestBodySchema },
       config: { rateLimit: { max: 10, timeWindow: 60_000 } },
     },
-    async (request) => {
-      const { agentId = "agent-l1", toolName, args } = request.body;
+    async (request, reply) => {
+      const { agentId, toolName, args, channelId, workspaceId } = request.body;
+      const callerWorkspaceId = typeof (request as any).workspaceId === "string" && (request as any).workspaceId.trim()
+        ? (request as any).workspaceId.trim()
+        : null;
+      if (callerWorkspaceId && workspaceId && workspaceId !== callerWorkspaceId) {
+        return reply.status(403).send({ statusCode: 403, error: "Forbidden", message: "workspaceId does not match caller workspace" });
+      }
+      const effectiveWorkspaceId = callerWorkspaceId || workspaceId || "default";
       const result = await toolsGate.execute(agentId, toolName, args, {
-        workspaceId: "default",
-        channelId: "general",
+        workspaceId: effectiveWorkspaceId,
+        channelId: channelId ?? "general",
       });
       return result;
     }
