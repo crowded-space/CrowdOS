@@ -17,11 +17,11 @@
     "dist": "npm run build && electron-builder --win --config electron-builder.yml"
   },
   "dependencies": {
-    "zod": "^4.3.6"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.9.1",
-    "electron": "^44.1.1",
+    "electron": "^44.11.6",
     "electron-builder": "^26.15.3",
     "typescript": "^6.0.3"
   },
