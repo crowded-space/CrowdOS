@@ -155,6 +155,7 @@ export const runtimeStates = pgTable("runtime_states", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
   agentIdx: index("runtime_states_agent_idx").on(table.agentId),
+  statusHeartbeatIdx: index("runtime_states_status_heartbeat_idx").on(table.status, table.lastHeartbeat),
 }));
 
 // â”€â”€â”€ Legacy Model Profiles (kept for backward compatibility) â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -247,6 +248,7 @@ export const agents = pgTable("agents", {
   // for lookup; PG enforces the composite. Null workspaceId rows (legacy)
   // are distinct per Postgres NULL semantics — migration backfills default.
   agentWorkspaceIdx: index("agents_workspace_idx").on(table.workspaceId),
+  agentWorkspaceArchivedIdx: index("agents_workspace_archived_idx").on(table.workspaceId, table.archivedAt),
   agentWorkspaceNameIdx: uniqueIndex("agents_workspace_name_idx").on(table.workspaceId, table.name),
 }));
 
@@ -271,7 +273,9 @@ export const categories = pgTable("categories", {
   createdBy: text("created_by").notNull(),
   position: integer("position").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => ({
+  workspaceIdx: index("categories_workspace_idx").on(table.workspaceId),
+}));
 
 export const channels = pgTable("channels", {
   id: text("id").primaryKey(),
@@ -294,6 +298,8 @@ export const channels = pgTable("channels", {
   archivedReason: text("archived_reason"),
 }, (table) => ({
   categoryIdx: index("channels_category_idx").on(table.categoryId),
+  workspaceIdx: index("channels_workspace_idx").on(table.workspaceId),
+  folderIdx: index("channels_folder_idx").on(table.folderPath),
   archivedPositionIdx: index("channels_archived_position_idx").on(table.archivedAt, table.position),
 }));
 
@@ -320,6 +326,9 @@ export const messages = pgTable("messages", {
   channelSequenceIndex: uniqueIndex("messages_channel_thread_sequence_idx").on(table.channelId, sql`COALESCE(${table.threadId}, '')`, table.sequenceNumber),
   channelTimestampIndex: index("messages_channel_timestamp_idx").on(table.channelId, table.timestamp.desc()),
   channelTsSeqIndex: index("messages_channel_ts_seq_idx").on(table.channelId, table.timestamp.desc(), table.sequenceNumber.desc()),
+  workspaceIdx: index("messages_workspace_idx").on(table.workspaceId),
+  threadIdIdx: index("messages_thread_id_idx").on(table.threadId),
+  threadTsSeqIndex: index("messages_thread_ts_seq_idx").on(table.threadId, table.timestamp.desc(), table.sequenceNumber.desc()),
 }));
 
 // DB-2: per-channel sequence counter advanced atomically via
@@ -390,6 +399,9 @@ export const tokenUsageLog = pgTable("token_usage_log", {
 }, (table) => ({
   timestampIndex: index("token_usage_log_timestamp_idx").on(table.timestamp),
   runIdx: index("token_usage_log_run_idx").on(table.runId),
+  channelIdx: index("token_usage_log_channel_idx").on(table.channelId),
+  agentIdx: index("token_usage_log_agent_idx").on(table.agentId),
+  modelModuleIdx: index("token_usage_log_model_module_idx").on(table.modelModuleId),
 }));
 
 export const channelIndex = pgTable("channel_index", {
@@ -465,6 +477,9 @@ export const agentMemoryNotes = pgTable("agent_memory_notes", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
   agentLifecycleIdx: index("agent_memory_notes_agent_lifecycle_idx").on(table.agentId, table.lifecycleStatus, table.noteTimestamp.desc()),
+  lifecycleSuppressIdx: index("agent_memory_notes_lifecycle_suppress_idx").on(table.lifecycleStatus, table.suppressUntil),
+  channelIdx: index("agent_memory_notes_channel_idx").on(table.channelId),
+  agentLifecycleImportanceIdx: index("agent_memory_notes_agent_lifecycle_importance_idx").on(table.agentId, table.lifecycleStatus, table.importanceScore),
 }));
 
 export const memoryUpdateLog = pgTable("memory_update_log", {
@@ -477,7 +492,10 @@ export const memoryUpdateLog = pgTable("memory_update_log", {
   reason: text("reason").notNull(),
   fieldsChanged: jsonb("fields_changed").$type<string[]>().notNull().default(jsonbArrayDefault),
   previousValues: jsonb("previous_values").$type<Record<string, unknown>>().notNull().default(jsonbObjectDefault),
-});
+}, (table) => ({
+  noteIdx: index("memory_update_log_note_idx").on(table.noteId),
+  agentIdx: index("memory_update_log_agent_idx").on(table.agentId),
+}));
 
 export const workspaceSettings = pgTable("workspace_settings", {
   id: text("id").primaryKey(),
@@ -541,6 +559,8 @@ export const artifacts = pgTable("artifacts", {
 }, (table) => ({
   runIdx: index("artifacts_run_idx").on(table.runId),
   workspaceIdx: index("artifacts_workspace_idx").on(table.workspaceId),
+  workspaceCreatedIdx: index("artifacts_workspace_created_idx").on(table.workspaceId, table.createdAt),
+  runCreatedIdx: index("artifacts_run_created_idx").on(table.runId, table.createdAt),
 }));
 
 export const swarmTasks = pgTable("swarm_tasks", {
@@ -587,6 +607,8 @@ export const approvalRequests = pgTable("approval_requests", {
 }, (table) => ({
   runIdx: index("approval_requests_run_idx").on(table.runId),
   statusIdx: index("approval_requests_status_idx").on(table.status),
+  statusExpiresIdx: index("approval_requests_status_expires_idx").on(table.status, table.expiresAt),
+  toolScopeStatusReqIdx: index("approval_requests_tool_scope_status_req_idx").on(table.toolName, table.scope, table.status, table.requestedBy),
 }));
 
 // â”€â”€â”€ Relations â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -1010,6 +1032,10 @@ export const runs = pgTable("runs", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
   runsChannelIdx: index("runs_channel_idx").on(table.channelId),
+  statusUpdatedIdx: index("runs_status_updated_idx").on(table.status, table.updatedAt),
+  workspaceIdx: index("runs_workspace_idx").on(table.workspaceId),
+  parentRunIdx: index("runs_parent_run_idx").on(table.parentRunId),
+  agentIdx: index("runs_agent_idx").on(table.agentId),
 }));
 
 export const runsCompensation = pgTable("runs_compensation", {
@@ -1044,6 +1070,11 @@ export const threads = pgTable("threads", {
   // THR-004: partial unique index mirror (migration 0026). One thread per
   // parent message; the service maps violations to the existing thread.
 }, (table) => ({
+  channelIdx: index("threads_channel_idx").on(table.channelId),
+  statusIdx: index("threads_status_idx").on(table.status),
+  expiresIdx: index("threads_expires_idx").on(table.expiresAt),
+  channelStatusActivityIdx: index("threads_channel_status_activity_idx").on(table.channelId, table.status, table.lastActivityAt),
+  statusExpiresIdx: index("threads_status_expires_idx").on(table.status, table.expiresAt),
   parentMessageIdx: uniqueIndex("threads_parent_message_idx").on(table.parentMessageId).where(sql`"parent_message_id" IS NOT NULL`),
 }));
 
@@ -1091,4 +1122,8 @@ export const approvalGrants = pgTable("approval_grants", {
   grantedBy: text("granted_by").notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => ({
+  toolHashIdx: index("approval_grants_tool_hash_idx").on(table.toolName, table.scopeHash),
+  channelIdx: index("approval_grants_channel_idx").on(table.channelId),
+  workspaceIdx: index("approval_grants_workspace_idx").on(table.workspaceId),
+}));

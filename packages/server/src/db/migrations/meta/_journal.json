@@ -219,5 +219,12 @@
       "tag": "0030_channels_description",
       "breakpoints": true
     }
+    ,{
+      "idx": 31,
+      "version": "7",
+      "when": 1792368000001,
+      "tag": "0031_audit_composite_indexes",
+      "breakpoints": true
+    }
   ]
 }
