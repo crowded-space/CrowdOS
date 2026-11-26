@@ -1,5 +1,5 @@
 ﻿import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -23,6 +23,7 @@ type DbStore = {
 interface Harness {
   port: number;
   io: any;
+  localDir: string;
   broker: import("../../event-broker/event-broker-gate.js").EventBroker;
   apiKeyService: typeof import("../auth/auth-gate.js").authGate;
   socketsInternals: {
@@ -39,6 +40,9 @@ const ENV_KEYS = [
   "SOCKET_MSG_RATE_REFILL",
   "DURABLE_EVENTS",
   "MAX_PARALLEL_AGENTS",
+  "CROWDOS_WORKSPACE_REGISTRY_FILE",
+  "LOCAL_PIN",
+  "DESKTOP_MODE",
 ] as const;
 
 let savedEnv: Record<string, string | undefined> = {};
@@ -88,8 +92,12 @@ async function setup(
   ]);
   // Dual-write mirrors file rows even in fake-DB tests — isolate per setup.
   const localDir = mkdtempSync(join(tmpdir(), "crowdos-sock-"));
+  process.env.CROWDOS_WORKSPACE_REGISTRY_FILE = join(localDir, "workspaces.json");
   (localFileModule as typeof import("../core/local-file.js")).setLocalStoreDirForTests(localDir);
   const { registerSocketServer, _socketsInternals } = socketModule as typeof import("./register-socket-server.js");
+  const { pinGate } = await import("../auth/pin-gate.js");
+  pinGate.setWorkspacePinResolver(null);
+  pinGate.invalidatePinCache();
 
   const socketTestDb = (databaseModule as any).__socketTestDb as {
     store: DbStore;
@@ -114,6 +122,7 @@ async function setup(
   const harness: Harness = {
     port,
     io: serverIo,
+    localDir,
     broker,
     apiKeyService: (authModule as typeof import("../auth/auth-gate.js")).authGate,
     socketsInternals: _socketsInternals as Harness["socketsInternals"],
@@ -126,17 +135,20 @@ async function setup(
       });
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       socketTestGate.setOverride(null);
+      pinGate.setWorkspacePinResolver(null);
+      pinGate.invalidatePinCache();
       (localFileModule as typeof import("../core/local-file.js")).setLocalStoreDirForTests(null);
       rmSync(localDir, { recursive: true, force: true });
     },
   };
 
   const connect = (
-    opts: { auth?: Record<string, unknown> } = {},
+    opts: { auth?: Record<string, unknown>; extraHeaders?: Record<string, string> } = {},
   ): Promise<{ client: ClientSocket; error?: Error }> => {
     return new Promise((resolve) => {
       const client = io(`http://127.0.0.1:${port}`, {
         auth: opts.auth,
+        extraHeaders: opts.extraHeaders,
         transports: ["websocket"],
         reconnection: false,
         timeout: 5000,
@@ -152,7 +164,9 @@ async function setup(
   return harness;
 }
 
-function connectOf(harness: Harness): (opts?: { auth?: Record<string, unknown> }) => Promise<{ client: ClientSocket; error?: Error }> {
+function connectOf(
+  harness: Harness,
+): (opts?: { auth?: Record<string, unknown>; extraHeaders?: Record<string, string> }) => Promise<{ client: ClientSocket; error?: Error }> {
   return (harness as any).connect;
 }
 
@@ -1284,5 +1298,227 @@ describe("AP-009 · socket approval handlers run in the socket's workspace scope
 
     // The bound handle is the ws-a workspace fake, never the global pool.
     expect((socketTestDb.lastBoundDb as any)?.__workspaceMarker).toBe("ws-a");
+  });
+});
+
+describe("W2-A · socket hardening (SEC-01/SEC-03/SEC-06/SEC-09/SEC-12/BUG-06/BUG-08)", () => {
+  it("SEC-01: denies keyless loopback handshake carrying proxy forwarding headers", { timeout: 20_000 }, async () => {
+    const harness = await setup();
+    const connect = connectOf(harness);
+
+    const xffDenied = await connect({ extraHeaders: { "x-forwarded-for": "203.0.113.7" } });
+    expect(xffDenied.error).toBeDefined();
+    expect(xffDenied.error?.message).toBe("Unauthorized");
+
+    const fwdDenied = await connect({ extraHeaders: { forwarded: "for=203.0.113.7" } });
+    expect(fwdDenied.error).toBeDefined();
+    expect(fwdDenied.error?.message).toBe("Unauthorized");
+
+    // A valid API key still authenticates behind a proxy.
+    const { key } = await seedKey(harness, "proxied-key");
+    const keyedOk = await connect({
+      auth: { key },
+      extraHeaders: { "x-forwarded-for": "203.0.113.7" },
+    });
+    expect(keyedOk.error).toBeUndefined();
+  });
+
+  it("BUG-06: rejects null and invalid-type user:message via error/ack without polluting history", { timeout: 20_000 }, async () => {
+    const harness = await setup();
+    const connect = connectOf(harness);
+    harness.setChannelOverride(async (id: string) => (id === "chZod" ? { id: "chZod", name: "zod" } : null));
+
+    const { key } = await seedKey(harness);
+    const session = await connect({ auth: { key } });
+    expect(session.error).toBeUndefined();
+
+    const errors: Array<{ code?: string; message?: string }> = [];
+    session.client.on("error" as any, (payload: any) => errors.push(payload));
+
+    const ackResponse = await new Promise<any>((resolve) => {
+      session.client.emit("user:message", null as any, (res: any) => resolve(res));
+    });
+    expect(ackResponse).toMatchObject({ ok: false, code: "invalid_payload" });
+
+    session.client.emit("user:message", { channelId: "chZod", content: 123 } as any);
+    session.client.emit("user:message", { channelId: 42, content: "bad" } as any);
+    session.client.emit("channel:join", null as any);
+    session.client.emit("user:cancel", null as any);
+    session.client.emit("run:resume", null as any);
+
+    await waitFor(() => errors.length >= 6);
+    expect(errors.filter((e) => e.code === "invalid_payload").length).toBe(5);
+    expect(errors.some((e) => e.code === "invalid_run_id")).toBe(true);
+    await sleep(150);
+    expect(harness.store.messages).toHaveLength(0);
+  });
+
+  it("SEC-03: enforces Screen-Lock PIN on workspace:join, channel:join, and user:message", { timeout: 20_000 }, async () => {
+    const harness = await setup();
+    const connect = connectOf(harness);
+    const { pinGate } = await import("../auth/pin-gate.js");
+
+    const lockedHash = pinGate.hashScreenLockPin("4321");
+    pinGate.setWorkspacePinResolver(async (wsId) => (wsId === "ws-locked" ? lockedHash : null));
+
+    seedWorkspace(harness, "ws-locked");
+    seedWorkspace(harness, "ws-open");
+    harness.setChannelOverride(async (id: string) => {
+      if (id === "ch-locked") return { id: "ch-locked", name: "locked", workspaceId: "ws-locked" };
+      if (id === "ch-open") return { id: "ch-open", name: "open", workspaceId: "ws-open" };
+      return null;
+    });
+
+    const { key } = await seedKey(harness);
+    const noPin = await connect({ auth: { key } });
+    expect(noPin.error).toBeUndefined();
+
+    const noPinErrors: Array<{ code?: string }> = [];
+    noPin.client.on("error" as any, (payload: any) => noPinErrors.push(payload));
+
+    noPin.client.emit("workspace:join", { workspaceId: "ws-locked" });
+    await waitFor(() => noPinErrors.length >= 1);
+    expect(noPinErrors[0].code).toBe("pin_required");
+    expect(harness.io.sockets.adapter.rooms.has(workspaceRoomOf("ws-locked"))).toBe(false);
+
+    noPin.client.emit("channel:join", { channelId: "ch-locked" });
+    await waitFor(() => noPinErrors.length >= 2);
+    expect(noPinErrors[1].code).toBe("pin_required");
+    expect(harness.io.sockets.adapter.rooms.has(roomOf("ws-locked", "ch-locked"))).toBe(false);
+
+    noPin.client.emit("user:message", { channelId: "ch-locked", content: "blocked without pin" });
+    await waitFor(() => noPinErrors.length >= 3);
+    expect(noPinErrors[2].code).toBe("pin_required");
+    expect(harness.store.messages).toHaveLength(0);
+
+    // Unlocked workspace continues to allow joins without a PIN.
+    noPin.client.emit("channel:join", { channelId: "ch-open" });
+    await waitFor(() => harness.io.sockets.adapter.rooms.has(roomOf("ws-open", "ch-open")));
+
+    // Valid PIN via handshake auth.pin unlocks workspace:join, channel:join, and user:message.
+    const withAuthPin = await connect({ auth: { key, pin: "4321" } });
+    expect(withAuthPin.error).toBeUndefined();
+    withAuthPin.client.emit("workspace:join", { workspaceId: "ws-locked" });
+    await waitFor(() => harness.io.sockets.adapter.rooms.has(workspaceRoomOf("ws-locked")));
+    withAuthPin.client.emit("channel:join", { channelId: "ch-locked" });
+    await waitFor(() => harness.io.sockets.adapter.rooms.has(roomOf("ws-locked", "ch-locked")));
+    withAuthPin.client.emit("user:message", { channelId: "ch-locked", content: "unlocked message" });
+    const stored = await waitFor(() => harness.store.messages.find((m) => m.channelId === "ch-locked"));
+    expect(stored.content).toBe("unlocked message");
+
+    // Valid PIN via x-pin header also unlocks.
+    const withHeaderPin = await connect({ auth: { key }, extraHeaders: { "x-pin": "4321" } });
+    expect(withHeaderPin.error).toBeUndefined();
+    withHeaderPin.client.emit("workspace:join", { workspaceId: "ws-locked" });
+    await waitFor(() => (harness.io.sockets.adapter.rooms.get(workspaceRoomOf("ws-locked"))?.size ?? 0) === 2);
+  });
+
+  it("SEC-06 / BUG-08: denies cross-workspace user:message & user:cancel and uses entry.agentId on cancel", { timeout: 20_000 }, async () => {
+    const hang = makeHangingExecutor();
+    const harness = await setup({}, { executeRun: hang.executor as any });
+    try {
+      const connect = connectOf(harness);
+      seedWorkspace(harness, "ws-a");
+      seedWorkspace(harness, "ws-b");
+      harness.setChannelOverride(async (id: string) => {
+        if (id === "thread:123") return { id: "thread:123", name: "b-thread", workspaceId: "ws-b" };
+        if (id === "ch-a") return { id: "ch-a", name: "a-chan", workspaceId: "ws-a" };
+        return null;
+      });
+      seedAgent(harness.store, "ws-b:default-assistant", "Target");
+
+      const { key } = await seedKey(harness);
+      const sessionA = await connect({ auth: { key } });
+      const sessionB = await connect({ auth: { key } });
+      expect(sessionA.error).toBeUndefined();
+      expect(sessionB.error).toBeUndefined();
+
+      sessionA.client.emit("workspace:join", { workspaceId: "ws-a" });
+      sessionB.client.emit("workspace:join", { workspaceId: "ws-b" });
+      await waitFor(() =>
+        harness.io.sockets.adapter.rooms.has(workspaceRoomOf("ws-a")) &&
+        harness.io.sockets.adapter.rooms.has(workspaceRoomOf("ws-b")),
+      );
+
+      // Start an active run in ws-b on a colon-containing channelId and agentId.
+      sessionB.client.emit("user:message", { channelId: "thread:123", content: "@Target run in b" });
+      await waitFor(() => hang.calls.length === 1);
+
+      const statusEvents: string[] = [];
+      harness.broker.on("agent:status", undefined, (ev) => {
+        statusEvents.push(ev.payload.agentId);
+      });
+
+      const errorsA: Array<{ code?: string }> = [];
+      sessionA.client.on("error" as any, (payload: any) => errorsA.push(payload));
+
+      // Cross-workspace user:message must be denied before joining or persisting.
+      sessionA.client.emit("user:message", { channelId: "thread:123", content: "@Target spoof" });
+      await waitFor(() => errorsA.length >= 1);
+      expect(errorsA[0].code).toBe("channel_forbidden");
+      expect(
+        harness.store.messages.some((m) => m.content === "@Target spoof"),
+      ).toBe(false);
+
+      // Cross-workspace user:cancel must be denied without aborting ws-b's run.
+      sessionA.client.emit("user:cancel", { channelId: "thread:123" });
+      await waitFor(() => errorsA.length >= 2);
+      expect(errorsA[1].code).toBe("channel_forbidden");
+      expect(hang.signals[0].aborted).toBe(false);
+
+      // Same-workspace user:cancel aborts and emits full entry.agentId ("ws-b:default-assistant").
+      sessionB.client.emit("user:cancel", { channelId: "thread:123" });
+      await waitFor(() => hang.signals[0].aborted === true);
+      await waitFor(() => statusEvents.includes("ws-b:default-assistant"));
+      expect(statusEvents).not.toContain("123");
+    } finally {
+      hang.releaseAll();
+      await sleep(50);
+      await harness.cleanup();
+      activeHarness = null;
+    }
+  });
+
+  it("SEC-12: sanitizes workspace rootPath to basename in runtime:snapshot", { timeout: 20_000 }, async () => {
+    const harness = await setup();
+    const connect = connectOf(harness);
+    const registryFile = join(harness.localDir, "workspaces.json");
+    writeFileSync(
+      registryFile,
+      JSON.stringify({
+        workspaces: [
+          {
+            id: "ws-snap",
+            name: "Snap Workspace",
+            icon: "📁",
+            databaseUrl: "",
+            rootPath: "/Users/alice/private-host/alpha-workspace",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const { key } = await seedKey(harness);
+    const snapshots: any[] = [];
+    const client = io(`http://127.0.0.1:${harness.port}`, {
+      auth: { key },
+      transports: ["websocket"],
+      reconnection: false,
+      timeout: 5000,
+    });
+    client.on("runtime:snapshot" as any, (snap: any) => snapshots.push(snap));
+
+    try {
+      await waitFor(() => snapshots.length >= 1);
+      const ws = snapshots[0].workspaces.find((w: any) => w.id === "ws-snap");
+      expect(ws).toBeDefined();
+      expect(ws.rootPath).toBe("alpha-workspace");
+      expect(ws.rootPath).not.toContain("/Users/alice");
+    } finally {
+      client.disconnect();
+    }
   });
 });

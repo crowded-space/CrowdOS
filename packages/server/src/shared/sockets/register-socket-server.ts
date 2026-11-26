@@ -1,7 +1,9 @@
 import type { Server as HttpServer } from "node:http";
+import path from "node:path";
 import { Server } from "socket.io";
 import { eq } from "drizzle-orm";
 import os from "node:os";
+import { z } from "zod";
 import { env } from "../config/env.js";
 
 import { EventBroker } from "../../event-broker/event-broker-gate.js";
@@ -14,8 +16,9 @@ import {
   dispatchChannelMessage,
   executeRunScoped,
 } from "../core/message-dispatch.js";
-import { isLoopbackPeer, resolveSocketIdentity } from "./socket-auth.js";
+import { isDirectLoopbackSocket, resolveSocketIdentity } from "./socket-auth.js";
 import type { SocketIdentity } from "./socket-auth.js";
+import { pinGate } from "../auth/pin-gate.js";
 import { createSocketRateLimiter } from "./rate-limiter.js";
 import {
   browserRoom,
@@ -45,6 +48,114 @@ import { activeRuns, beginRun, cancelTargets, endRun, runKey, DuplicateRunError 
 const mentionParser = new MentionParser();
 // Agent execution is routed through runtimeGate
 export let globalBroker: EventBroker | null = null;
+
+const nonEmptyIdSchema = z.string().trim().min(1);
+
+const channelJoinSchema = z.union([
+  nonEmptyIdSchema,
+  z.object({
+    channelId: nonEmptyIdSchema,
+    workspaceId: z.string().optional().nullable(),
+  }),
+]);
+
+const workspaceJoinSchema = z.union([
+  nonEmptyIdSchema,
+  z.object({
+    workspaceId: nonEmptyIdSchema,
+  }),
+]);
+
+const channelLeaveSchema = z.union([
+  nonEmptyIdSchema,
+  z.object({
+    channelId: nonEmptyIdSchema,
+    workspaceId: z.string().optional().nullable(),
+  }),
+]);
+
+const workspaceLeaveSchema = z.union([
+  nonEmptyIdSchema,
+  z.object({
+    workspaceId: nonEmptyIdSchema,
+  }),
+]);
+
+const browserSubSchema = z
+  .object({
+    workspaceId: nonEmptyIdSchema.optional(),
+  })
+  .optional();
+
+const userCancelSchema = z.object({
+  channelId: nonEmptyIdSchema,
+  agentId: nonEmptyIdSchema.optional().nullable(),
+  runId: nonEmptyIdSchema.optional().nullable(),
+});
+
+const userMessageSchema = z.object({
+  channelId: nonEmptyIdSchema,
+  content: z.string().min(1),
+  mentions: z.array(z.string()).optional(),
+  mode: z.string().optional().nullable(),
+  runtimeMode: z.string().optional().nullable(),
+  authorName: z.string().optional().nullable(),
+  authorTag: z.string().optional().nullable(),
+  userPreference: z.string().optional().nullable(),
+});
+
+const runIdPayloadSchema = z.object({
+  runId: nonEmptyIdSchema,
+});
+
+const runCompUndoSchema = z.object({
+  runId: nonEmptyIdSchema,
+  compId: nonEmptyIdSchema,
+});
+
+const approvalDecideSchema = z.object({
+  approvalId: nonEmptyIdSchema,
+  decision: z.enum(["approved", "denied"]),
+  scope: z.string().optional().nullable(),
+});
+
+let prevCpuUsage: NodeJS.CpuUsage | null = null;
+let prevCpuTimeNs: bigint | null = null;
+
+function sampleCpuPercent(): number {
+  const nowNs = process.hrtime.bigint();
+  if (!prevCpuUsage || prevCpuTimeNs === null) {
+    prevCpuUsage = process.cpuUsage();
+    prevCpuTimeNs = nowNs;
+    return 0;
+  }
+  const delta = process.cpuUsage(prevCpuUsage);
+  const elapsedUs = Number(nowNs - prevCpuTimeNs) / 1000;
+  prevCpuUsage = process.cpuUsage();
+  prevCpuTimeNs = nowNs;
+  if (elapsedUs <= 0) return 0;
+  return Math.min(100, Math.max(0, Math.round(((delta.user + delta.system) / elapsedUs) * 1000) / 10));
+}
+
+function sanitizeSocketErrorMessage(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/database_url is not set/i.test(msg)) {
+    return "Database unavailable in local mode.";
+  }
+  return msg;
+}
+
+function extractHandshakePin(handshake: {
+  auth?: Record<string, unknown>;
+  headers?: Record<string, string | string[] | undefined>;
+}): string | null {
+  const authPin = handshake.auth?.pin;
+  if (typeof authPin === "string" && authPin.trim()) return authPin.trim();
+  const headerPin = handshake.headers?.["x-pin"];
+  const rawHeader = Array.isArray(headerPin) ? headerPin[0] : headerPin;
+  if (typeof rawHeader === "string" && rawHeader.trim()) return rawHeader.trim();
+  return null;
+}
 
 /**
  * CrowdOS §10: multi-mention executes serially — B sees A's output via the
@@ -105,10 +216,11 @@ async function emitRuntimeSnapshot(target: any): Promise<void> {
     const roster = await agentGate.listLocalAgents({}).catch(() => []);
     if (!records.some((w: any) => w.databaseUrl?.trim())) {
       const memUsedMb = Math.round(process.memoryUsage().heapUsed / 1024 / 1024);
+      const cpuPercent = sampleCpuPercent();
       target.emit("runtime:snapshot", {
         workspaces: records.map((w: any) => ({
           id: w.id, name: w.name, ownerId: "system", status: "ACTIVE",
-          rootPath: w.rootPath, permissions: {}, constraints: {},
+          rootPath: path.basename(w.rootPath || "") || w.id, permissions: {}, constraints: {},
           metadata: {}, createdAt: w.createdAt, updatedAt: w.updatedAt,
         })),
         agents: roster.map((ag: any) => ({
@@ -123,7 +235,7 @@ async function emitRuntimeSnapshot(target: any): Promise<void> {
         escalations: [],
         sandboxes: records.map((w: any) => ({
           sandboxId: `sb-${w.id}`, workspaceId: w.id, status: "idle" as const,
-          activeProcesses: [], memoryUsedMb: memUsedMb, cpuUsagePercent: 0,
+          activeProcesses: [], memoryUsedMb: memUsedMb, cpuUsagePercent: cpuPercent,
           lastUpdated: new Date().toISOString(),
         })),
         overrides: [],
@@ -184,8 +296,7 @@ async function emitRuntimeSnapshot(target: any): Promise<void> {
 
     // Real telemetry instead of hardcoded 42Mb (P0/P1 HQ5)
     const memUsedMb = Math.round(process.memoryUsage().heapUsed / 1024 / 1024);
-    const cpuUsage = process.cpuUsage();
-    const cpuPercent = Math.min(100, Math.round((cpuUsage.user + cpuUsage.system) / 10000) / 10);
+    const cpuPercent = sampleCpuPercent();
 
     const snapshot = {
       workspaces: dbWorkspaces.map(ws => ({
@@ -193,7 +304,7 @@ async function emitRuntimeSnapshot(target: any): Promise<void> {
         name: ws.name,
         ownerId: ws.ownerId,
         status: ws.status,
-        rootPath: ws.rootPath,
+        rootPath: path.basename(ws.rootPath || "") || ws.id,
         permissions: ws.permissions,
         constraints: ws.constraints,
         metadata: ws.metadata || {},
@@ -263,15 +374,19 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
   const executeRun: RunExecutor = deps.executeRun ?? ((req) => runtimeGate.execute(req));
 
   const allowedOrigins = env.CLIENT_ORIGIN.split(",").map((o) => o.trim()).filter(Boolean);
+  const allowedOriginSet = new Set(allowedOrigins);
 
   const io = new Server<SocketClientToServerEvents, SocketServerToClientEvents>(httpServer, {
     cors: {
       origin: (origin, cb) => {
         if (!origin) { cb(null, true); return; }
-        if (allowedOrigins.includes(origin) || allowedOrigins.includes("*")) { cb(null, true); return; }
-        const isLocalhost = origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:");
-        if (isLocalhost && allowedOrigins.some((o) => o.includes("localhost") || o.includes("127.0.0.1"))) {
-          cb(null, true); return;
+        if (allowedOriginSet.has(origin)) { cb(null, true); return; }
+        if (
+          process.env.DESKTOP_MODE === "1" &&
+          (origin === "null" || /^http:\/\/127\.0\.0\.1(?::\d+)?$/.test(origin))
+        ) {
+          cb(null, true);
+          return;
         }
         cb(new Error(`Socket CORS blocked: ${origin}`), false);
       },
@@ -290,16 +405,16 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
 
   // SEC-2 handshake trust boundary: identity is derived server-side from the
   // credential in socket.handshake.auth (or Authorization/x-api-key header).
-  // Keyless handshakes are accepted only from loopback peers (same-machine
-  // single user — REST parity); the loopback identity is minted here, never
-  // from client claims. Rejection here means the socket never reaches any
+  // Keyless handshakes are accepted only from direct loopback peers (same-machine
+  // single user — REST parity, proxy-aware); the loopback identity is minted here,
+  // never from client claims. Rejection here means the socket never reaches any
   // connection handler.
   io.use(async (socket, next) => {
     try {
       const keyed = await resolveSocketIdentity(socket.handshake as any);
       const identity: SocketIdentity | null =
         keyed ??
-        (isLoopbackPeer(socket.handshake.address)
+        (isDirectLoopbackSocket(socket.handshake as any)
           ? { mode: "loopback", userId: "local-user", workspaceId: "default" }
           : null);
       if (!identity) {
@@ -309,6 +424,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
       socket.data.identity = identity;
       socket.data.userId = identity.userId;
       socket.data.workspaceId = identity.workspaceId;
+      socket.data.pin = extractHandshakePin(socket.handshake as any);
       next();
     } catch (err) {
       next(err instanceof Error ? err : new Error("Unauthorized"));
@@ -450,6 +566,40 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
       socket.emit("error" as any, { code, message });
     };
 
+    const socketPin: string | null =
+      (socket.data as { pin?: string | null }).pin ?? extractHandshakePin(socket.handshake as any);
+
+    const parsePayload = <T>(
+      schema: z.ZodType<T>,
+      payload: unknown,
+      event: string,
+      ack?: unknown,
+      errorCode = "invalid_payload",
+    ): { ok: true; data: T } | { ok: false } => {
+      try {
+        const parsed = schema.safeParse(payload);
+        if (!parsed.success) {
+          const message =
+            parsed.error.issues
+              .map((issue) => (issue.path.length ? `${issue.path.join(".")}: ${issue.message}` : issue.message))
+              .join("; ") || `Invalid ${event} payload`;
+          if (typeof ack === "function") {
+            try { (ack as (res: unknown) => void)({ ok: false, code: errorCode, message }); } catch {}
+          }
+          deny(errorCode, message);
+          return { ok: false };
+        }
+        return { ok: true, data: parsed.data };
+      } catch {
+        const message = `Invalid ${event} payload`;
+        if (typeof ack === "function") {
+          try { (ack as (res: unknown) => void)({ ok: false, code: errorCode, message }); } catch {}
+        }
+        deny(errorCode, message);
+        return { ok: false };
+      }
+    };
+
     // Server-side room admission checks (SEC-2). The schema has no per-user
     // channel membership/visibility model; the strongest real rule available is:
     // verified key identity + channel/workspace must exist server-side via gates.
@@ -466,6 +616,18 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
     /** Effective workspace of this socket (declared via workspace:join, else identity). */
     const socketWorkspace = (): string =>
       (socket.data as { workspaceId?: string }).workspaceId ?? identity.workspaceId ?? DEFAULT_WORKSPACE_SCOPE;
+
+    const isChannelInSocketWorkspace = (channelWs: string | null): boolean => {
+      if (channelWs === null) return true;
+      if (identity.workspaceId !== DEFAULT_WORKSPACE_SCOPE && channelWs !== identity.workspaceId) {
+        return false;
+      }
+      const declared = socketWorkspace();
+      if (declared !== DEFAULT_WORKSPACE_SCOPE && declared !== channelWs) {
+        return false;
+      }
+      return true;
+    };
 
     /**
      * AP-009/APR-2: approval:decide / approval:list bypass the REST tenant hook
@@ -522,8 +684,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
       if (!row) return { deny: "channel_not_found" };
       const rawWorkspaceId = (row as { workspaceId?: string | null }).workspaceId ?? null;
       const channelWorkspaceId = rawWorkspaceId ?? DEFAULT_WORKSPACE_SCOPE;
-      const declared = socketWorkspace();
-      if (rawWorkspaceId !== null && declared !== DEFAULT_WORKSPACE_SCOPE && declared !== rawWorkspaceId) {
+      if (!isChannelInSocketWorkspace(rawWorkspaceId)) {
         return { deny: "channel_forbidden" };
       }
       return { room: channelRoom(channelWorkspaceId, cid), workspaceId: channelWorkspaceId };
@@ -545,9 +706,15 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
     // §30: the room is `ws:<workspaceId>:channel:<channelId>` — the workspace
     // comes from the channel row, so the same channel id in two workspaces maps
     // to two distinct rooms and neither socket can observe the other.
-    socket.on("channel:join" as any, async (data: any) => {
-      const cid = typeof data === "string" ? data : data?.channelId;
-      if (!cid || typeof cid !== "string") return;
+    socket.on("channel:join" as any, async (data: unknown, ack?: unknown) => {
+      const parsed = parsePayload(channelJoinSchema, data, "channel:join", ack);
+      if (!parsed.ok) return;
+      const cid = typeof parsed.data === "string" ? parsed.data : parsed.data.channelId;
+
+      if (!(await pinGate.verifyWorkspacePinForSocket(socketWorkspace(), socketPin))) {
+        deny("pin_required", "Screenlock PIN required.");
+        return;
+      }
 
       const resolved = await resolveChannelRoom(cid);
       if ("deny" in resolved) {
@@ -556,14 +723,27 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
           : `Unknown or inaccessible channel ${cid}`);
         return;
       }
+      if (!(await pinGate.verifyWorkspacePinForSocket(resolved.workspaceId, socketPin))) {
+        deny("pin_required", `Screenlock PIN required for workspace ${resolved.workspaceId}`);
+        return;
+      }
       socket.join(resolved.room);
       // D6: no server replay. Catch-up is message refetch
       // (GET /api/channels/:id/messages on setActiveChannel).
     });
-    socket.on("workspace:join" as any, async (data: any) => {
-      const wid = typeof data === "string" ? data : data?.workspaceId;
-      if (!wid || typeof wid !== "string") return;
+    socket.on("workspace:join" as any, async (data: unknown, ack?: unknown) => {
+      const parsed = parsePayload(workspaceJoinSchema, data, "workspace:join", ack);
+      if (!parsed.ok) return;
+      const wid = typeof parsed.data === "string" ? parsed.data : parsed.data.workspaceId;
 
+      if (identity.workspaceId !== DEFAULT_WORKSPACE_SCOPE && wid !== identity.workspaceId) {
+        deny("workspace_forbidden", `Workspace ${wid} is outside key scope`);
+        return;
+      }
+      if (!(await pinGate.verifyWorkspacePinForSocket(wid, socketPin))) {
+        deny("pin_required", `Screenlock PIN required for workspace ${wid}`);
+        return;
+      }
       if (!(await canJoinWorkspaceRoom(wid))) {
         deny("workspace_not_found", `Unknown or inaccessible workspace ${wid}`);
         return;
@@ -576,9 +756,10 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
     // §30: leave uses the same namespaced keys as join. The channel scope is
     // derived from the channel row so a leave always targets the room the join
     // created; a failed lookup falls back to the socket's own workspace scope.
-    socket.on("channel:leave" as any, async (data: any) => {
-      const cid = typeof data === "string" ? data : data?.channelId;
-      if (!cid || typeof cid !== "string") return;
+    socket.on("channel:leave" as any, async (data: unknown, ack?: unknown) => {
+      const parsed = parsePayload(channelLeaveSchema, data, "channel:leave", ack);
+      if (!parsed.ok) return;
+      const cid = typeof parsed.data === "string" ? parsed.data : parsed.data.channelId;
       try {
         let row: unknown = null;
         try {
@@ -591,9 +772,10 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
         socket.leave(channelRoom(channelWorkspaceId, cid));
       } catch {}
     });
-    socket.on("workspace:leave" as any, (data: any) => {
-      const wid = typeof data === "string" ? data : data?.workspaceId;
-      if (!wid || typeof wid !== "string") return;
+    socket.on("workspace:leave" as any, (data: unknown, ack?: unknown) => {
+      const parsed = parsePayload(workspaceLeaveSchema, data, "workspace:leave", ack);
+      if (!parsed.ok) return;
+      const wid = typeof parsed.data === "string" ? parsed.data : parsed.data.workspaceId;
       try { socket.leave(workspaceRoom(wid)); } catch {}
       if (socket.data.workspaceId === wid) socket.data.workspaceId = undefined;
     });
@@ -602,11 +784,23 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
     // the `ws:` scheme so the global-event fan-out cannot reach it. The 1 fps
     // loop is refcounted per workspace: the sink broadcasts once to the room,
     // so a second viewer reuses the same capture instead of doubling frames.
-    socket.on("browser:subscribe", async (data: { workspaceId?: string }) => {
+    socket.on("browser:subscribe", async (data: unknown, ack?: unknown) => {
+      const parsed = parsePayload(browserSubSchema, data, "browser:subscribe", ack);
+      if (!parsed.ok) return;
       const epoch = ((socket.data as any).browserEpoch ?? 0) + 1;
       (socket.data as any).browserEpoch = epoch;
-      const workspaceId =
-        typeof data?.workspaceId === "string" ? data.workspaceId : identity.workspaceId;
+      const workspaceId = parsed.data?.workspaceId ?? identity.workspaceId;
+      if (
+        (identity.workspaceId !== DEFAULT_WORKSPACE_SCOPE && workspaceId !== identity.workspaceId) ||
+        (socketWorkspace() !== DEFAULT_WORKSPACE_SCOPE && workspaceId !== socketWorkspace())
+      ) {
+        deny("workspace_forbidden", `Workspace ${workspaceId} is outside socket scope`);
+        return;
+      }
+      if (!(await pinGate.verifyWorkspacePinForSocket(workspaceId, socketPin))) {
+        deny("pin_required", `Screenlock PIN required for workspace ${workspaceId}`);
+        return;
+      }
       if (!(await canJoinWorkspaceRoom(workspaceId))) {
         deny("workspace_not_found", `Unknown or inaccessible workspace ${workspaceId}`);
         return;
@@ -630,9 +824,10 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
       }
     });
 
-    socket.on("browser:unsubscribe", (data: { workspaceId?: string }) => {
-      const workspaceId =
-        typeof data?.workspaceId === "string" ? data.workspaceId : identity.workspaceId;
+    socket.on("browser:unsubscribe", (data: unknown, ack?: unknown) => {
+      const parsed = parsePayload(browserSubSchema, data, "browser:unsubscribe", ack);
+      if (!parsed.ok) return;
+      const workspaceId = parsed.data?.workspaceId ?? identity.workspaceId;
       // Bump before the refcount work so a subscribe still waiting on the
       // workspace-access await can no longer commit.
       (socket.data as any).browserEpoch = ((socket.data as any).browserEpoch ?? 0) + 1;
@@ -656,20 +851,42 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
     // Audit HIGH-2: with a `runId`, the abort is scoped to that ONE run (the
     // executor binds row ids onto the signals), so Stop on a jobs card can
     // never kill unrelated runs sharing the channel.
-    socket.on("user:cancel", async (payload) => {
-      const { channelId, agentId, runId } = payload || ({} as any);
-      if (!channelId) return;
+    socket.on("user:cancel", async (payload: unknown, ack?: unknown) => {
+      const parsed = parsePayload(userCancelSchema, payload, "user:cancel", ack);
+      if (!parsed.ok) return;
+      const { channelId, agentId, runId } = parsed.data;
+      let channelRow: unknown = null;
+      try {
+        channelRow = await channelGate.get(channelId);
+      } catch {
+        channelRow = null;
+      }
+      if (!channelRow) {
+        deny("channel_not_found", `Unknown or inaccessible channel ${channelId}`);
+        return;
+      }
+      const channelWs = (channelRow as { workspaceId?: string | null }).workspaceId ?? null;
+      if (!isChannelInSocketWorkspace(channelWs)) {
+        deny("channel_forbidden", `Channel ${channelId} belongs to another workspace`);
+        return;
+      }
       let cancelled = 0;
-      for (const { key, entry } of cancelTargets({ channelId, agentId, runId })) {
-        const runAgent = key.split(":")[1];
+      for (const { key, entry } of cancelTargets({
+        channelId,
+        agentId: agentId ?? undefined,
+        runId: runId ?? undefined,
+      })) {
+        const runAgent = entry.agentId ?? key.slice(key.indexOf(":") + 1);
         cancelled++;
-        broker.emit("agent:status", { agentId: runAgent, status: "idle" }, { channelId });
+        if (runAgent) {
+          broker.emit("agent:status", { agentId: runAgent, status: "idle" }, { channelId });
+        }
         entry.controller.abort(new Error(`Run cancelled by user (channel=${channelId}).`));
       }
       console.log(`[Socket] user:cancel in #${channelId}${agentId ? ` agent=${agentId}` : ""}${runId ? ` run=${runId}` : ""} — aborted ${cancelled} run(s)`);
     });
 
-    socket.on("user:message", async (payload) => {
+    socket.on("user:message", async (payload: unknown, ack?: unknown) => {
       // SEC-5 fold-in: token-bucket throttle on user-content-producing events.
       // Over-limit sends are dropped with a rate_limited error envelope.
       if (!messageLimiter.consume(socket.id)) {
@@ -677,8 +894,19 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
         return;
       }
 
-      const { channelId, content } = payload as any;
-      const rawMode = (payload as any).mode ?? (payload as any).runtimeMode;
+      const parsed = parsePayload(userMessageSchema, payload, "user:message", ack);
+      if (!parsed.ok) return;
+
+      const {
+        channelId,
+        content,
+        mode,
+        runtimeMode,
+        authorName: rawAuthorName,
+        authorTag: rawTag,
+        userPreference: rawPref,
+      } = parsed.data;
+      const rawMode = mode ?? runtimeMode ?? undefined;
       let explicitRuntime = composerModeToRuntime(rawMode);
       // §6: the pin is a RUNTIME (validated against the runtime set on write),
       // not a composer mode. It is resolved independently and handed to the
@@ -691,17 +919,24 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
 
       // Owning channel row once per message: admission + workspace stamping +
       // default-target resolution share it (was 3 duplicate lookups).
-      const msgChannel = channelId && typeof channelId === "string"
-        ? await channelGate.get(channelId).catch(() => null)
-        : null;
+      const msgChannel = await channelGate.get(channelId).catch(() => null);
+      const msgChannelWs = (msgChannel as { workspaceId?: string | null } | null)?.workspaceId ?? null;
+      if (msgChannel && !isChannelInSocketWorkspace(msgChannelWs)) {
+        deny("channel_forbidden", `Channel ${channelId} belongs to another workspace`);
+        return;
+      }
       // Workspace stamp for runs/agent rows (message rows resolve it via gate).
-      const msgWorkspaceId =
-        msgChannel?.workspaceId ?? (socket.data as any)?.workspaceId ?? "default";
+      const msgWorkspaceId = msgChannelWs ?? socketWorkspace();
+
+      if (!(await pinGate.verifyWorkspacePinForSocket(msgWorkspaceId, socketPin))) {
+        deny("pin_required", `Screenlock PIN required for workspace ${msgWorkspaceId}`);
+        return;
+      }
 
       // Auto-join the target channel so the sender receives scoped events —
       // only after the same §30 workspace-scoped admission check as channel:join.
       if (msgChannel) {
-        const autoJoinWorkspaceId = msgChannel.workspaceId ?? DEFAULT_WORKSPACE_SCOPE;
+        const autoJoinWorkspaceId = msgChannelWs ?? DEFAULT_WORKSPACE_SCOPE;
         socket.join(channelRoom(autoJoinWorkspaceId, channelId));
       }
 
@@ -716,17 +951,14 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
         // authorTag rides in metadata (no schema change); userPreference is
         // never persisted — it threads per-request into runtime context.
         const authorId = identity.userId;
-        const rawAuthorName = (payload as any).authorName;
         const authorName = identity.mode === "apikey"
           ? (identity.label || identity.keyId || authorId)
           : (typeof rawAuthorName === "string" && rawAuthorName.trim()
             ? rawAuthorName.trim().slice(0, 80)
             : (authorId === "user-1" ? "Juan Hamzah" : authorId));
-        const rawTag = (payload as any).authorTag;
         const authorTag = typeof rawTag === "string" && rawTag.trim()
           ? rawTag.trim().slice(0, 24)
           : "Human";
-        const rawPref = (payload as any).userPreference;
         const userPreference = typeof rawPref === "string" && rawPref.trim()
           ? rawPref.trim().slice(0, 2000)
           : null;
@@ -775,12 +1007,10 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
       }
     });
 
-    socket.on("run:resume" as any, async (payload: any) => {
-      const runId = payload?.runId;
-      if (!runId || typeof runId !== "string") {
-        socket.emit("error" as any, { code: "invalid_run_id", message: "runId required" });
-        return;
-      }
+    socket.on("run:resume" as any, async (payload: unknown, ack?: unknown) => {
+      const parsed = parsePayload(runIdPayloadSchema, payload, "run:resume", ack, "invalid_run_id");
+      if (!parsed.ok) return;
+      const { runId } = parsed.data;
       if (identity.mode === "apikey") {
         const rank: Record<string, number> = { viewer: 1, operator: 2, admin: 3 };
         const need = 2;
@@ -791,98 +1021,111 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
         }
       }
       try {
-        const { runsGate } = await import("../../runs/runs-gate.js");
-        const result = await runsGate.resumeRun(runId);
-        if (!result) {
-          socket.emit("error" as any, { code: "not_resumable", message: `run ${runId} not resumable` });
-          return;
-        }
-        const { run, checkpoint } = result;
-        const resumeContext = checkpoint ? { watermarkSeq: checkpoint.watermarkSeq, completedCallIds: checkpoint.completedCallIds, historyRef: checkpoint.historyRef, updatedAt: checkpoint.updatedAt } : { watermarkSeq: 0, completedCallIds: [] as string[] };
-        // audit MEDIUM-6: resume honors the run's original runtime. Only a
-        // concrete known runtime is forwarded; "auto"/unknown values use the
-        // same validator as the pin path and stay absent so the Router re-decides.
-        // The validator's set matches queue/run-worker.ts KNOWN_RUNTIMES.
-        const resumeExplicitRuntime = runtimeTypeFromString(run.runtimeType);
-        const queueMode = queueGate.mode();
-        // RUN-006 (socket leg): the ack carries delivery honesty like the REST
-        // route — an enqueue failure used to emit run:resume:ok regardless.
-        let delivery: "queued" | "inline" | "failed" = queueMode === "bullmq" ? "queued" : "inline";
-        let deliveryDetail: string | null = null;
-        if (queueMode === "bullmq") {
-          const messageId = `resume:${run.id}:${Date.now()}`;
-          try {
-            await queueGate.enqueueRun({
-              runId: run.id,
-              channelId: run.channelId,
-              agentId: run.agentId,
-              messageId,
-              userInput: "",
-              workspaceId: run.workspaceId ?? undefined,
-              ...(resumeExplicitRuntime ? { explicitRuntime: resumeExplicitRuntime } : {}),
-              // @ts-ignore
-              resumeContext,
-              // @ts-ignore
-              resumeFrom: checkpoint,
-            } as unknown as never);
-          } catch (err) {
-            delivery = "failed";
-            deliveryDetail = err instanceof Error ? err.message : String(err);
-            console.error("[Socket] run:resume enqueue failed:", deliveryDetail);
-          }
-          socket.emit("run:resume:ok" as any, { runId: run.id, status: run.status, resumeFrom: checkpoint, delivery, ...(deliveryDetail ? { deliveryDetail } : {}) });
-        } else {
-          const { agentGate } = await import("../../agents/agent-gate.js");
-          // Shared instance: runtime emits fan out + persist via the bridge above.
-          const broker = globalBroker ?? getSharedBroker();
-          if (!broker) {
-            socket.emit("error" as any, { code: "broker_unavailable", message: "EventBroker not initialized." });
+        await runWithSocketWorkspace(async () => {
+          const socketWsId = socketWorkspace();
+          const { runsGate } = await import("../../runs/runs-gate.js");
+          const existing = await runsGate.getById(runId, socketWsId);
+          if (existing && (existing.workspaceId ?? DEFAULT_WORKSPACE_SCOPE) !== socketWsId) {
+            socket.emit("error" as any, { code: "forbidden", message: "Run belongs to another workspace" });
             return;
           }
-          let agent: unknown = null;
-          try {
-            if (typeof (agentGate as unknown as Record<string, unknown>).getById === "function") {
-              agent = await (agentGate as unknown as { getById: (id: string) => Promise<unknown> }).getById(run.agentId);
-            }
-          } catch {}
-          if (!agent) {
+          const result = await runsGate.resumeRun(runId, socketWsId);
+          if (!result) {
+            socket.emit("error" as any, { code: "not_resumable", message: `run ${runId} not resumable` });
+            return;
+          }
+          const { run, checkpoint } = result;
+          if ((run.workspaceId ?? DEFAULT_WORKSPACE_SCOPE) !== socketWsId) {
+            socket.emit("error" as any, { code: "forbidden", message: "Run belongs to another workspace" });
+            return;
+          }
+          const resumeContext = checkpoint ? { watermarkSeq: checkpoint.watermarkSeq, completedCallIds: checkpoint.completedCallIds, historyRef: checkpoint.historyRef, updatedAt: checkpoint.updatedAt } : { watermarkSeq: 0, completedCallIds: [] as string[] };
+          // audit MEDIUM-6: resume honors the run's original runtime. Only a
+          // concrete known runtime is forwarded; "auto"/unknown values use the
+          // same validator as the pin path and stay absent so the Router re-decides.
+          // The validator's set matches queue/run-worker.ts KNOWN_RUNTIMES.
+          const resumeExplicitRuntime = runtimeTypeFromString(run.runtimeType);
+          const queueMode = queueGate.mode();
+          // RUN-006 (socket leg): the ack carries delivery honesty like the REST
+          // route — an enqueue failure used to emit run:resume:ok regardless.
+          let delivery: "queued" | "inline" | "failed" = queueMode === "bullmq" ? "queued" : "inline";
+          let deliveryDetail: string | null = null;
+          if (queueMode === "bullmq") {
+            const messageId = `resume:${run.id}:${Date.now()}`;
             try {
-              const list = await (agentGate as unknown as { list: () => Promise<unknown[]> }).list();
-              agent = (list as Array<{ id: string }>).find((a) => a.id === run.agentId) ?? null;
+              await queueGate.enqueueRun({
+                runId: run.id,
+                channelId: run.channelId,
+                agentId: run.agentId,
+                messageId,
+                userInput: "",
+                workspaceId: run.workspaceId ?? undefined,
+                ...(resumeExplicitRuntime ? { explicitRuntime: resumeExplicitRuntime } : {}),
+                // @ts-ignore
+                resumeContext,
+                // @ts-ignore
+                resumeFrom: checkpoint,
+              } as unknown as never);
+            } catch (err) {
+              delivery = "failed";
+              deliveryDetail = sanitizeSocketErrorMessage(err);
+              console.error("[Socket] run:resume enqueue failed:", err instanceof Error ? err.message : String(err));
+            }
+            socket.emit("run:resume:ok" as any, { runId: run.id, status: run.status, resumeFrom: checkpoint, delivery, ...(deliveryDetail ? { deliveryDetail } : {}) });
+          } else {
+            const { agentGate } = await import("../../agents/agent-gate.js");
+            // Shared instance: runtime emits fan out + persist via the bridge above.
+            const broker = globalBroker ?? getSharedBroker();
+            if (!broker) {
+              socket.emit("error" as any, { code: "broker_unavailable", message: "EventBroker not initialized." });
+              return;
+            }
+            let agent: unknown = null;
+            try {
+              if (typeof (agentGate as unknown as Record<string, unknown>).getById === "function") {
+                agent = await (agentGate as unknown as { getById: (id: string, db?: unknown, workspaceId?: string | null) => Promise<unknown> }).getById(run.agentId, undefined, socketWsId);
+              }
             } catch {}
+            if (!agent) {
+              try {
+                const list = await (agentGate as unknown as { list: (filters?: { workspaceId?: string }) => Promise<unknown[]> }).list({ workspaceId: socketWsId });
+                agent = (list as Array<{ id: string }>).find((a) => a.id === run.agentId) ?? null;
+              } catch {}
+            }
+            if (!agent) {
+              // RUN-006 (socket leg): no agent resolved = nothing will execute
+              // the resume; still ack (delivery:failed) so the caller can tell
+              // lost from delivered instead of only the error channel.
+              socket.emit("run:resume:ok" as any, { runId: run.id, status: run.status, delivery: "failed", deliveryDetail: `agent not found: ${run.agentId}` });
+              return;
+            }
+            socket.emit("run:resume:ok" as any, { runId: run.id, status: run.status, delivery });
+            // XD-016/ART-2: resume must ride the same tenant-scoped executor as
+            // live dispatch — a bare runtimeGate.execute here skipped runWithDb,
+            // so resumed-run artifacts wrote to the ambient pool (lost or
+            // cross-tenant) even after the dispatch path was scoped.
+            void (executeRunScoped as unknown as (req: unknown, override?: unknown) => Promise<unknown>)({
+              agent,
+              channelId: run.channelId,
+              workspaceId: run.workspaceId ?? "default",
+              userInput: "",
+              broker,
+              runId: run.id,
+              ...(resumeExplicitRuntime ? { explicitRuntime: resumeExplicitRuntime } : {}),
+              resumeContext,
+            }, deps.executeRun);
           }
-          if (!agent) {
-            // RUN-006 (socket leg): no agent resolved = nothing will execute
-            // the resume; still ack (delivery:failed) so the caller can tell
-            // lost from delivered instead of only the error channel.
-            socket.emit("run:resume:ok" as any, { runId: run.id, status: run.status, delivery: "failed", deliveryDetail: `agent not found: ${run.agentId}` });
-            return;
-          }
-          socket.emit("run:resume:ok" as any, { runId: run.id, status: run.status, delivery });
-          // XD-016/ART-2: resume must ride the same tenant-scoped executor as
-          // live dispatch — a bare runtimeGate.execute here skipped runWithDb,
-          // so resumed-run artifacts wrote to the ambient pool (lost or
-          // cross-tenant) even after the dispatch path was scoped.
-          void (executeRunScoped as unknown as (req: unknown, override?: unknown) => Promise<unknown>)({
-            agent,
-            channelId: run.channelId,
-            workspaceId: run.workspaceId ?? "default",
-            userInput: "",
-            broker,
-            runId: run.id,
-            ...(resumeExplicitRuntime ? { explicitRuntime: resumeExplicitRuntime } : {}),
-            resumeContext,
-          }, deps.executeRun);
-        }
+        });
       } catch (err) {
         console.error("[Socket] run:resume failed:", err);
-        socket.emit("error" as any, { code: "resume_failed", message: err instanceof Error ? err.message : String(err) });
+        socket.emit("error" as any, { code: "resume_failed", message: sanitizeSocketErrorMessage(err) });
       }
     });
 
-    socket.on("run:compensations:list" as any, async (payload: any) => {
-      const runId = payload?.runId;
-      if (!runId || typeof runId !== "string") return;
+    socket.on("run:compensations:list" as any, async (payload: unknown, ack?: unknown) => {
+      const parsed = parsePayload(runIdPayloadSchema, payload, "run:compensations:list", ack, "invalid_run_id");
+      if (!parsed.ok) return;
+      const { runId } = parsed.data;
       if (identity.mode === "apikey") {
         const rank: Record<string, number> = { viewer: 1, operator: 2, admin: 3 };
         if ((rank[identity.role ?? "viewer"] ?? 0) < 3) {
@@ -891,26 +1134,37 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
         }
       }
       try {
-        const { runsGate } = await import("../../runs/runs-gate.js");
-        const entries = await runsGate.listCompensations(runId);
-        // Shared instance (in scope): a fresh broker would reach no subscriber.
-        if (globalBroker) {
-          globalBroker.emit("run.compensations" as never, { runId, entries: entries.map(e => ({ id: e.id, seq: e.seq, toolName: e.toolName, targetPath: e.targetPath, inverseOp: e.inverseOp as unknown as { op: string; path: string }, createdAt: e.createdAt.toISOString() })) } as never, { channelId: (await runsGate.getById(runId))?.channelId } as never);
-        } else {
-          console.warn("[Socket] dropped run.compensations: no shared broker registered");
-        }
-        socket.emit("run:compensations" as any, { runId, entries });
+        await runWithSocketWorkspace(async () => {
+          const socketWsId = socketWorkspace();
+          const { runsGate } = await import("../../runs/runs-gate.js");
+          const run = await runsGate.getById(runId, socketWsId);
+          if (!run) {
+            socket.emit("error" as any, { code: "not_found", message: `run ${runId} not found` });
+            return;
+          }
+          if ((run.workspaceId ?? DEFAULT_WORKSPACE_SCOPE) !== socketWsId) {
+            socket.emit("error" as any, { code: "forbidden", message: "Run belongs to another workspace" });
+            return;
+          }
+          const entries = await runsGate.listCompensations(runId, socketWsId);
+          // Shared instance (in scope): a fresh broker would reach no subscriber.
+          if (globalBroker) {
+            globalBroker.emit("run.compensations" as never, { runId, entries: entries.map(e => ({ id: e.id, seq: e.seq, toolName: e.toolName, targetPath: e.targetPath, inverseOp: e.inverseOp as unknown as { op: string; path: string }, createdAt: e.createdAt.toISOString() })) } as never, { channelId: run.channelId } as never);
+          } else {
+            console.warn("[Socket] dropped run.compensations: no shared broker registered");
+          }
+          socket.emit("run:compensations" as any, { runId, entries });
+        });
       } catch (err) {
         console.error("[Socket] run:compensations:list failed:", err);
+        socket.emit("error" as any, { code: "compensations_list_failed", message: sanitizeSocketErrorMessage(err) });
       }
     });
 
-    socket.on("run:compensation:undo" as any, async (payload: any) => {
-      const { runId, compId } = payload || {};
-      if (!runId || !compId) {
-        socket.emit("error" as any, { code: "invalid_compensation", message: "runId and compId required" });
-        return;
-      }
+    socket.on("run:compensation:undo" as any, async (payload: unknown, ack?: unknown) => {
+      const parsed = parsePayload(runCompUndoSchema, payload, "run:compensation:undo", ack, "invalid_compensation");
+      if (!parsed.ok) return;
+      const { runId, compId } = parsed.data;
       if (identity.mode === "apikey") {
         const rank: Record<string, number> = { viewer: 1, operator: 2, admin: 3 };
         if ((rank[identity.role ?? "viewer"] ?? 0) < 3) {
@@ -919,34 +1173,43 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
         }
       }
       try {
-        const { runsGate } = await import("../../runs/runs-gate.js");
-        const result = await runsGate.undoCompensation(runId, compId);
-        if (!result.ok) {
-          socket.emit("error" as any, { code: "undo_failed", message: result.error });
-          return;
-        }
-        const entries = await runsGate.listCompensations(runId);
-        socket.emit("run:compensations" as any, { runId, entries });
-        // Shared instance (in scope): a fresh broker would reach no subscriber.
-        if (globalBroker) {
-          const run = await runsGate.getById(runId);
-          globalBroker.emit("run.compensations" as never, { runId, entries: entries.map(e => ({ id: e.id, seq: e.seq, toolName: e.toolName, targetPath: e.targetPath, inverseOp: e.inverseOp as unknown as { op: string; path: string }, createdAt: e.createdAt.toISOString() })) } as never, { channelId: run?.channelId } as never);
-        } else {
-          console.warn("[Socket] dropped run.compensations: no shared broker registered");
-        }
+        await runWithSocketWorkspace(async () => {
+          const socketWsId = socketWorkspace();
+          const { runsGate } = await import("../../runs/runs-gate.js");
+          const run = await runsGate.getById(runId, socketWsId);
+          if (!run) {
+            socket.emit("error" as any, { code: "not_found", message: `run ${runId} not found` });
+            return;
+          }
+          if ((run.workspaceId ?? DEFAULT_WORKSPACE_SCOPE) !== socketWsId) {
+            socket.emit("error" as any, { code: "forbidden", message: "Run belongs to another workspace" });
+            return;
+          }
+          const result = await runsGate.undoCompensation(runId, compId, socketWsId);
+          if (!result.ok) {
+            socket.emit("error" as any, { code: "undo_failed", message: result.error });
+            return;
+          }
+          const entries = await runsGate.listCompensations(runId, socketWsId);
+          socket.emit("run:compensations" as any, { runId, entries });
+          // Shared instance (in scope): a fresh broker would reach no subscriber.
+          if (globalBroker) {
+            globalBroker.emit("run.compensations" as never, { runId, entries: entries.map(e => ({ id: e.id, seq: e.seq, toolName: e.toolName, targetPath: e.targetPath, inverseOp: e.inverseOp as unknown as { op: string; path: string }, createdAt: e.createdAt.toISOString() })) } as never, { channelId: run.channelId } as never);
+          } else {
+            console.warn("[Socket] dropped run.compensations: no shared broker registered");
+          }
+        });
       } catch (err) {
         console.error("[Socket] run:compensation:undo failed:", err);
-        socket.emit("error" as any, { code: "undo_failed", message: err instanceof Error ? err.message : String(err) });
+        socket.emit("error" as any, { code: "undo_failed", message: sanitizeSocketErrorMessage(err) });
       }
     });
 
     // APR-1 approval decision via socket (mirrors REST POST /api/approvals/:id/decision)
-    socket.on("approval:decide" as any, async (payload: any) => {
-      const { approvalId, decision, scope } = payload || {};
-      if (!approvalId || (decision !== "approved" && decision !== "denied")) {
-        socket.emit("error" as any, { code: "invalid_approval_decision", message: "approvalId and decision (approved|denied) required" });
-        return;
-      }
+    socket.on("approval:decide" as any, async (payload: unknown, ack?: unknown) => {
+      const parsed = parsePayload(approvalDecideSchema, payload, "approval:decide", ack, "invalid_approval_decision");
+      if (!parsed.ok) return;
+      const { approvalId, decision, scope } = parsed.data;
       if (identity.mode === "apikey") {
         const rank: Record<string, number> = { viewer: 1, operator: 2, admin: 3 };
         if ((rank[identity.role ?? "viewer"] ?? 0) < 2) {
@@ -958,6 +1221,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
         // AP-009: run the gate calls inside the socket's workspace handle so
         // split-DB deployments decide/list the right database.
         await runWithSocketWorkspace(async () => {
+          const socketWsId = socketWorkspace();
           const { approvalGate, emitDecided } = await import("../../approvals/approval-gate.js");
           const existing = await approvalGate.getById(approvalId);
           if (!existing) {
@@ -978,7 +1242,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
           let channelIdForRun: string | undefined;
           try {
             const { runsGate } = await import("../../runs/runs-gate.js");
-            const run = await runsGate.getById(updated.runId);
+            const run = await runsGate.getById(updated.runId, socketWsId);
             channelIdForRun = run?.channelId;
             emitDecided(broker, {
               runId: updated.runId,
@@ -994,7 +1258,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
           // APR-1: ensure run resumes even if no live poller (orphaned). Poller also transitions, so idempotent.
           try {
             const { runsGate } = await import("../../runs/runs-gate.js");
-            const run = await runsGate.getById(updated.runId);
+            const run = await runsGate.getById(updated.runId, socketWsId);
             if (run?.status === "waiting_for_approval") {
               // XD-009: funnel through stateGate for the status emit.
               const { stateGate } = await import("../../state/state-gate.js");
@@ -1005,16 +1269,14 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
         });
       } catch (err) {
         console.error("[Socket] approval:decide failed:", err);
-        socket.emit("error" as any, { code: "approval_decide_failed", message: err instanceof Error ? err.message : String(err) });
+        socket.emit("error" as any, { code: "approval_decide_failed", message: sanitizeSocketErrorMessage(err) });
       }
     });
 
-    socket.on("approval:list" as any, async (payload: any) => {
-      const runId = payload?.runId;
-      if (!runId || typeof runId !== "string") {
-        socket.emit("error" as any, { code: "invalid_run_id", message: "runId required" });
-        return;
-      }
+    socket.on("approval:list" as any, async (payload: unknown, ack?: unknown) => {
+      const parsed = parsePayload(runIdPayloadSchema, payload, "approval:list", ack, "invalid_run_id");
+      if (!parsed.ok) return;
+      const { runId } = parsed.data;
       if (identity.mode === "apikey") {
         const rank: Record<string, number> = { viewer: 1, operator: 2, admin: 3 };
         if ((rank[identity.role ?? "viewer"] ?? 0) < 1) {
@@ -1031,7 +1293,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
         });
       } catch (err) {
         console.error("[Socket] approval:list failed:", err);
-        socket.emit("error" as any, { code: "approval_list_failed", message: err instanceof Error ? err.message : String(err) });
+        socket.emit("error" as any, { code: "approval_list_failed", message: sanitizeSocketErrorMessage(err) });
       }
     });
 

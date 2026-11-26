@@ -548,6 +548,10 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
     try {
       await browserGate.closeAll();
     } catch {}
+    // Ensure spawned MCP child processes do not outlive the server process.
+    try {
+      await toolsGate.disconnectAllMcpServers();
+    } catch {}
     try {
       (io as unknown as { engine?: { close?: () => void } })?.engine?.close?.();
     } catch {}
