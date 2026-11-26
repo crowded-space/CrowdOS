@@ -72,6 +72,7 @@ export default function WorkspacePortal() {
   const [lastOpened, setLastOpened] = useState<Record<string, number>>({});
   const [hidden, setHidden] = useState<string[]>([]);
   const [query, setQuery] = useState('');
+  const [filterRevealed, setFilterRevealed] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; value: string; error: string | null } | null>(null);
@@ -79,6 +80,7 @@ export default function WorkspacePortal() {
 
   const listRef = useRef<HTMLDivElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
+  const pendingFilterFocusRef = useRef(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -205,7 +207,14 @@ export default function WorkspacePortal() {
     setActiveIndex(0);
   }, [query, visible.length]);
 
-  const showFilter = allUnarchived.length > 3 || query.trim().length > 0;
+  const showFilter = filterRevealed || allUnarchived.length > 3 || query.trim().length > 0;
+
+  useEffect(() => {
+    if (showFilter && pendingFilterFocusRef.current) {
+      pendingFilterFocusRef.current = false;
+      filterRef.current?.focus();
+    }
+  }, [showFilter]);
 
   const onListKey = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -220,21 +229,25 @@ export default function WorkspacePortal() {
 
   useEffect(() => {
     const onGlobal = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      const typing = tag === 'INPUT' || tag === 'TEXTAREA';
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || Boolean(target?.isContentEditable);
       if ((e.ctrlKey || e.metaKey) && (e.key === 'n' || e.key === 'N')) {
         e.preventDefault();
         nameInputRef.current?.focus();
       } else if (((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) || (!typing && e.key === '/')) {
-        if (showFilter) {
-          e.preventDefault();
-          filterRef.current?.focus();
+        e.preventDefault();
+        if (filterRef.current) {
+          filterRef.current.focus();
+        } else {
+          pendingFilterFocusRef.current = true;
+          setFilterRevealed(true);
         }
       }
     };
     window.addEventListener('keydown', onGlobal);
     return () => window.removeEventListener('keydown', onGlobal);
-  }, [showFilter]);
+  }, []);
 
   const submitRename = async () => {
     if (!renaming) return;

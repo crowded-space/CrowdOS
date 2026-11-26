@@ -1547,7 +1547,12 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
               shortPath: shortPath(mountScope.path),
               sourceLabel: sourceLabel(mountScope.source),
               sourceHint: sourceHint(mountScope.source),
-              onOpen: () => setRightPanelView('repo'),
+              onOpen: () => {
+                setRightPanelView('repo');
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(new CustomEvent('crowdos:ops-sheet-open', { detail: { view: 'repo' } }));
+                }
+              },
             } : null}
             contextPct={null}
             onContextOpen={() => setRightPanelView('telemetry')}

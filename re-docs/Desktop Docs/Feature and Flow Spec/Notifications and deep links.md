@@ -14,7 +14,7 @@ Two linked choices. First, toast gating is a pure normalized-set check (`complet
 3. Main builds the deep-link action from `channelId`, constructs the native `Notification`, and shows it (`main/notifications.ts:43-58`, `main/ipc-handlers.ts:193-207`).
 4. On click, main focuses the window and sends `crowdos:deep-link { url }` best-effort — forwarding failures are swallowed, never fail the IPC call (`main/ipc-handlers.ts:197-205`, `main/ipc-handlers.ts:140-150`).
 5. OS-level links arrive via `registerCrowdosProtocol`: `setAsDefaultProtocolClient('crowdos')` best-effort, `second-instance` argv scan plus macOS `open-url`, both funneled through `parseCrowdosUrl` validation into one `onDeepLink` callback (`main/app-shell.ts:74-115`, `main/app-shell.ts:121-157`).
-6. `crowdos:windows:open-channel` builds the same URL shapes directly from `{ workspaceId?, channelId }` without a toast (`main/ipc-handlers.ts:219-223`).
+6. `crowdos:windows:open-channel` builds the same URL shapes directly from `{ workspaceId?, channelId }` with `encodeURIComponent`-encoded path segments via `buildOpenChannelDeepLink` without a toast (`main/ipc-handlers.ts`).
 
 ## Components involved
 | doc | Role |

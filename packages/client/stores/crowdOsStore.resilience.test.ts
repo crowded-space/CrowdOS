@@ -1,0 +1,354 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const socketMocks = vi.hoisted(() => ({
+  handlers: {} as Record<string, (...args: any[]) => any>,
+  emitChannelJoin: vi.fn(),
+  emitChannelLeave: vi.fn(),
+  emitWorkspaceLeave: vi.fn(),
+}));
+
+vi.mock("../src/config/socket", () => ({
+  socket: {
+    on: (ev: string, fn: (...args: any[]) => any) => {
+      socketMocks.handlers[ev] = fn;
+    },
+    off: () => {},
+    emit: () => {},
+    connect: () => {},
+    disconnect: () => ({ connect: () => {} }),
+  },
+  emitChannelJoin: socketMocks.emitChannelJoin,
+  emitChannelLeave: socketMocks.emitChannelLeave,
+  emitWorkspaceLeave: socketMocks.emitWorkspaceLeave,
+  refreshSocketPin: () => {},
+}));
+
+import { setActiveApiKey, setActivePin, setActiveWorkspaceId } from "../src/api/client";
+import { applyDeepLink } from "../src/config/deep-link";
+import { setPin } from "../src/config/pin";
+import { useCrowdOSStore } from "./crowdOsStore";
+
+function makeLocalStorage(initial: Record<string, string> = {}) {
+  const data = new Map<string, string>(Object.entries(initial));
+  return {
+    getItem: (key: string) => (data.has(key) ? data.get(key)! : null),
+    setItem: (key: string, value: string) => {
+      data.set(key, String(value));
+    },
+    removeItem: (key: string) => {
+      data.delete(key);
+    },
+    clear: () => {
+      data.clear();
+    },
+  };
+}
+
+function jsonRes(ok: boolean, status: number, body: unknown) {
+  return {
+    ok,
+    status,
+    json: async () => body,
+    clone: () => ({ json: async () => body }),
+  };
+}
+
+const WS_SEED = {
+  id: "ws-seed",
+  name: "Seed Workspace",
+  icon: "crow-indigo-circle",
+  database: { configured: false },
+  categories: [],
+  channels: [{ id: "ch-general", name: "general" }],
+  createdAt: "2026-01-01T00:00:00.000Z",
+};
+
+beforeEach(() => {
+  vi.unstubAllGlobals();
+  socketMocks.emitChannelJoin.mockClear();
+  socketMocks.emitChannelLeave.mockClear();
+  socketMocks.emitWorkspaceLeave.mockClear();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("429 resilience and fetchWorkspaces coalescing", () => {
+  it("preserves cached workspaces on 429 rate-limit errors", async () => {
+    const ls = makeLocalStorage({
+      crowdos_workspaces: JSON.stringify([WS_SEED]),
+      crowdos_active_workspace: "ws-seed",
+    });
+    vi.stubGlobal("localStorage", ls);
+
+    useCrowdOSStore.setState({
+      workspaces: [WS_SEED as any],
+      activeWorkspaceId: "ws-seed",
+      activeChannelId: "ch-general",
+    } as any);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonRes(false, 429, { message: "Too many requests" })),
+    );
+
+    await useCrowdOSStore.getState().fetchWorkspaces();
+
+    const state = useCrowdOSStore.getState();
+    expect(state.workspaces).toHaveLength(1);
+    expect(state.workspaces[0].id).toBe("ws-seed");
+    expect(ls.getItem("crowdos_workspaces")).toBeTruthy();
+
+    // Also preserve cached list when already on Portal (activeWorkspaceId === null)
+    useCrowdOSStore.setState({ activeWorkspaceId: null } as any);
+    await useCrowdOSStore.getState().fetchWorkspaces();
+    expect(useCrowdOSStore.getState().workspaces).toHaveLength(1);
+    expect(useCrowdOSStore.getState().workspaceError).toMatch(/Too many requests/);
+  });
+
+  it("coalesces concurrent in-flight fetchWorkspaces calls", async () => {
+    useCrowdOSStore.setState({ workspaces: [], activeWorkspaceId: null } as any);
+
+    let workspaceGets = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown) => {
+        const url = typeof input === "string" ? input : String((input as Request).url ?? input);
+        if (url.includes("/api/workspaces")) {
+          workspaceGets += 1;
+          await gate;
+          return jsonRes(true, 200, [WS_SEED]);
+        }
+        return jsonRes(true, 200, []);
+      }),
+    );
+
+    const p1 = useCrowdOSStore.getState().fetchWorkspaces();
+    const p2 = useCrowdOSStore.getState().fetchWorkspaces();
+    release();
+    await Promise.all([p1, p2]);
+
+    expect(workspaceGets).toBe(1);
+  });
+});
+
+describe("fetchGapAndDigest headers, status/to counters, and concurrent replay", () => {
+  it("sends x-workspace-id, x-pin, and x-api-key headers, joins immediately, reads payload.to, and runs jobsOnly concurrently", async () => {
+    setPin("");
+    setActiveWorkspaceId("ws-gap");
+    setActivePin("4321");
+    setActiveApiKey("secret-api-key");
+
+    useCrowdOSStore.setState({
+      workspaces: [
+        {
+          id: "ws-gap",
+          name: "Gap WS",
+          icon: "crow-indigo-circle",
+          categories: [],
+          channels: [
+            { id: "ch-1", name: "general" },
+            { id: "ch-2", name: "ops" },
+            { id: "ch-3", name: "build" },
+          ],
+          createdAt: "2026-01-01T00:00:00.000Z",
+        } as any,
+      ],
+      activeWorkspaceId: "ws-gap",
+      activeChannelId: "ch-1",
+      jobsByRun: {},
+      reconnectDigest: null,
+    } as any);
+
+    const capturedHeaders: Record<string, Record<string, string>> = {};
+    const pendingResolvers: Record<string, () => void> = {};
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : String((input as Request).url ?? input);
+        const match = url.match(/channelId=([^&]+)/);
+        const ch = match ? decodeURIComponent(match[1]) : "";
+        capturedHeaders[ch] = Object.fromEntries(new Headers(init?.headers).entries());
+
+        await new Promise<void>((resolve) => {
+          pendingResolvers[ch] = resolve;
+        });
+
+        if (ch === "ch-2") {
+          throw new Error("ch-2 transient failure");
+        }
+        if (ch === "ch-1") {
+          return jsonRes(true, 200, {
+            channelId: "ch-1",
+            lastSeq: 10,
+            events: [
+              {
+                seq: 10,
+                type: "run.status_changed",
+                payload: { runId: "run-1", channelId: "ch-1", to: "completed" },
+                createdAt: "2026-01-01T00:00:00.000Z",
+              },
+            ],
+          });
+        }
+        return jsonRes(true, 200, {
+          channelId: "ch-3",
+          lastSeq: 5,
+          events: [
+            {
+              seq: 5,
+              type: "run.status_changed",
+              payload: { runId: "run-3", channelId: "ch-3", to: "running" },
+              createdAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        });
+      }),
+    );
+
+    socketMocks.handlers["disconnect"]();
+    const connectDone = socketMocks.handlers["connect"]();
+
+    // Channel join must fire immediately without blocking on the 3 gap fetches.
+    expect(socketMocks.emitChannelJoin).toHaveBeenCalledWith("ch-1", "ws-gap");
+
+    await new Promise((r) => setTimeout(r, 0));
+    expect(Object.keys(pendingResolvers).sort()).toEqual(["ch-1", "ch-2", "ch-3"]);
+
+    for (const ch of ["ch-1", "ch-2", "ch-3"]) {
+      expect(capturedHeaders[ch]["x-workspace-id"]).toBe("ws-gap");
+      expect(capturedHeaders[ch]["x-pin"]).toBe("4321");
+      expect(capturedHeaders[ch]["x-api-key"]).toBe("secret-api-key");
+      pendingResolvers[ch]();
+    }
+
+    await connectDone;
+
+    const state = useCrowdOSStore.getState();
+    expect(state.reconnectDigest?.message).toContain("1 run finished");
+    expect(state.jobsByRun["run-3"]?.status).toBe("running");
+
+    // Verify decoupled deep-link registration works via applyDeepLink
+    await applyDeepLink({ view: "telemetry" });
+    expect(useCrowdOSStore.getState().rightPanelView).toBe("telemetry");
+  });
+});
+
+describe("cold start, leave reload, and hash hydration", () => {
+  it("keeps activeWorkspaceId null when crowdos_active_workspace is null and hash has no workspace", { timeout: 15_000 }, async () => {
+    const replaceState = vi.fn();
+    const pushState = vi.fn();
+    const ls = makeLocalStorage({
+      crowdos_workspaces: JSON.stringify([WS_SEED]),
+    });
+    vi.stubGlobal("localStorage", ls);
+    vi.stubGlobal("window", { location: { hash: "", pathname: "/", search: "" } });
+    vi.stubGlobal("history", { replaceState, pushState });
+
+    vi.resetModules();
+    const { useCrowdOSStore: freshStore } = await import("./crowdOsStore");
+
+    const state = freshStore.getState();
+    expect(state.activeWorkspaceId).toBeNull();
+    expect(state.activeChannelId).toBeNull();
+    expect(replaceState).not.toHaveBeenCalled();
+    expect(pushState).not.toHaveBeenCalled();
+  });
+
+  it("stays at activeWorkspaceId null on reload after leaveWorkspace", { timeout: 15_000 }, async () => {
+    const ls = makeLocalStorage({
+      crowdos_workspaces: JSON.stringify([WS_SEED]),
+      crowdos_active_workspace: "ws-seed",
+      crowdos_active_channel: "ch-general",
+    });
+    const loc = { hash: "#ws-seed/ch-general", pathname: "/", search: "" };
+    const pushState = vi.fn((_state: unknown, _title: string, url?: string) => {
+      if (typeof url === "string") {
+        const hashIdx = url.indexOf("#");
+        loc.hash = hashIdx >= 0 ? url.slice(hashIdx) : "";
+      }
+    });
+    vi.stubGlobal("localStorage", ls);
+    vi.stubGlobal("window", { location: loc, history: { pushState } });
+    vi.stubGlobal("history", { replaceState: vi.fn(), pushState });
+
+    vi.resetModules();
+    let storeMod = await import("./crowdOsStore");
+    expect(storeMod.useCrowdOSStore.getState().activeWorkspaceId).toBe("ws-seed");
+
+    storeMod.useCrowdOSStore.getState().leaveWorkspace();
+    expect(ls.getItem("crowdos_active_workspace")).toBeNull();
+    expect(loc.hash).toBe("");
+
+    // Simulate reload after leaveWorkspace
+    vi.resetModules();
+    storeMod = await import("./crowdOsStore");
+    expect(storeMod.useCrowdOSStore.getState().activeWorkspaceId).toBeNull();
+    expect(storeMod.useCrowdOSStore.getState().activeChannelId).toBeNull();
+  });
+
+  it("hydrates hash workspace and channel messages on reload instead of leaving #general empty", { timeout: 15_000 }, async () => {
+    const ls = makeLocalStorage();
+    vi.stubGlobal("localStorage", ls);
+    vi.stubGlobal("window", { location: { hash: "#ws-hash/ch-general", pathname: "/", search: "" } });
+    vi.stubGlobal("history", { replaceState: vi.fn(), pushState: vi.fn() });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown) => {
+        const url = typeof input === "string" ? input : String((input as Request).url ?? input);
+        if (url.includes("/api/workspaces")) {
+          return jsonRes(true, 200, [
+            {
+              id: "ws-hash",
+              name: "Hash Workspace",
+              icon: "crow-indigo-circle",
+              database: { configured: false },
+              createdAt: "2026-01-01T00:00:00.000Z",
+            },
+          ]);
+        }
+        if (url.includes("/api/channels/ch-general/messages")) {
+          return jsonRes(true, 200, {
+            messages: [
+              {
+                id: "m-hydrated",
+                channelId: "ch-general",
+                authorId: "user-1",
+                authorName: "Operator",
+                authorType: "user",
+                content: "Restored message from server",
+                timestamp: "2026-01-01T00:00:00.000Z",
+                sequenceNumber: 1,
+              },
+            ],
+            cursor: null,
+          });
+        }
+        if (url.endsWith("/api/channels")) {
+          return jsonRes(true, 200, [
+            { id: "ch-other", name: "other", categoryId: null },
+            { id: "ch-general", name: "general", categoryId: null },
+          ]);
+        }
+        return jsonRes(true, 200, []);
+      }),
+    );
+
+    vi.resetModules();
+    const { useCrowdOSStore: freshStore } = await import("./crowdOsStore");
+    expect(freshStore.getState().activeWorkspaceId).toBe("ws-hash");
+
+    await freshStore.getState().fetchWorkspaces();
+
+    const state = freshStore.getState();
+    expect(state.activeChannelId).toBe("ch-general");
+    expect(state.messages.map((m) => m.content)).toEqual(["Restored message from server"]);
+  });
+});

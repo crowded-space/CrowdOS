@@ -339,7 +339,7 @@ const TreeView: React.FC<TreeViewProps> = ({
   );
 };
 
-export default function FileExplorer() {
+export default function FileExplorer({ hideCloseButton = false }: { hideCloseButton?: boolean } = {}) {
   const {
     activeWorkspaceId, activeChannelId, agents,
     selectedSandboxFile, selectedSandboxRoot, setSelectedSandboxFile, filesystemRevision,
@@ -428,14 +428,16 @@ export default function FileExplorer() {
             >
               <RefreshCw size={13} />
             </button>
-            <button
-              onClick={() => useCrowdOSStore.getState().setRightPanelView('roster')}
-              className="p-1.5 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/60 transition cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-400/60"
-              title="Close (back to agent roster)"
-              aria-label="Close repository panel"
-            >
-              <X size={13} />
-            </button>
+            {!hideCloseButton && (
+              <button
+                onClick={() => useCrowdOSStore.getState().setRightPanelView('roster')}
+                className="p-1.5 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/60 transition cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-400/60"
+                title="Close (back to agent roster)"
+                aria-label="Close repository panel"
+              >
+                <X size={13} />
+              </button>
+            )}
           </div>
         </div>
 

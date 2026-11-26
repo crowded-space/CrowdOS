@@ -31,9 +31,9 @@ Non-goals (other owners):
 5. Backend: preferred port dev `12077` else stored (never `3001`) → `pickFreePort` probes +10 → `startEmbeddedBackend({ port, databaseUrl })` → persist `backendPort` (`main/index.ts:236-241`); start failure shows error box and quits (`main/index.ts:240-253`).
 6. IPC: `registerIpcHandlers` with live `ipcMain/dialog/shell/Notification`, backend + window getters, `<logs>/desktop.log`, `isPackaged` (`main/index.ts:272-309`).
 7. Window: resolve preload `dist/preload/index.cjs|.js` candidates → `buildMainWindowOptions` + stored bounds → `ready-to-show` + 1500 ms fallback show; resize (500 ms debounce) / close persist bounds (`main/index.ts:311-377`).
-8. Hardening: `will-navigate` → `isAllowedNavigation` (backendPort, devServerPort `22077`, `DEV_RENDERER_URL`); `setWindowOpenHandler` denies popup + `isAllowedExternal` → `shell.openExternal`; permission handler grants `notifications` only; CSP header injected when packaged (`main/index.ts:384-427`).
-9. Protocol/tray: `registerCrowdosProtocol` forwards deep links as `crowdos:deep-link`; `second-instance` refocuses; tray built best-effort with zeroed counts (`main/index.ts:432-460`).
-10. Load: dev → `loadURL(DEV_RENDERER_URL)` + detached DevTools unless `CROWDOS_DEVTOOLS=0`; packaged → first existing `rendererCandidates` → `protocol.handle("app")` serve from `client/dist` with path-escape 403 + SPA fallback, else `loadFile` fallback; missing renderer errors and quits (`main/index.ts:612-664`).
+8. Hardening: `will-navigate` → `isAllowedNavigation` (backendPort, devServerPort `22077`, `DEV_RENDERER_URL`); `win.webContents.setWindowOpenHandler` denies popup + `isAllowedExternal` → `shell.openExternal`; permission handler grants `notifications` only; CSP header injected when packaged (`main/index.ts`).
+9. Protocol/tray: `registerCrowdosProtocol` forwards deep links as `crowdos:deep-link`; `second-instance` refocuses; tray and JumpList recents sanitize `recentWorkspaceIds` via `sanitizeRecentWorkspaceIds` (`/^[A-Za-z0-9_-]+$/`) (`main/index.ts`, `main/config-store.ts`).
+10. Load: dev → `loadURL(DEV_RENDERER_URL)` + detached DevTools unless `CROWDOS_DEVTOOLS=0`; packaged → first existing `rendererCandidates` → `protocol.handle("app")` serves from `client/dist` via `resolveAppProtocolFile` (trailing `path.sep`-anchored containment + 403 on escape + SPA fallback), else `loadFile` fallback; missing renderer errors and quits (`main/index.ts`, `main/app-protocol.ts`).
 11. Quit: `before-quit` preventDefault → `backend.stop()` → `quit()`; `window-all-closed` → `quit()` (`main/app-shell.ts:160-184`, `main/index.ts:667-669`).
 
 ## Current Implementation
@@ -44,10 +44,12 @@ Non-goals (other owners):
 | `security-policy.ts` | Pure window baseline + loopback `allowedConnectSrc` + CSP string; no Electron import |
 | `paths.ts` | Pure injected-root resolution (`dataRoot`, workspaces, logs, config); renderer candidates; never `process.cwd()` |
 | `main/index.ts` | Real main entry: boot sequence above; only file importing live `electron` values |
+| `main/app-protocol.ts` | Pure `resolveAppProtocolFile` (`app://` URL decode + trailing `path.sep`-anchored `clientDistDir` containment); no Electron import |
 | `main/app-shell.ts` | Window options/factory, single-instance lock, `crowdos://` parse/wiring, graceful shutdown; handle-injected, no live Electron import |
-| `main/ipc-handlers.ts` | Allowlist-enforced invoke wiring (config/dialogs/notify/windows/updater/logs + REST fallbacks); handle-injected, zod-validated, sender-checked |
+| `main/ipc-handlers.ts` | Allowlist-enforced invoke wiring (config/dialogs/notify/windows/updater/logs + REST fallbacks); handle-injected, zod-validated (`dialogOptionsSchema` without `.passthrough()`), `isTrustedSender` exact URL/hostname check, `buildOpenChannelDeepLink` percent-encoding |
 | `main/ensure-database.ts` | Forked one-shot migrate with timeout; `migrated / skipped / failed` envelope |
-| `main/config-store.ts` | `config.json` load/merge-save + debounced save; `{ backendPort, windowBounds }` |
+| `main/config-store.ts` | `config.json` load/merge-save + debounced save (`saveDesktopConfig` clears pending `saveTimer`) + `sanitizeRecentWorkspaceIds` (`/^[A-Za-z0-9_-]+$/`); `{ backendPort, windowBounds, recentWorkspaceIds }` |
+| `main/desktop-security.test.ts` | Node `--test` security suite covering `isTrustedSender`, `resolveAppProtocolFile`, deep-link encoding, dialog schema stripping, JumpList sanitization, and `saveDesktopConfig` timer cancellation |
 | `main/navigation-guard.ts` | Pure `isAllowedNavigation` / `isAllowedExternal` / `getPermissionDecision`; no Electron import |
 | `main/notifications.ts` | Pure toast gating (`NATIVE_STATUSES`) + `buildNotificationAction` deep-link mapping |
 | `main/tray-menu.ts` | Pure `MenuItemConstructorOptions` template builder; no Electron runtime import |

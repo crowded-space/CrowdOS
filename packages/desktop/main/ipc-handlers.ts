@@ -76,7 +76,6 @@ const dialogOptionsSchema = z
     initialPath: z.string().optional(),
     title: z.string().optional(),
   })
-  .passthrough()
   .optional();
 
 const notifySchema = z.object({
@@ -126,15 +125,28 @@ async function writeDesktopLog(logFile: string, line: string): Promise<void> {
   });
 }
 
-function isTrustedSender(event: IpcEventLike): boolean {
+export function isTrustedSender(event: IpcEventLike): boolean {
   const url = event?.senderFrame?.url;
   if (!url) return process.env.CROWDOS_DEV === "1";
-  return (
-    url.startsWith("file://") ||
-    url.startsWith("app://") ||
-    url.startsWith("http://127.0.0.1") ||
-    url.startsWith("http://localhost")
-  );
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === "app:" || parsed.protocol === "file:") {
+    return true;
+  }
+  if (parsed.protocol === "http:") {
+    return parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost";
+  }
+  return false;
+}
+
+export function buildOpenChannelDeepLink(channelId: string, workspaceId?: string): string {
+  return workspaceId
+    ? `crowdos://w/${encodeURIComponent(workspaceId)}/${encodeURIComponent(channelId)}`
+    : `crowdos://c/${encodeURIComponent(channelId)}`;
 }
 
 function focusAndDeepLink(deps: IpcHandlerDeps, url: string): void {
@@ -166,8 +178,7 @@ async function handleInvoke(
       const opts = dialogOptionsSchema.parse(payload);
       const defaultPath = opts?.defaultPath ?? opts?.initialPath;
       const res = await deps.dialog.showOpenDialog({
-        title: "Select Repository Root",
-        ...(opts ?? {}),
+        title: opts?.title ?? "Select Repository Root",
         ...(defaultPath ? { defaultPath } : {}),
         properties: ["openDirectory"],
       });
@@ -175,15 +186,21 @@ async function handleInvoke(
     }
     case "crowdos:dialog:openFile": {
       const opts = dialogOptionsSchema.parse(payload);
+      const defaultPath = opts?.defaultPath ?? opts?.initialPath;
       const res = await deps.dialog.showOpenDialog({
-        ...(opts ?? {}),
+        ...(opts?.title ? { title: opts.title } : {}),
+        ...(defaultPath ? { defaultPath } : {}),
         properties: ["openFile"],
       });
       return { canceled: res.canceled, filePaths: res.filePaths };
     }
     case "crowdos:dialog:save": {
       const opts = dialogOptionsSchema.parse(payload);
-      const res = await deps.dialog.showSaveDialog({ ...(opts ?? {}) });
+      const defaultPath = opts?.defaultPath ?? opts?.initialPath;
+      const res = await deps.dialog.showSaveDialog({
+        ...(opts?.title ? { title: opts.title } : {}),
+        ...(defaultPath ? { defaultPath } : {}),
+      });
       return { canceled: res.canceled, filePath: res.canceled ? null : (res.filePath ?? null) };
     }
     case "crowdos:notify:show": {
@@ -218,9 +235,7 @@ async function handleInvoke(
     }
     case "crowdos:windows:open-channel": {
       const parsed = openChannelSchema.parse(payload);
-      const url = parsed.workspaceId
-        ? `crowdos://w/${parsed.workspaceId}/${parsed.channelId}`
-        : `crowdos://c/${parsed.channelId}`;
+      const url = buildOpenChannelDeepLink(parsed.channelId, parsed.workspaceId);
       if (parsed.workspaceId) {
         try {
           deps.onWorkspaceOpened?.(parsed.workspaceId);

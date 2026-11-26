@@ -22,6 +22,16 @@ export interface DeepLinkParsed {
   view?: deepLinkView;
 }
 
+export type deepLinkHandler = (parsed: DeepLinkParsed) => Promise<void> | void;
+
+const DEEP_LINK_HANDLER_KEY = '__crowdOsDeepLinkHandler';
+const globalDeepLinkState = globalThis as typeof globalThis & Record<string, unknown>;
+
+/** Register the store-backed deep-link applier without creating a store import cycle. */
+export function registerDeepLinkHandler(handler: deepLinkHandler | null): void {
+  globalDeepLinkState[DEEP_LINK_HANDLER_KEY] = typeof handler === 'function' ? handler : null;
+}
+
 function stripQuotes(s: string): string {
   const t = s.trim();
   if (t.length >= 2) {
@@ -174,35 +184,9 @@ export async function applyDeepLink(parsed: DeepLinkParsed | null | undefined): 
   const view = parsed.view;
   if (!workspaceId && !channelId && !runId && !view && !parsed.inboxId) return;
   try {
-    // Dynamic import avoids a static cycle with the store.
-    const { useCrowdOSStore } = await import('../../stores/crowdOsStore');
-    const state = useCrowdOSStore.getState();
-    if (workspaceId && workspaceId !== state.activeWorkspaceId) {
-      const exists = state.workspaces.some((w) => w.id === workspaceId);
-      if (exists) {
-        await state.enterWorkspace(workspaceId);
-        // Phase D: fall through so channel/view/run still apply post-enter.
-      }
-    }
-    if (channelId && channelId !== useCrowdOSStore.getState().activeChannelId) {
-      const cur = useCrowdOSStore.getState();
-      const activeWs = cur.workspaces.find((w) => w.id === cur.activeWorkspaceId);
-      const visibleIds = new Set<string>([
-        ...(activeWs?.channels?.map((c) => c.id) || []),
-        ...(activeWs?.categories.flatMap((cat) => cat.channels.map((c) => c.id)) || []),
-      ]);
-      if (visibleIds.has(channelId)) {
-        await cur.setActiveChannel(channelId);
-      }
-    }
-    // Phase D: view targets (inbox renders in the jobs branch; run diffs
-    // load via the existing fetchArtifacts transport, best-effort).
-    if (view) {
-      const target = view === 'inbox' ? 'jobs' : view;
-      try { useCrowdOSStore.getState().setRightPanelView(target as 'jobs' | 'telemetry'); } catch {}
-    }
-    if (runId) {
-      try { await useCrowdOSStore.getState().fetchArtifacts(runId); } catch {}
+    const handler = globalDeepLinkState[DEEP_LINK_HANDLER_KEY] as deepLinkHandler | null | undefined;
+    if (typeof handler === 'function') {
+      await handler(parsed);
     }
   } catch {
     // Best-effort: deep-links must never break the shell.

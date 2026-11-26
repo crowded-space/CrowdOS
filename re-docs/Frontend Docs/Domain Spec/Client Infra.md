@@ -34,7 +34,7 @@ Non-goals (other areas): feature rendering inside the shell panels (each UI doc)
 4. Navigation: hash (`#ws/ch`, `#ch`, `#channel=`) is the URL contract — store pushes history on channel change; `App` handles `popstate`/`hashchange` with visibility checks before entering/activating (`App.tsx:77-110`); `Cmd/Ctrl+K` toggles omni-search (`App.tsx:112-122`).
 5. API: callers use `apiClient` methods or the exported `fetchJsonOrThrow`/`fetchNoContentOrThrow`; headers inject `x-workspace-id` + `x-pin`; errors surface as `Error(message || error || fallback)` (`src/api/client.ts:72-104`).
 6. Realtime: shared `socket` instance; `emitChannelJoin` debounced per channel; store registers domain handlers (Stores).
-7. Deep-link (desktop): `parseDeepLink` accepts `crowdos://w/<ws>/<ch?>`, `crowdos://c/<ch>`, bare forms, and hash forms; `applyDeepLink` reuses the visibility checks via dynamic store import; `subscribeDesktopDeepLinks` listens on `window.crowdos` `crowdos:deep-link` (`src/config/deep-link.ts:95-186`).
+7. Deep-link (desktop): `parseDeepLink` accepts `crowdos://w/<ws>/<ch?>`, `crowdos://c/<ch>`, bare forms, and hash forms; `applyDeepLink` delegates through a registered callback (`registerDeepLinkHandler`, avoiding any static or dynamic import cycle with `crowdOsStore`); `subscribeDesktopDeepLinks` listens on `window.crowdos` `crowdos:deep-link` (`src/config/deep-link.ts`).
 
 ## Current Implementation
 
@@ -46,7 +46,7 @@ Non-goals (other areas): feature rendering inside the shell panels (each UI doc)
 | `src/config/socket.ts` | `io()` singleton, `emitChannelJoin` (+ prune, `cleanupSocketJoins`), connect rejoin, throttled `connect_error` log, `refreshSocketPin` stub |
 | `src/config/pin.ts` | Memory-first PIN + `crowdos_pin` mirror + `VITE_LOCAL_PIN` fallback; `get/set/clear/hasPin`; header helpers; idempotent global fetch patch |
 | `src/config/desktop-storage.ts` | Storage taxonomy (`ui-pref` / `cursor` / `unknown`), `safeGet/safeSet/safeRemove` with quota-eviction of largest cursor mirror |
-| `src/config/deep-link.ts` | `parseDeepLink`, `applyDeepLink`, `subscribeDesktopDeepLinks` (subscribed at boot in `main.tsx`) |
+| `src/config/deep-link.ts` | `parseDeepLink`, `registerDeepLinkHandler`, `applyDeepLink`, `subscribeDesktopDeepLinks` (subscribed at boot in `main.tsx`) |
 | `src/config/desktop-log.ts` | Renderer → `crowdos:log:write` forwarder for console.warn/error + unhandled rejections (no-op in browsers) |
 | `src/config/autostart.ts` | `canAutostart/getAutostart/setAutostart` over `crowdos:autostart:get/set` (no-op in browsers) |
 | `components/ui/OfflineBanner.tsx` | Offline vs socket-down vs DB-degraded strip (mounted in `App` above the 3-panel area) |

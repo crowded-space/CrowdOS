@@ -138,7 +138,8 @@ describe("workspace database error handling", () => {
     const state = useCrowdOSStore.getState();
     expect(state.agents).toEqual([]);
     expect(state.messages).toEqual([]);
-    expect(state.workspaces).toEqual([]);
+    // BUG-04: transient /api/workspaces failures clear tenant slices while preserving cached workspaces.
+    expect(state.workspaces).toHaveLength(1);
   });
 
   it("clears tenant slices when any tenant endpoint is not ok", async () => {

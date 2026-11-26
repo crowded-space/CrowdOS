@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { ChevronDown, Settings, Plus, Copy, LogOut, Layers, Hash } from 'lucide-react';
+import { ChevronDown, Settings, Plus, Copy, LogOut, Layers, Hash, Lock } from 'lucide-react';
 import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useScreenLockStore } from '@/stores/screenLockStore';
 import CrowIcon from '@/components/ui/CrowIcon';
 import { useToast } from '@/components/ui/ToastProvider';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
@@ -129,6 +130,22 @@ export default function WorkspaceDropdown() {
             <span className="font-medium">Copy Workspace ID</span>
           </button>
 
+          {activeWS.screenLockEnabled && (
+            <button
+              role="menuitem"
+              onClick={() => {
+                setDropdownOpen(false);
+                useScreenLockStore.getState().lock();
+              }}
+              className="w-full flex items-center gap-3 px-3 py-3 min-h-[44px] text-[13px] text-zinc-200 hover:bg-zinc-900 hover:text-white rounded-xl transition text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 active:bg-zinc-800"
+            >
+              <span className="w-8 h-8 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center shrink-0 text-zinc-400">
+                <Lock size={15} aria-hidden="true" />
+              </span>
+              <span className="font-medium">Lock Screen</span>
+            </button>
+          )}
+
           <div className="h-px bg-zinc-900 my-1.5 mx-1" />
 
           <button
@@ -142,7 +159,7 @@ export default function WorkspaceDropdown() {
             <span className="w-8 h-8 rounded-lg bg-rose-500/10 border border-rose-500/20 flex items-center justify-center shrink-0">
               <LogOut size={15} aria-hidden="true" />
             </span>
-            <span className="font-medium">Leave Portal</span>
+            <span className="font-medium">Leave Workspace</span>
           </button>
         </motion.div>
       )}

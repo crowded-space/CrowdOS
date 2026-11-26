@@ -100,6 +100,19 @@ export function OperationsSheet(): React.JSX.Element {
     }
   }, [activeChannelId]);
 
+  // Programmatic open (e.g. StatusStrip repository chip on < xl viewports).
+  useEffect(() => {
+    const onOpsSheetOpen = (e: Event) => {
+      const requested = (e as CustomEvent<{ view?: operationsSheetView }>).detail?.view;
+      if (requested && SHEET_TABS.some(t => t.id === requested)) {
+        setView(requested);
+      }
+      setOpen(true);
+    };
+    window.addEventListener('crowdos:ops-sheet-open', onOpsSheetOpen);
+    return () => window.removeEventListener('crowdos:ops-sheet-open', onOpsSheetOpen);
+  }, []);
+
   const focusTab = useCallback((index: number) => {
     const clamped = (index + SHEET_TABS.length) % SHEET_TABS.length;
     const next = SHEET_TABS[clamped];
@@ -231,7 +244,7 @@ export function OperationsSheet(): React.JSX.Element {
                 <div className="relative min-h-0 flex-1 overflow-hidden">
                   <div className="absolute inset-0">
                     <Suspense fallback={<div className="p-4 text-xs text-zinc-500">Loading repository\u2026</div>}>
-                      <FileExplorer />
+                      <FileExplorer hideCloseButton />
                     </Suspense>
                   </div>
                 </div>

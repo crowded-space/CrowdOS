@@ -10,8 +10,17 @@ import {
   MESSAGE_MIRROR_CAP_PER_CHANNEL
 } from './messagePagination';
 import type { PageCursor } from './messagePagination';
-import { apiClient, setActiveWorkspaceId } from '../src/api/client';
-import { setActiveWorkspaceIdGetter, withTenantHeaders } from '../src/config/pin';
+import {
+  apiClient,
+  getActiveApiKey,
+  getActivePin,
+  getActiveWorkspaceId,
+  resolveApiUrl,
+  setActiveWorkspaceId,
+} from '../src/api/client';
+import { getPin, setActiveWorkspaceIdGetter, withTenantHeaders } from '../src/config/pin';
+import { applyDeepLink, registerDeepLinkHandler } from '../src/config/deep-link';
+import type { DeepLinkParsed } from '../src/config/deep-link';
 import { isScreenlockError, useScreenLockStore } from './screenLockStore';
 import { loadOperatorProfile } from '../components/workspace/operator-profile-model';
 import { projectJobStatusEvent } from './job-projection';
@@ -433,17 +442,51 @@ function getFirstChannelId(workspace?: Workspace): string | null {
   return workspace?.channels?.[0]?.id || workspace?.categories.flatMap(category => category.channels)[0]?.id || null;
 }
 
+function buildStoreAuthHeaders(wsId?: string | null): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const resolvedWsId = wsId ?? getActiveWorkspaceId();
+  const pin = getActivePin() || getPin();
+  const apiKey = getActiveApiKey();
+  if (resolvedWsId) headers['x-workspace-id'] = resolvedWsId;
+  if (pin) headers['x-pin'] = pin;
+  if (apiKey) headers['x-api-key'] = apiKey;
+  return headers;
+}
+
+function getHashWorkspaceId(): string | null {
+  if (typeof window === 'undefined' || !window.location.hash) return null;
+  const hash = window.location.hash.replace(/^#\/?/, '').trim();
+  if (!hash) return null;
+  if (hash.includes('channel=') || hash.includes('run=') || hash.includes('inbox=') || hash.includes('view=')) {
+    return null;
+  }
+  const parts = hash.split('/').map((p) => p.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  try {
+    return decodeURIComponent(parts[0]);
+  } catch {
+    return parts[0];
+  }
+}
+
 function getHashChannelId(): string | null {
   if (typeof window === 'undefined' || !window.location.hash) return null;
-  const hash = window.location.hash.replace(/^#\/?/, '');
+  const hash = window.location.hash.replace(/^#\/?/, '').trim();
   if (!hash) return null;
+  if (hash.includes('run=') || hash.includes('inbox=') || hash.includes('view=')) return null;
   // supports #ch-xxx or #workspaceId/ch-xxx or #channel=ch-xxx
   if (hash.includes('channel=')) {
     const m = hash.match(/channel=([^&]+)/);
     return m ? decodeURIComponent(m[1]) : null;
   }
-  const parts = hash.split('/');
-  return parts[parts.length - 1] || null;
+  const parts = hash.split('/').map((p) => p.trim()).filter(Boolean);
+  const raw = parts[parts.length - 1];
+  if (!raw) return null;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
 }
 
 function pushChannelHistory(workspaceId: string | null, channelId: string | null, replace = false) {
@@ -865,7 +908,8 @@ const initialSelectedMode: ComposerMode = (() => {
 })();
   const storedToolkitModules = typeof localStorage !== 'undefined' ? localStorage.getItem('crowdos_toolkit_modules') : null;
 
-  const parsedActiveId = storedWorkspaceId || (parsedWorkspaces.length > 0 ? parsedWorkspaces[0].id : null);
+  const hashWorkspaceId = getHashWorkspaceId();
+  const parsedActiveId = hashWorkspaceId || storedWorkspaceId || null;
   const parsedAgents = storedAgents ? JSON.parse(storedAgents) : initialAgents;
   const parsedProfiles = storedProfiles ? JSON.parse(storedProfiles) : initialModelProfiles;
   const parsedMessages = capMessagesMirror(storedMessages ? JSON.parse(storedMessages) : initialMessages, MESSAGE_MIRROR_CAP_PER_CHANNEL);
@@ -888,6 +932,7 @@ const initialSelectedMode: ComposerMode = (() => {
     ...((currentWS?.categories.flatMap((category: any) => category.channels.map((ch: any) => ch.id)) || []) as string[])
   ]);
   const initialChannelId = (() => {
+    if (!parsedActiveId) return null;
     if (hashChannelId && allChannelIdsForInit.has(hashChannelId)) return hashChannelId;
     if (storedChannelId && allChannelIdsForInit.has(storedChannelId)) return storedChannelId;
     return getFirstChannelId(currentWS as Workspace | undefined);
@@ -902,6 +947,8 @@ const initialSelectedMode: ComposerMode = (() => {
 
   const seqCursors: Record<string, number> = loadSeqCursors();
   let wasDisconnected = false;
+  let inFlightWorkspacesFetch: Promise<void> | null = null;
+  let inFlightWorkspacesTargetId: string | null = null;
 
   function persistSeq(channelId: string, seq: number) {
     if (!channelId || typeof seq !== 'number' || Number.isNaN(seq)) return;
@@ -944,7 +991,11 @@ const initialSelectedMode: ComposerMode = (() => {
   // merge, no digest banner; the active channel keeps the full replay.
   async function fetchGapAndDigest(channelId: string, afterSeq: number, jobsOnly = false) {
     try {
-      const res = await fetch(`${BACKEND_URL}/api/events/recent?channelId=${encodeURIComponent(channelId)}&afterSeq=${afterSeq}&limit=100`);
+      const headers = buildStoreAuthHeaders(get().activeWorkspaceId);
+      const res = await fetch(
+        resolveApiUrl(`/api/events/recent?channelId=${encodeURIComponent(channelId)}&afterSeq=${afterSeq}&limit=100`),
+        { headers },
+      );
       if (!res.ok) return;
       const data = await res.json() as { events: Array<{ seq: number; type: string; agentId?: string; payload: any; createdAt: string }>; lastSeq: number; channelId: string };
       const events = data.events || [];
@@ -982,7 +1033,7 @@ const initialSelectedMode: ComposerMode = (() => {
           );
           if (projected && evRunId) batchJobs[evRunId] = projected;
           if (!jobsOnly) {
-            const st = payload?.status;
+            const st = payload?.status ?? payload?.to;
             if (st === 'completed') runsFinished++;
             else if (st === 'failed') runsFailed++;
           }
@@ -1043,16 +1094,14 @@ const initialSelectedMode: ComposerMode = (() => {
       return;
     }
     if (wasDisconnected) {
-      // Audit HIGH-1: replay the gap for ALL channels of the active
-      // workspace so jobsByRun goes fresh workspace-wide. The active channel
-      // keeps today's full replay (messages + digest); the other channels
-      // run the jobs-only mode — no message merge, no digest, no join.
-      for (const ch of activeWorkspaceChannelIds()) {
-        if (ch === activeCh) await fetchGapAndDigest(ch, seqCursors[ch] ?? 0);
-        else await fetchGapAndDigest(ch, seqCursors[ch] ?? 0, true);
-      }
-      emitChannelJoinDebounced(activeCh);
       wasDisconnected = false;
+      // Join immediately without blocking on N serial gap fetches.
+      emitChannelJoinDebounced(activeCh);
+      const otherChannels = activeWorkspaceChannelIds().filter((ch) => ch !== activeCh);
+      await Promise.allSettled([
+        fetchGapAndDigest(activeCh, seqCursors[activeCh] ?? 0),
+        ...otherChannels.map((ch) => fetchGapAndDigest(ch, seqCursors[ch] ?? 0, true)),
+      ]);
     } else {
       emitChannelJoinDebounced(activeCh);
       wasDisconnected = false;
@@ -1938,7 +1987,7 @@ const initialSelectedMode: ComposerMode = (() => {
                 const note = new Notification(title, { body });
                 note.onclick = () => {
                   try {
-                    void import('../src/config/deep-link').then((m) => m.applyDeepLink({ channelId, runId: noteRunId }));
+                    void applyDeepLink({ channelId, runId: noteRunId });
                   } catch {}
                 };
               } catch {}
@@ -2221,14 +2270,30 @@ const initialSelectedMode: ComposerMode = (() => {
 
     // Core actions
     fetchWorkspaces: async () => {
+      const requestedWsId = get().activeWorkspaceId;
+      if (inFlightWorkspacesFetch) {
+        if (inFlightWorkspacesTargetId === requestedWsId) {
+          return inFlightWorkspacesFetch;
+        }
+        await inFlightWorkspacesFetch.catch(() => {});
+        const latestWsId = get().activeWorkspaceId;
+        if (inFlightWorkspacesFetch && inFlightWorkspacesTargetId === latestWsId) {
+          return inFlightWorkspacesFetch;
+        }
+      }
+
+      const targetForRun = get().activeWorkspaceId;
+      const run = (async () => {
       const markName = 'crowdos:fetchWorkspaces';
       try { performance.mark(`${markName}:start`); } catch {}
       set({ isFetchingWorkspaces: true });
       try {
         // 1. Fetch live workspace roster from backend
         let rawWsList: any[] = [];
+        let fetchSucceeded = false;
         try {
           rawWsList = await apiClient.getWorkspaces();
+          fetchSucceeded = true;
         } catch (wsErr: any) {
           if (isScreenlockError(wsErr?.message)) {
             // Record the failure BEFORE locking: the unlock gate reads
@@ -2239,9 +2304,16 @@ const initialSelectedMode: ComposerMode = (() => {
             return;
           }
           console.warn('Failed to load workspaces list:', wsErr);
+          if (!get().activeWorkspaceId) {
+            set({
+              isFetchingWorkspaces: false,
+              workspaceError: wsErr instanceof Error ? wsErr.message : 'Failed to load workspaces.',
+            });
+            return;
+          }
         }
 
-        if (Array.isArray(rawWsList)) {
+        if (fetchSucceeded && Array.isArray(rawWsList)) {
           if (rawWsList.length === 0) {
             // Clean state — no workspaces exist in registry
             get().clearTenantSlices();
@@ -2309,7 +2381,7 @@ const initialSelectedMode: ComposerMode = (() => {
           return;
         }
 
-        const reqHeaders: Record<string, string> = { 'x-workspace-id': targetWsId };
+        const reqHeaders: Record<string, string> = buildStoreAuthHeaders(targetWsId);
 
         // Parallel fetch: 5 independent REST calls for active tenant.
         // ponytail: each bounded — one hung GET must never freeze the shell
@@ -2548,9 +2620,16 @@ const initialSelectedMode: ComposerMode = (() => {
           ...(activeWorkspace?.categories.flatMap(category => category.channels.map(channel => channel.id)) || [])
         ]);
         const currentChannelId = get().activeChannelId;
-        const nextChannelId = currentChannelId && visibleChannelIds.has(currentChannelId)
+        const hashChId = getHashChannelId();
+        const hashWsId = getHashWorkspaceId();
+        const storedChId = typeof localStorage !== 'undefined' ? localStorage.getItem('crowdos_active_channel') : null;
+        const nextChannelId = (currentChannelId && visibleChannelIds.has(currentChannelId))
           ? currentChannelId
-          : getFirstChannelId(activeWorkspace);
+          : (hashChId && (!hashWsId || hashWsId === activeWorkspace?.id) && visibleChannelIds.has(hashChId))
+            ? hashChId
+            : (storedChId && visibleChannelIds.has(storedChId))
+              ? storedChId
+              : getFirstChannelId(activeWorkspace);
 
         if (nextChannelId) {
           await get().setActiveChannel(nextChannelId);
@@ -2583,6 +2662,17 @@ const initialSelectedMode: ComposerMode = (() => {
           const last = entries[entries.length - 1] as PerformanceMeasure | undefined;
 
         } catch {}
+      }
+      })();
+      inFlightWorkspacesTargetId = targetForRun;
+      inFlightWorkspacesFetch = run;
+      try {
+        return await run;
+      } finally {
+        if (inFlightWorkspacesFetch === run) {
+          inFlightWorkspacesFetch = null;
+          inFlightWorkspacesTargetId = null;
+        }
       }
     },
 
@@ -2898,12 +2988,13 @@ const initialSelectedMode: ComposerMode = (() => {
       // Prefer persisted or hash channel if valid for this workspace
       const storedChannelId = typeof localStorage !== 'undefined' ? localStorage.getItem('crowdos_active_channel') : null;
       const hashChannelId = getHashChannelId();
+      const hashWsId = getHashWorkspaceId();
       const validIds = new Set([
         ...(currentWS?.channels?.map(c => c.id) || []),
         ...(currentWS?.categories.flatMap(c => c.channels.map(ch => ch.id)) || [])
       ]);
       let chId: string | null = null;
-      if (hashChannelId && validIds.has(hashChannelId)) chId = hashChannelId;
+      if (hashChannelId && (!hashWsId || hashWsId === id) && validIds.has(hashChannelId)) chId = hashChannelId;
       else if (storedChannelId && validIds.has(storedChannelId)) chId = storedChannelId;
       else chId = currentWS?.categories[0]?.channels[0]?.id || getFirstChannelId(currentWS as Workspace | undefined);
       
@@ -3013,7 +3104,10 @@ const initialSelectedMode: ComposerMode = (() => {
       emitChannelJoinDebounced(id);
 
       try {
-        const msgRes = await fetch(`${BACKEND_URL}/api/channels/${id}/messages`);
+        const msgRes = await fetch(
+          resolveApiUrl(`/api/channels/${id}/messages`),
+          { headers: buildStoreAuthHeaders(get().activeWorkspaceId) },
+        );
         if (msgRes.ok) {
           const payload = await msgRes.json();
           const { chronological, cursor } = parseMessagesEnvelope(payload);
@@ -3055,7 +3149,8 @@ const initialSelectedMode: ComposerMode = (() => {
       set({ isLoadingOlder: true });
       try {
         const msgRes = await fetch(
-          `${BACKEND_URL}/api/channels/${channelId}/messages?before=${encodeURIComponent(encodeBeforeParam(cursor))}`
+          resolveApiUrl(`/api/channels/${channelId}/messages?before=${encodeURIComponent(encodeBeforeParam(cursor))}`),
+          { headers: buildStoreAuthHeaders(get().activeWorkspaceId) },
         );
         if (!msgRes.ok) return;
         const payload = await msgRes.json();
@@ -4369,5 +4464,37 @@ const initialSelectedMode: ComposerMode = (() => {
       await apiClient.retryRun(runId);
     },
   };
+});
+
+registerDeepLinkHandler(async (parsed: DeepLinkParsed) => {
+  const workspaceId = parsed.workspaceId;
+  const channelId = parsed.channelId;
+  const runId = parsed.runId;
+  const view = parsed.view;
+  const state = useCrowdOSStore.getState();
+  if (workspaceId && workspaceId !== state.activeWorkspaceId) {
+    const exists = state.workspaces.some((w) => w.id === workspaceId);
+    if (exists) {
+      await state.enterWorkspace(workspaceId);
+    }
+  }
+  if (channelId && channelId !== useCrowdOSStore.getState().activeChannelId) {
+    const cur = useCrowdOSStore.getState();
+    const activeWs = cur.workspaces.find((w) => w.id === cur.activeWorkspaceId);
+    const visibleIds = new Set<string>([
+      ...(activeWs?.channels?.map((c) => c.id) || []),
+      ...(activeWs?.categories.flatMap((cat) => cat.channels.map((c) => c.id)) || []),
+    ]);
+    if (visibleIds.has(channelId)) {
+      await cur.setActiveChannel(channelId);
+    }
+  }
+  if (view) {
+    const target = view === 'inbox' ? 'jobs' : view;
+    try { useCrowdOSStore.getState().setRightPanelView(target as 'jobs' | 'telemetry'); } catch {}
+  }
+  if (runId) {
+    try { await useCrowdOSStore.getState().fetchArtifacts(runId); } catch {}
+  }
 });
 

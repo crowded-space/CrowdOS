@@ -477,6 +477,7 @@ export default function WorkspaceSettingsModal() {
   ];
 
   // Agent Creation form fields
+  const [newAgentPreset, setNewAgentPreset] = useState('');
   const [newAgentName, setNewAgentName] = useState('');
   const [newAgentSpecies, setNewAgentSpecies] = useState('Raven');
   const [newAgentLevel, setNewAgentLevel] = useState<AgentLevel>(3);
@@ -649,6 +650,7 @@ export default function WorkspaceSettingsModal() {
         isOmniscient: newAgentIsOmniscient
       });
 
+      setNewAgentPreset('');
       setNewAgentName('');
       setNewAgentSpecies('Raven');
       setNewAgentLevel(3);
@@ -814,6 +816,7 @@ export default function WorkspaceSettingsModal() {
       await createChannel(newChannelCategory || null, formattedNewChannelName, newChannelDesc);
       setNewChannelName('');
       setNewChannelDesc('');
+      setNewChannelCategory('');
     } catch (err) {
       showError('Channel Error', err instanceof Error ? err.message : 'Failed to create channel.');
     }
@@ -1209,7 +1212,9 @@ export default function WorkspaceSettingsModal() {
                     <div className="space-y-1">
                       <label className="text-zinc-500 font-medium text-[11px] block">Preset template</label>
                       <select
+                        value={newAgentPreset}
                         onChange={(e) => {
+                          setNewAgentPreset(e.target.value);
                           const preset = PRESETS.find(p => p.id === e.target.value);
                           if (preset) {
                             setNewAgentName(preset.name);
@@ -1223,7 +1228,6 @@ export default function WorkspaceSettingsModal() {
                           }
                         }}
                         className="w-full bg-zinc-900 border border-zinc-800 rounded px-2.5 py-1.5 focus:border-zinc-700 focus:ring-1 focus:ring-zinc-700/40 focus:outline-none text-xs text-zinc-200 cursor-pointer"
-                        defaultValue=""
                       >
                         <option value="" disabled>-- Select a Built-in Preset to Auto-fill --</option>
                         {PRESETS.map(p => (
@@ -1244,10 +1248,10 @@ export default function WorkspaceSettingsModal() {
                           className="w-full bg-zinc-900 border border-zinc-800 rounded px-2.5 py-1.5 focus:border-zinc-700 focus:ring-1 focus:ring-zinc-700/40 focus:outline-none font-mono text-xs text-zinc-100 placeholder-zinc-650"
                         />
                         {newAgentName && !/^[A-Za-z0-9_-]+$/.test(newAgentName) && (
-                          <span className="text-[10px] text-rose-400 font-sans block mt-1">âš ï¸ Only letters, numbers, hyphens, and underscores allowed.</span>
+                          <span className="text-[10px] text-rose-400 font-sans block mt-1">⚠️ Only letters, numbers, hyphens, and underscores allowed.</span>
                         )}
                         {newAgentName && agents.some(a => a.name.toLowerCase() === newAgentName.toLowerCase()) && (
-                          <span className="text-[10px] text-amber-500 font-sans block mt-1">âš ï¸ Name already exists in this workspace.</span>
+                          <span className="text-[10px] text-amber-500 font-sans block mt-1">⚠️ Name already exists in this workspace.</span>
                         )}
                       </div>
 
@@ -1459,7 +1463,7 @@ export default function WorkspaceSettingsModal() {
                           className="w-full bg-zinc-950 border border-zinc-800 rounded px-2.5 py-1.5 focus:border-indigo-700 focus:ring-1 focus:ring-indigo-700/40 focus:outline-none font-mono text-xs text-zinc-100"
                         />
                         {editAgentName && !/^[A-Za-z0-9_-]+$/.test(editAgentName) && (
-                          <span className="text-[10px] text-rose-450 font-sans block mt-1">âš ï¸ Only letters, numbers, hyphens, and underscores allowed.</span>
+                          <span className="text-[10px] text-rose-400 font-sans block mt-1">⚠️ Only letters, numbers, hyphens, and underscores allowed.</span>
                         )}
                       </div>
 

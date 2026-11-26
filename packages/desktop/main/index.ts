@@ -9,7 +9,7 @@
 // binary installed; `npm install` (devDeps) is still required for `dist`.
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:net";
-import { dirname, join, normalize } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -39,7 +39,14 @@ import {
   registerCrowdosProtocol,
 } from "./app-shell.js";
 import type { DesktopShellHandles } from "./app-shell.js";
-import { loadDesktopConfig, saveDesktopConfig, saveDesktopConfigDebounced } from "./config-store.js";
+import { resolveAppProtocolFile } from "./app-protocol.js";
+import {
+  loadDesktopConfig,
+  sanitizeRecentWorkspaceIds,
+  saveDesktopConfig,
+  saveDesktopConfigDebounced,
+  WORKSPACE_ID_PATTERN,
+} from "./config-store.js";
 import { startDesktopLogTee } from "./desktop-log.js";
 import { ensureDatabase } from "./ensure-database.js";
 import { registerIpcHandlers } from "./ipc-handlers.js";
@@ -98,6 +105,7 @@ export interface MainWindowLike {
     send: (c: string, p: unknown) => void;
     on: (e: string, cb: (...a: never[]) => void) => void;
     openDevTools?: (opts?: { mode?: string }) => void;
+    setWindowOpenHandler?: (h: (d: { url: string }) => { action: "deny" }) => void;
     session?: unknown;
   };
 }
@@ -260,9 +268,11 @@ async function boot(): Promise<void> {
   let trayRefreshHook: (() => void) | null = null;
 
   const recordRecentWorkspace = (workspaceId: string) => {
+    if (!WORKSPACE_ID_PATTERN.test(workspaceId)) return;
     try {
       const cfg = loadDesktopConfig(paths.configFile);
-      const next = [workspaceId, ...(cfg.recentWorkspaceIds ?? []).filter((id) => id !== workspaceId)].slice(0, 8);
+      const existing = sanitizeRecentWorkspaceIds(cfg.recentWorkspaceIds);
+      const next = [workspaceId, ...existing.filter((id) => id !== workspaceId)].slice(0, 8);
       saveDesktopConfig(paths.configFile, { recentWorkspaceIds: next });
       trayRefreshHook?.();
     } catch {
@@ -393,7 +403,7 @@ async function boot(): Promise<void> {
         event.preventDefault();
       }
     }) as (...a: never[]) => void);
-    const contents = win as unknown as {
+    const contents = win.webContents as unknown as {
       setWindowOpenHandler?: (h: (d: { url: string }) => { action: "deny" }) => void;
     };
     contents.setWindowOpenHandler?.(({ url }: { url: string }) => {
@@ -452,7 +462,7 @@ async function boot(): Promise<void> {
     if (!trayRef) return;
     try {
       const cfg = loadDesktopConfig(paths.configFile);
-      const recents = (cfg.recentWorkspaceIds ?? []).slice(0, 5).map((id) => ({
+      const recents = sanitizeRecentWorkspaceIds(cfg.recentWorkspaceIds).slice(0, 5).map((id) => ({
         id,
         name: id,
       }));
@@ -488,7 +498,7 @@ async function boot(): Promise<void> {
   // Windows JumpList recents (Discord/Slack parity for taskbar right-click).
   try {
     const jumpCfg = loadDesktopConfig(paths.configFile);
-    const jumpRecents = (jumpCfg.recentWorkspaceIds ?? []).slice(0, 5);
+    const jumpRecents = sanitizeRecentWorkspaceIds(jumpCfg.recentWorkspaceIds).slice(0, 5);
     if (jumpRecents.length > 0) {
       (app as unknown as {
         setJumpList?: (items: Array<{ type: string; items?: Array<Record<string, unknown>> }>) => void;
@@ -642,11 +652,8 @@ async function boot(): Promise<void> {
     // Register app:// protocol to serve client assets seamlessly with proper MIME types
     try {
       protocol.handle("app", async (req: { url: string }) => {
-        const parsedUrl = new URL(req.url);
-        let pathname = decodeURIComponent(parsedUrl.pathname);
-        if (pathname === "/" || pathname === "") pathname = "/index.html";
-        const resolvedFile = normalize(join(clientDistDir, pathname));
-        if (!resolvedFile.toLowerCase().startsWith(normalize(clientDistDir).toLowerCase())) {
+        const resolvedFile = resolveAppProtocolFile(clientDistDir, req.url);
+        if (!resolvedFile) {
           return new Response("Forbidden", { status: 403 });
         }
         if (existsSync(resolvedFile) && statSync(resolvedFile).isFile()) {
