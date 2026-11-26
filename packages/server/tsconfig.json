@@ -6,5 +6,11 @@
     "noEmit": false,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts"],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/**/*-test-db.ts",
+    "src/**/*.test-fixtures.ts"
+  ]
 }

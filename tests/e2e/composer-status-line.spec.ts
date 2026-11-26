@@ -17,15 +17,62 @@
  * would not catch a regression. The mount chip only renders once the
  * effective root resolves, which is the signal that both rows have settled.
  */
-import { test, expect, type Locator } from '@playwright/test';
+import { test, expect, type Page, type Locator } from '@playwright/test';
+
+const API_BASE = 'http://127.0.0.1:12077';
+const VITE_BASE = process.env.PLAYWRIGHT_BASE_URL ?? 'http://localhost:22077';
 
 async function viteUp(): Promise<boolean> {
   try {
-    await fetch('http://localhost:22077', { signal: AbortSignal.timeout(3000) });
+    await fetch(VITE_BASE, { signal: AbortSignal.timeout(3000) });
     return true;
   } catch {
     return false;
   }
+}
+
+async function apiUp(): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(3000) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureUnlockedWorkspaceId(): Promise<string> {
+  const listRes = await fetch(`${API_BASE}/api/workspaces`, { signal: AbortSignal.timeout(5000) });
+  if (!listRes.ok) throw new Error(`GET /api/workspaces failed: ${listRes.status}`);
+  const list = (await listRes.json()) as Array<{ id: string; name: string; screenLockEnabled?: boolean }>;
+  let ws = list.find((w) => w.name === 'E2E Workspace' && !w.screenLockEnabled) ?? list.find((w) => !w.screenLockEnabled);
+  if (!ws) {
+    const createRes = await fetch(`${API_BASE}/api/workspaces`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'E2E Workspace' }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (createRes.status === 409) {
+      const retryRes = await fetch(`${API_BASE}/api/workspaces`, { signal: AbortSignal.timeout(5000) });
+      const retryList = (await retryRes.json()) as Array<{ id: string; name: string; screenLockEnabled?: boolean }>;
+      ws = retryList.find((w) => w.name === 'E2E Workspace' && !w.screenLockEnabled);
+    } else if (createRes.ok) {
+      ws = await createRes.json();
+    } else {
+      throw new Error(`POST /api/workspaces failed: ${createRes.status}`);
+    }
+  }
+  if (!ws) {
+    const fallbackRes = await fetch(`${API_BASE}/api/workspaces`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: `E2E Workspace ${Date.now()}` }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!fallbackRes.ok) throw new Error(`Fallback POST /api/workspaces failed: ${fallbackRes.status}`);
+    ws = await fallbackRes.json();
+  }
+  return ws.id;
 }
 
 /** Click a locator, retrying when live store re-renders detach the node. */
@@ -89,13 +136,17 @@ async function readStatusRowCounts(
 async function openComposerInIsolatedContext(
   browser: import('@playwright/test').Browser,
 ): Promise<{ page: Page; close: () => Promise<void> }> {
+  const wsId = await ensureUnlockedWorkspaceId();
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const page = await context.newPage();
 
   const row = page.locator('[data-testid^="workspace-row-"]').first();
   const sidebar = page.locator('#workspace-sidebar');
 
-  await page.goto('http://localhost:22077/', { waitUntil: 'domcontentloaded' });
+  await page.addInitScript((id) => {
+    localStorage.setItem('crowdos_active_workspace', id);
+  }, wsId);
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
 
   // Boot settles into the portal listing workspaces, or an already-open shell.
   // NOTE: the sidebar is checked by count, not visibility — below xl it is
@@ -127,10 +178,8 @@ test.describe('composer status line is a single row', () => {
   test.describe.configure({ mode: 'serial', timeout: 120000 });
 
   test('renders one status row and no legacy preflight row', async ({ browser }) => {
-    if (!(await viteUp())) {
-      test.info().annotations.push({ type: 'SKIP', description: 'Vite not running on :22077' });
-      return;
-    }
+    test.skip(!(await viteUp()), 'Vite not running on :22077');
+    test.skip(!(await apiUp()), 'API not reachable on :12077');
     const { page, close } = await openComposerInIsolatedContext(browser);
     try {
       const counts = await readStatusRowCounts(page);
@@ -152,10 +201,8 @@ test.describe('composer status line is a single row', () => {
   });
 
   test('status row stays above the textarea and above Send', async ({ browser }) => {
-    if (!(await viteUp())) {
-      test.info().annotations.push({ type: 'SKIP', description: 'Vite not running on :22077' });
-      return;
-    }
+    test.skip(!(await viteUp()), 'Vite not running on :22077');
+    test.skip(!(await apiUp()), 'API not reachable on :12077');
     const { page, close } = await openComposerInIsolatedContext(browser);
     try {
       // Read all three boxes in one evaluate so they come from the same layout

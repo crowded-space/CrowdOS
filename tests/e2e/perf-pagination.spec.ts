@@ -146,18 +146,18 @@ test.describe('PERF-5 pagination acceptance', () => {
       viteUp = false;
     }
     if (!viteUp) {
-      test.info().annotations.push({ type: 'SKIP', description: 'Vite dev server not running on :22077. Start npm run dev and re-run npx playwright test.' });
+      test.skip(true, 'Vite dev server not running on :22077. Start npm run dev and re-run npx playwright test.');
       return;
     }
 
     const apiProbe = await fetch(`http://localhost:12077/api/channels`, { signal: AbortSignal.timeout(4000) }).catch(() => null);
     if (!apiProbe) {
-      test.info().annotations.push({ type: 'SKIP', description: 'Fastify API not reachable on :12077. Start npm run dev and re-run.' });
+      test.skip(true, 'Fastify API not reachable on :12077. Start npm run dev and re-run.');
       return;
     }
 
     if (!e2eKeyPlain) {
-      test.info().annotations.push({ type: 'SKIP', description: 'No temporary API key available (beforeAll provisioning failed). Verify manually with the curl commands in the file header.' });
+      test.skip(true, 'No temporary API key available (beforeAll provisioning failed). Verify manually with the curl commands in the file header.');
       return;
     }
 

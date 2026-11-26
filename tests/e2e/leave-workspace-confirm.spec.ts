@@ -17,13 +17,60 @@
  */
 import { test, expect, type Page, type Locator } from '@playwright/test';
 
+const API_BASE = 'http://127.0.0.1:12077';
+const VITE_BASE = process.env.PLAYWRIGHT_BASE_URL ?? 'http://localhost:22077';
+
 async function viteUp(): Promise<boolean> {
   try {
-    await fetch('http://localhost:22077', { signal: AbortSignal.timeout(3000) });
+    await fetch(VITE_BASE, { signal: AbortSignal.timeout(3000) });
     return true;
   } catch {
     return false;
   }
+}
+
+async function apiUp(): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(3000) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureUnlockedWorkspaceId(): Promise<string> {
+  const listRes = await fetch(`${API_BASE}/api/workspaces`, { signal: AbortSignal.timeout(5000) });
+  if (!listRes.ok) throw new Error(`GET /api/workspaces failed: ${listRes.status}`);
+  const list = (await listRes.json()) as Array<{ id: string; name: string; screenLockEnabled?: boolean }>;
+  let ws = list.find((w) => w.name === 'E2E Workspace' && !w.screenLockEnabled) ?? list.find((w) => !w.screenLockEnabled);
+  if (!ws) {
+    const createRes = await fetch(`${API_BASE}/api/workspaces`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'E2E Workspace' }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (createRes.status === 409) {
+      const retryRes = await fetch(`${API_BASE}/api/workspaces`, { signal: AbortSignal.timeout(5000) });
+      const retryList = (await retryRes.json()) as Array<{ id: string; name: string; screenLockEnabled?: boolean }>;
+      ws = retryList.find((w) => w.name === 'E2E Workspace' && !w.screenLockEnabled);
+    } else if (createRes.ok) {
+      ws = await createRes.json();
+    } else {
+      throw new Error(`POST /api/workspaces failed: ${createRes.status}`);
+    }
+  }
+  if (!ws) {
+    const fallbackRes = await fetch(`${API_BASE}/api/workspaces`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: `E2E Workspace ${Date.now()}` }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!fallbackRes.ok) throw new Error(`Fallback POST /api/workspaces failed: ${fallbackRes.status}`);
+    ws = await fallbackRes.json();
+  }
+  return ws.id;
 }
 
 /**
@@ -89,9 +136,13 @@ async function openLeaveConfirmInIsolatedContext(
   browser: import('@playwright/test').Browser,
   viewport: { width: number; height: number },
 ): Promise<{ page: Page; close: () => Promise<void> }> {
+  const wsId = await ensureUnlockedWorkspaceId();
   const context = await browser.newContext({ viewport });
   const page = await context.newPage();
-  await page.goto('http://localhost:22077/', { waitUntil: 'domcontentloaded' });
+  await page.addInitScript((id) => {
+    localStorage.setItem('crowdos_active_workspace', id);
+  }, wsId);
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
 
   if (!(await ensureWorkspace(page))) {
     throw new Error('No workspace available to open');
@@ -111,7 +162,7 @@ async function revealSidebar(page: Page): Promise<void> {
   const trigger = page.locator('#workspace-sidebar [aria-label="Open workspace menu"]');
   if (await trigger.isVisible().catch(() => false)) return;
 
-  const headerTrigger = page.locator('button[title="Workspace menu"]');
+  const headerTrigger = page.locator('button[aria-label="Open sidebar"]');
   if (!(await headerTrigger.isVisible().catch(() => false))) return;
 
   await clickWithRetry(headerTrigger).catch(() => {});
@@ -128,7 +179,7 @@ async function revealSidebar(page: Page): Promise<void> {
 async function openLeaveConfirm(page: Page): Promise<void> {
   const trigger = page.locator('#workspace-sidebar [aria-label="Open workspace menu"]');
   const menu = page.locator('#workspace-dropdown-menu');
-  const leave = page.getByRole('menuitem', { name: 'Leave Portal' });
+  const leave = page.getByRole('menuitem', { name: 'Leave Workspace' });
   const dialog = page.getByRole('alertdialog');
 
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -182,10 +233,8 @@ test.describe('leave workspace confirm overlay placement', () => {
   test.describe.configure({ mode: 'serial', timeout: 120000 });
 
   test('overlay covers the viewport and centers the panel (desktop xl+)', async ({ browser }) => {
-    if (!(await viteUp())) {
-      test.info().annotations.push({ type: 'SKIP', description: 'Vite not running on :22077' });
-      return;
-    }
+    test.skip(!(await viteUp()), 'Vite not running on :22077');
+    test.skip(!(await apiUp()), 'API not reachable on :12077');
     const { page, close } = await openLeaveConfirmInIsolatedContext(browser, { width: 1280, height: 720 });
     try {
       const dialog = page.getByRole('alertdialog');
@@ -206,10 +255,8 @@ test.describe('leave workspace confirm overlay placement', () => {
   });
 
   test('overlay escapes the translated off-canvas sidebar (sub-xl)', async ({ browser }) => {
-    if (!(await viteUp())) {
-      test.info().annotations.push({ type: 'SKIP', description: 'Vite not running on :22077' });
-      return;
-    }
+    test.skip(!(await viteUp()), 'Vite not running on :22077');
+    test.skip(!(await apiUp()), 'API not reachable on :12077');
     // Below xl the sidebar is off-canvas and carries a non-none translate,
     // which is the containing block that used to capture the fixed overlay.
     // openLeaveConfirmInIsolatedContext reveals the sidebar itself (its
@@ -234,10 +281,8 @@ test.describe('leave workspace confirm overlay placement', () => {
   });
 
   test('cancel still closes the dialog and restores scroll', async ({ browser }) => {
-    if (!(await viteUp())) {
-      test.info().annotations.push({ type: 'SKIP', description: 'Vite not running on :22077' });
-      return;
-    }
+    test.skip(!(await viteUp()), 'Vite not running on :22077');
+    test.skip(!(await apiUp()), 'API not reachable on :12077');
     const { page, close } = await openLeaveConfirmInIsolatedContext(browser, { width: 1280, height: 720 });
     try {
       await expect(page.getByRole('alertdialog')).toBeVisible();
