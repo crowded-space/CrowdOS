@@ -7,7 +7,13 @@ import { delegate as delegateDelegation, completeDelegation as completeDelegatio
 
 export type WorkerExecutor = (
   task: SwarmPlanTask,
-  ctx: { packet: ContextPacket; broker: EventBroker; runId: string }
+  ctx: {
+    packet: ContextPacket;
+    broker: EventBroker;
+    runId: string;
+    childRunId?: string;
+    abortSignal?: AbortSignal;
+  }
 ) => Promise<string>;
 
 /**
@@ -67,20 +73,25 @@ async function mapWithConcurrency<T, R>(
 }
 
 /**
- * Race a worker against a wall-clock ceiling.
- *
- * The abandoned promise is NOT cancelled — it has no signal of its own, and
- * faking cancellation would be a lie. It is left to settle into nothing while
- * its task is reported as failed. The timer is unref'd so a fast worker does
- * not keep the process alive.
+ * Race a worker against a wall-clock ceiling, aborting its per-worker controller
+ * on expiry so hung LLM/tool loops observe cancellation.
  */
-async function withTimeout<R>(work: () => Promise<R>, ms: number, label: string): Promise<R> {
+async function withTimeout<R>(
+  work: () => Promise<R>,
+  ms: number,
+  label: string,
+  controller?: AbortController,
+): Promise<R> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       work(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} after ${ms}ms`)), ms);
+        timer = setTimeout(() => {
+          const timeoutErr = new Error(`${label} after ${ms}ms`);
+          controller?.abort(timeoutErr);
+          reject(timeoutErr);
+        }, ms);
         timer.unref?.();
       }),
     ]);
@@ -149,6 +160,10 @@ async function defaultWorkerExecutor(
  */
 export const MAX_SWARM_TASKS = 50;
 
+/** Active swarm dispatch leases keyed by `${runId}:${agentId}` (replaces global singleton). */
+export const swarmLeases = new Map<string, () => void>();
+const agentActiveLeaseCounts = new Map<string, number>();
+
 export async function dispatchSwarmTasks(input: DispatchInput): Promise<Map<string, SwarmWorkerResult>> {
   const { plan, runId, packet, broker, abortSignal } = input;
   const workerExecutor = input.workerExecutor ?? defaultWorkerExecutor;
@@ -174,32 +189,31 @@ export async function dispatchSwarmTasks(input: DispatchInput): Promise<Map<stri
     await updateSwarmTaskStatus(runId, taskId, next, outputRef).catch((e) => console.warn(`[swarmDispatcher] persist ${next} failed for ${taskId}:`, (e as Error)?.message || e));
   };
 
-  // lease reuse: keep agent working during dispatch
-  type SwarmLease = { agentId: string; cleanup: () => void };
-  const g = global as unknown as { __swarmLeaseCleanup?: SwarmLease };
+  // lease reuse: keep agent working during dispatch without cross-agent eviction
   let finalizeLease: (() => void) | null = null;
   try {
     const { markAgentWorking, markAgentIdle } = await import("../shared/core/agent-heartbeat.js");
     markAgentWorking(packet.agentId);
-    const lease: SwarmLease = {
-      agentId: packet.agentId,
-      cleanup: () => {
-        // Only the current owner drops the lease: an earlier dispatch finishing
-        // late must not idle an agent a newer dispatch is still using.
-        if (g.__swarmLeaseCleanup !== lease) return;
-        g.__swarmLeaseCleanup = undefined;
+    agentActiveLeaseCounts.set(packet.agentId, (agentActiveLeaseCounts.get(packet.agentId) ?? 0) + 1);
+    const baseLeaseKey = `${runId || randomUUID()}:${packet.agentId}`;
+    const leaseKey = swarmLeases.has(baseLeaseKey) ? `${baseLeaseKey}:${randomUUID()}` : baseLeaseKey;
+    let released = false;
+    const cleanup = () => {
+      if (released) return;
+      released = true;
+      if (swarmLeases.get(leaseKey) === cleanup) {
+        swarmLeases.delete(leaseKey);
+      }
+      const remaining = (agentActiveLeaseCounts.get(packet.agentId) ?? 1) - 1;
+      if (remaining <= 0) {
+        agentActiveLeaseCounts.delete(packet.agentId);
         markAgentIdle(packet.agentId);
-      },
+      } else {
+        agentActiveLeaseCounts.set(packet.agentId, remaining);
+      }
     };
-    // A leftover cleanup for a DIFFERENT agent releases that agent (no orphan
-    // lease). For the SAME agent it would delete the lease just registered and
-    // hand a live agent to the orphan sweeper, so it is skipped.
-    const prev = g.__swarmLeaseCleanup;
-    if (prev && prev.agentId !== packet.agentId) {
-      try { prev.cleanup(); } catch (e) { console.warn("[swarmDispatcher] previous lease cleanup failed:", (e as Error)?.message || e); }
-    }
-    g.__swarmLeaseCleanup = lease;
-    finalizeLease = lease.cleanup;
+    swarmLeases.set(leaseKey, cleanup);
+    finalizeLease = cleanup;
   } catch (e) { console.warn("[swarmDispatcher] lease markAgentWorking failed:", (e as Error)?.message || e); }
 
   // Dispatch body runs in a closure so the lease is released in a finally —
@@ -305,13 +319,37 @@ export async function dispatchSwarmTasks(input: DispatchInput): Promise<Map<stri
             delegated = false;
           }
         }
+        const workerRunId = childRunId ?? randomUUID();
+        const workerController = new AbortController();
+        const parentSignals = [abortSignal, packet.abortSignal].filter(
+          (s, idx, arr): s is AbortSignal => Boolean(s) && arr.indexOf(s) === idx,
+        );
+        const unlinkAborts: Array<() => void> = [];
+        for (const sig of parentSignals) {
+          if (sig.aborted) {
+            workerController.abort((sig as { reason?: unknown }).reason);
+            break;
+          }
+          const onParentAbort = () => workerController.abort((sig as { reason?: unknown }).reason);
+          sig.addEventListener("abort", onParentAbort, { once: true });
+          unlinkAborts.push(() => sig.removeEventListener("abort", onParentAbort));
+        }
         try {
-          // Per-task ceiling: a hung worker fails its OWN task honestly instead
-          // of holding the batch (and the run) open forever.
+          // Per-task ceiling: a hung worker aborts its own signal and fails its
+          // OWN task honestly instead of holding the batch (and the run) open.
+          const workerPacket = { ...packet, abortSignal: workerController.signal };
           const output = await withTimeout(
-            () => workerExecutor(task, { packet, broker, runId }),
+            () =>
+              workerExecutor(task, {
+                packet: workerPacket,
+                broker,
+                runId,
+                childRunId: workerRunId,
+                abortSignal: workerController.signal,
+              }),
             taskTimeoutMs,
             `swarm worker ${task.id} timed out`,
+            workerController,
           );
           const durationMs = Date.now() - start;
           // SW-2: summarize child result (≤500 tokens + artifact pointer)
@@ -334,6 +372,8 @@ export async function dispatchSwarmTasks(input: DispatchInput): Promise<Map<stri
         } catch (err) {
           const durationMs = Date.now() - start;
           throw { task, error: err instanceof Error ? err.message : String(err), durationMs } as unknown as Error;
+        } finally {
+          for (const unlink of unlinkAborts) unlink();
         }
       });
 

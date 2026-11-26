@@ -78,4 +78,48 @@ describe("active-runs run-scoped cancel (HIGH-2)", () => {
     endRun(runKey("ch1", "agent-a"), a);
     expect(cancelTargets({ channelId: "ch1", runId: "run-a" })).toHaveLength(0);
   });
+
+  it("handles colons inside both channelId (thread:123) and agentId (ws-a:default-assistant)", () => {
+    const key = runKey("thread:123", "ws-a:default-assistant");
+    expect(key).toBe("thread:123:ws-a:default-assistant");
+    const entry = beginRun(key, "default-assistant");
+    expect(entry.channelId).toBe("thread:123");
+    expect(entry.agentId).toBe("ws-a:default-assistant");
+
+    // Seed another channel whose name shares prefix "thread" so naive split(":") would collide
+    const decoy = beginRun(runKey("thread", "ws-a:other-agent"), "decoy");
+    const sameChannelOtherAgent = beginRun(runKey("thread:123", "ws-b:default-assistant"), "other");
+
+    const byChannel = cancelTargets({ channelId: "thread:123" });
+    expect(byChannel).toHaveLength(2);
+    expect(byChannel.map((t) => t.entry)).toContain(entry);
+    expect(byChannel.map((t) => t.entry)).toContain(sameChannelOtherAgent);
+    expect(decoy.controller.signal.aborted).toBe(false);
+
+    const byDecoyChannel = cancelTargets({ channelId: "thread" });
+    expect(byDecoyChannel).toHaveLength(1);
+    expect(byDecoyChannel[0].entry).toBe(decoy);
+
+    const byAgent = cancelTargets({ channelId: "thread:123", agentId: "ws-a:default-assistant" });
+    expect(byAgent).toHaveLength(1);
+    expect(byAgent[0].entry).toBe(entry);
+
+    // Explicit meta overrides raw key even without runKey() recording
+    const explicitKey = "custom-raw-key-without-colons";
+    const metaEntry = beginRun(explicitKey, "assistant", {
+      channelId: "thread:456",
+      agentId: "ws-b:default-assistant",
+    });
+    expect(metaEntry.channelId).toBe("thread:456");
+    expect(metaEntry.agentId).toBe("ws-b:default-assistant");
+    const byExplicit = cancelTargets({ channelId: "thread:456", agentId: "ws-b:default-assistant" });
+    expect(byExplicit).toHaveLength(1);
+    expect(byExplicit[0].entry).toBe(metaEntry);
+
+    // Safe fallback split when constructed directly without runKey() or meta
+    const fallbackEntry = beginRun("legacy-ch:legacy-agent", "legacy");
+    expect(fallbackEntry.channelId).toBe("legacy-ch");
+    expect(fallbackEntry.agentId).toBe("legacy-agent");
+    expect(cancelTargets({ channelId: "legacy-ch", agentId: "legacy-agent" })).toHaveLength(1);
+  });
 });

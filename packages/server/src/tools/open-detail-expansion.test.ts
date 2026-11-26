@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { toolRegistry } from "./tools-gate.js";
+import { skillsGate } from "../skills/skills-gate.js";
 import {
   expandedToolSchemas,
   expandedCapabilities,
@@ -93,5 +94,19 @@ describe("§21 open_detail records what it discloses", () => {
   it("reports callable_now so the agent knows the tool is usable", async () => {
     const res = await callOpenDetail({ capability_id: "filesystem.read" }, { agentId: "agent-1", runId: "run-a" });
     expect(res.output).toContain("callable_now");
+  });
+
+  it("threads ctx.workspaceId to skillsGate.getResolvedToolsForAgent on tool_id escape hatch", async () => {
+    const spy = vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockResolvedValue(["read_file"]);
+    try {
+      const res = await callOpenDetail(
+        { tool_id: "read_file" },
+        { agentId: "agent-1", runId: "run-ws", workspaceId: "ws-isolated" },
+      );
+      expect(res.success).toBe(true);
+      expect(spy).toHaveBeenCalledWith("agent-1", "ws-isolated");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

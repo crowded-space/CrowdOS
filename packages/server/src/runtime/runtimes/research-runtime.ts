@@ -483,6 +483,21 @@ export class ResearchRuntime extends BaseRuntime {
         subRunResults.push(resultsByIndex.get(i) ?? [])
       }
 
+      if (packet.abortSignal?.aborted) {
+        try {
+          await this.kernel.setAgentStatus(broker, packet.agentId, "idle")
+        } catch {}
+        return {
+          requestId: packet.requestId,
+          agentId: packet.agentId,
+          channelId: packet.channelId,
+          finalResponse: "Run cancelled by user.",
+          runtimeEvents,
+          usage: totalUsage,
+          status: "cancelled",
+        }
+      }
+
       const flatRaw = subRunResults.flat()
       const rawCount = flatRaw.length
 
@@ -645,7 +660,7 @@ export class ResearchRuntime extends BaseRuntime {
       try {
         await this.kernel.setAgentStatus(broker, packet.agentId, "idle")
       } catch {}
-      return await this.buildFailedResult(packet, err, broker)
+      return await this.buildFailedResult(packet, err, broker, totalUsage)
     }
   }
 }

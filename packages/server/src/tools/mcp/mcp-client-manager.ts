@@ -394,6 +394,11 @@ export class McpClientManager extends EventEmitter {
 
     session.process = child;
 
+    // Guard stdin against async EPIPE emissions when a child process exits mid-write.
+    child.stdin?.on('error', () => {
+      // Child exit/crash listeners own session teardown and pending request rejection.
+    });
+
     // Stale-child guards: a reconnect replaces session.process, so late events
     // from the previous child must not tear down the new session's state.
     child.stdout?.on('data', (chunk: Buffer) => {
@@ -644,6 +649,11 @@ export class McpClientManager extends EventEmitter {
     session.exited = true;
     this.failPending(session, new McpServerCrashedError(serverId, null, null, `MCP server '${serverId}' disconnected`));
     session.status = 'disconnected';
+  }
+
+  async disconnectAll(): Promise<void> {
+    const ids = Array.from(this.sessions.keys());
+    await Promise.all(ids.map((id) => this.disconnect(id).catch(() => undefined)));
   }
 
   getStatus(serverId: string): McpServerStatus | null {

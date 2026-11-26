@@ -45,4 +45,19 @@ describe("url-guard isSafeHttpUrl", () => {
     expect(isSafeHttpUrl("http://192.168.1.1/v1", true)).toBe(true);
     expect(isSafeHttpUrl("http://[::ffff:127.0.0.1]/", true)).toBe(true);
   });
+
+  it("SEC-04: allows public hostnames starting with fd/fc and blocks CGNAT 100.64.0.0/10 & IPv6 ULA/link-local", () => {
+    expect(isSafeHttpUrl("https://fdic.gov/")).toBe(true);
+    expect(isSafeHttpUrl("https://fcd.example/")).toBe(true);
+    expect(isSafeHttpUrl("https://100.63.255.255/")).toBe(true);
+    expect(isSafeHttpUrl("https://100.128.0.1/")).toBe(true);
+
+    expect(isSafeHttpUrl("http://100.64.0.1/")).toBe(false);
+    expect(isSafeHttpUrl("http://100.100.5.5/")).toBe(false);
+    expect(isSafeHttpUrl("http://100.127.255.255/")).toBe(false);
+    expect(isSafeHttpUrl("http://[::ffff:100.64.0.1]/")).toBe(false);
+    expect(isSafeHttpUrl("http://[fc00::1]/")).toBe(false);
+    expect(isSafeHttpUrl("http://[fd12:3456::1]/")).toBe(false);
+    expect(isSafeHttpUrl("http://[fe80::1]/")).toBe(false);
+  });
 });

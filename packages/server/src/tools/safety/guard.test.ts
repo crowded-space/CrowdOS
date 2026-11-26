@@ -267,6 +267,74 @@ describe("SEC-3 · Command policy classification", () => {
       await expect(Guard.validateCommandPaths("cat hello.txt", root)).resolves.toBeUndefined();
       await expect(Guard.validateCommandPaths("grep -r todo src", root)).resolves.toBeUndefined();
       await expect(Guard.validateCommandPaths("head -n 5 hello.txt", root)).resolves.toBeUndefined();
+      await expect(Guard.validateCommandPaths("git status", root)).resolves.toBeUndefined();
+      await expect(Guard.validateCommandPaths("git log --oneline -5", root)).resolves.toBeUndefined();
+      await expect(Guard.validateCommandPaths("git diff hello.txt", root)).resolves.toBeUndefined();
+    });
+
+    it("SEC-08: blocks git non-flag traversal and blacklisted rev:path references", async () => {
+      await expect(Guard.validateCommandPaths("git diff ../.env", root)).rejects.toThrow(/breaks out|blacklist/);
+      await expect(Guard.validateCommandPaths("git status ../outside.txt", root)).rejects.toThrow(/breaks out/);
+      await expect(Guard.validateCommandPaths("git show HEAD:.env", root)).rejects.toThrow(/blacklist/);
+      await expect(Guard.validateCommandPaths("git show HEAD:api-keys.json", root)).rejects.toThrow(/blacklist/);
+      await expect(Guard.validateCommandPaths("cat workspace.json", root)).rejects.toThrow(/blacklist/);
+    });
+  });
+
+  describe("SEC-08 · Guard hardening (git flags, Windows escapes, blacklist, getWorkspaceDir)", () => {
+    let secBaseDir: string;
+    let secRoot: string;
+
+    beforeEach(() => {
+      secBaseDir = fs.mkdtempSync(path.join(os.tmpdir(), "guard-sec08-"));
+      secRoot = path.join(secBaseDir, "project");
+      fs.mkdirSync(secRoot);
+    });
+
+    afterEach(() => {
+      fs.rmSync(secBaseDir, { recursive: true, force: true });
+      vi.unstubAllEnvs();
+    });
+
+    it("rejects dangerous git flags (ALLOW -> ASK)", () => {
+      expect(verdictOf("git status")).toBe("ALLOW");
+      expect(verdictOf("git -c core.fsmonitor=calc status")).toBe("ASK");
+      expect(verdictOf("git -ccore.fsmonitor=calc status")).toBe("ASK");
+      expect(verdictOf("git -C /etc status")).toBe("ASK");
+      expect(verdictOf("git --config=core.fsmonitor=calc status")).toBe("ASK");
+      expect(verdictOf("git --git-dir=/tmp/.git status")).toBe("ASK");
+      expect(verdictOf("git --work-tree=/tmp status")).toBe("ASK");
+      expect(verdictOf("git --exec-path=/tmp status")).toBe("ASK");
+      expect(verdictOf("git --upload-pack=evil status")).toBe("ASK");
+      expect(verdictOf("git diff --no-index a b")).toBe("ASK");
+    });
+
+    it("denies Windows %VAR% env expansion and ^ caret escape sequences", () => {
+      expect(verdictOf("echo %COMSPEC%")).toBe("DENY");
+      expect(verdictOf("cat %API_KEY%")).toBe("DENY");
+      expect(verdictOf("c^at .env")).toBe("DENY");
+      expect(verdictOf("n^ode -v")).toBe("DENY");
+    });
+
+    it("blacklists workspace.json and api-keys.json in validatePath", async () => {
+      await expect(Guard.validatePath("workspace.json", secRoot)).rejects.toThrow(/blacklist/);
+      await expect(Guard.validatePath("api-keys.json", secRoot)).rejects.toThrow(/blacklist/);
+    });
+
+    it("getWorkspaceDir fails closed for relative cwd names and never falls back to WORKSPACE_DIR", async () => {
+      const existingWs = path.join(secBaseDir, "existing-ws");
+      fs.mkdirSync(existingWs);
+      vi.stubEnv("WORKSPACE_DIR", secBaseDir);
+
+      // Relative name matching cwd directory ("src" or "packages") must not resolve against process.cwd()
+      await expect(Guard.getWorkspaceDir("src")).rejects.toThrow(/no resolvable workspace root/);
+      await expect(Guard.getWorkspaceDir("../project")).rejects.toThrow(/no resolvable workspace root/);
+      // Missing customRoot never falls back to parent WORKSPACE_DIR
+      await expect(Guard.getWorkspaceDir(undefined)).rejects.toThrow(/no resolvable workspace root/);
+      await expect(Guard.getWorkspaceDir("missing-ws")).rejects.toThrow(/no resolvable workspace root/);
+      // Existing workspace id resolves inside WORKSPACE_DIR
+      const resolved = await Guard.getWorkspaceDir("existing-ws");
+      expect(path.resolve(resolved)).toBe(path.resolve(existingWs));
     });
   });
 

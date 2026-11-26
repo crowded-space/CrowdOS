@@ -188,7 +188,11 @@ function localToFull(note: Parameters<typeof localToPreview>[0] & {
 }
 
 /** Local-only create when PG is unconfigured/unreachable (no FK validation). */
-async function createLocalNote(input: CreateMemoryNoteInput, resolvedAgentId: string): Promise<MemoryNotePreview> {
+async function createLocalNote(
+  input: CreateMemoryNoteInput,
+  resolvedAgentId: string,
+  opts?: MemoryWorkspaceOpts,
+): Promise<MemoryNotePreview> {
   const now = new Date();
   const id = buildNoteId(now);
   const row = {
@@ -203,7 +207,7 @@ async function createLocalNote(input: CreateMemoryNoteInput, resolvedAgentId: st
     uncertainty: input.uncertainty ?? "", detailed: input.detailed ?? "",
     createdAt: now.toISOString(), updatedAt: now.toISOString(),
   };
-  await mirrorMemoryNote(resolvedAgentId, row);
+  await mirrorMemoryNote(resolvedAgentId, row, opts?.workspaceId);
   return localToPreview(row as Parameters<typeof localToPreview>[0]);
 }
 
@@ -293,7 +297,7 @@ export async function createMemoryNote(
   // Degraded (§18): no PG — local-only note, no FK validation.
   const db = await resolveMemoryDb(opts);
   if (!db) {
-    return { ok: true, value: await createLocalNote(input, resolvedAgentId) };
+    return { ok: true, value: await createLocalNote(input, resolvedAgentId, opts) };
   }
   let agent: unknown;
   let channel: unknown;
@@ -305,7 +309,7 @@ export async function createMemoryNote(
         : Promise.resolve(null),
     ]);
   } catch (err) {
-    if (isConnectionError(err)) return { ok: true, value: await createLocalNote(input, resolvedAgentId) };
+    if (isConnectionError(err)) return { ok: true, value: await createLocalNote(input, resolvedAgentId, opts) };
     throw err;
   }
   if (!agent) {
@@ -386,13 +390,13 @@ export async function createMemoryNote(
       });
 
       // Best-effort local mirror for degraded reads (never fails the write).
-      await mirrorMemoryNote(resolvedAgentId, inserted as unknown as Record<string, unknown>).catch((err) => {
+      await mirrorMemoryNote(resolvedAgentId, inserted as unknown as Record<string, unknown>, opts?.workspaceId).catch((err) => {
         console.warn("[MemoryStore] local mirror failed:", (err as Error)?.message || err);
       });
 
       return { ok: true, value: toPreview(inserted) };
     } catch (err: any) {
-      if (isConnectionError(err)) return { ok: true, value: await createLocalNote(input, resolvedAgentId) };
+      if (isConnectionError(err)) return { ok: true, value: await createLocalNote(input, resolvedAgentId, opts) };
       // MEM-012: only id-collision errors merit a retry. A deterministic
       // error (bad enum, FK, validation) used to burn 3 attempts before
       // surfacing; rethrow immediately unless it looks like a collision.
@@ -409,12 +413,17 @@ export async function createMemoryNote(
 }
 
 /** Patch the local mirror (degraded updates). Returns null when missing. */
-async function patchLocalNote(agentId: string, noteId: string, patch: Record<string, unknown>): Promise<MemoryNotePreview | null> {
-  const rows = await readLocalMemoryNotes(agentId).catch(() => []);
+async function patchLocalNote(
+  agentId: string,
+  noteId: string,
+  patch: Record<string, unknown>,
+  opts?: MemoryWorkspaceOpts,
+): Promise<MemoryNotePreview | null> {
+  const rows = await readLocalMemoryNotes(agentId, opts?.workspaceId).catch(() => []);
   const found = rows.find((r) => r.id === noteId);
   if (!found) return null;
   const next = { ...found, ...patch, updatedAt: new Date().toISOString() };
-  await mirrorMemoryNote(agentId, next as unknown as Record<string, unknown>);
+  await mirrorMemoryNote(agentId, next as unknown as Record<string, unknown>, opts?.workspaceId);
   return localToPreview(next as Parameters<typeof localToPreview>[0]);
 }
 
@@ -426,7 +435,7 @@ export async function readMemoryNote(
 ): Promise<MemoryStoreResult<MemoryNoteFull>> {
   const resolvedAgentId = await resolveAgentId(agentId, opts).catch(() => agentId.trim());
   const readLocal = async (): Promise<MemoryStoreResult<MemoryNoteFull>> => {
-    const rows = await readLocalMemoryNotes(resolvedAgentId).catch(() => []);
+    const rows = await readLocalMemoryNotes(resolvedAgentId, opts?.workspaceId).catch(() => []);
     const found = rows.find((r) => r.id === noteId);
     if (!found) return { ok: false, error: { code: "NOTE_NOT_FOUND", message: `Memory note not found: ${noteId}` } };
     return { ok: true, value: localToFull(found as Parameters<typeof localToFull>[0]) };
@@ -467,7 +476,7 @@ export async function listMemoryPreviews(
 ): Promise<MemoryStoreResult<MemoryNotePreview[]>> {
   const resolvedAgentId = await resolveAgentId(agentId, opts).catch(() => agentId.trim());
   const listLocal = async (): Promise<MemoryStoreResult<MemoryNotePreview[]>> => {
-    let rows = await readLocalMemoryNotes(resolvedAgentId).catch(() => []);
+    let rows = await readLocalMemoryNotes(resolvedAgentId, opts?.workspaceId).catch(() => []);
     if (!filter.includeArchived && !filter.includeSuppressed) rows = rows.filter((r) => r.lifecycleStatus === "active");
     else if (filter.includeArchived && !filter.includeSuppressed) rows = rows.filter((r) => r.lifecycleStatus !== "suppressed");
     else if (!filter.includeArchived && filter.includeSuppressed) rows = rows.filter((r) => r.lifecycleStatus !== "archived");
@@ -534,7 +543,7 @@ export async function updateMemoryNote(
 ): Promise<MemoryStoreResult<MemoryNotePreview>> {
   const resolvedAgentId = await resolveAgentId(agentId, opts).catch(() => agentId.trim());
   const updateLocal = async (patchFields: Record<string, unknown>): Promise<MemoryStoreResult<MemoryNotePreview>> => {
-    const updated = await patchLocalNote(resolvedAgentId, noteId, patchFields);
+    const updated = await patchLocalNote(resolvedAgentId, noteId, patchFields, opts);
     if (!updated) return { ok: false, error: { code: "NOTE_NOT_FOUND", message: `Memory note not found: ${noteId}` } };
     return { ok: true, value: updated };
   };
@@ -611,7 +620,7 @@ export async function updateMemoryNote(
     previousValues,
   }, opts);
 
-  await mirrorMemoryNote(resolvedAgentId, updated as unknown as Record<string, unknown>).catch(() => {});
+  await mirrorMemoryNote(resolvedAgentId, updated as unknown as Record<string, unknown>, opts?.workspaceId).catch(() => {});
 
   return { ok: true, value: toPreview(updated) };
 }
@@ -625,7 +634,7 @@ export async function archiveMemoryNote(
   const resolvedAgentId = await resolveAgentId(agentId, opts).catch(() => agentId.trim());
   const db = await resolveMemoryDb(opts);
   if (!db) {
-    const updated = await patchLocalNote(resolvedAgentId, noteId, { lifecycleStatus: "archived", archiveReason: reason });
+    const updated = await patchLocalNote(resolvedAgentId, noteId, { lifecycleStatus: "archived", archiveReason: reason }, opts);
     if (!updated) return { ok: false, error: { code: "NOTE_NOT_FOUND", message: `Memory note not found: ${noteId}` } };
     return { ok: true, value: updated };
   }
@@ -636,7 +645,7 @@ export async function archiveMemoryNote(
     });
   } catch (err) {
     if (!isConnectionError(err)) throw err;
-    const updated = await patchLocalNote(resolvedAgentId, noteId, { lifecycleStatus: "archived", archiveReason: reason });
+    const updated = await patchLocalNote(resolvedAgentId, noteId, { lifecycleStatus: "archived", archiveReason: reason }, opts);
     if (!updated) return { ok: false, error: { code: "NOTE_NOT_FOUND", message: `Memory note not found: ${noteId}` } };
     return { ok: true, value: updated };
   }
@@ -664,7 +673,7 @@ export async function archiveMemoryNote(
     previousValues: { lifecycleStatus: existing.lifecycleStatus },
   }, opts);
 
-  await mirrorMemoryNote(resolvedAgentId, updated as unknown as Record<string, unknown>).catch(() => {});
+  await mirrorMemoryNote(resolvedAgentId, updated as unknown as Record<string, unknown>, opts?.workspaceId).catch(() => {});
 
   return { ok: true, value: toPreview(updated) };
 }
@@ -679,7 +688,7 @@ export async function suppressMemoryNote(
   const resolvedAgentId = await resolveAgentId(agentId, opts).catch(() => agentId.trim());
   const db = await resolveMemoryDb(opts);
   if (!db) {
-    const updated = await patchLocalNote(resolvedAgentId, noteId, { lifecycleStatus: "suppressed", suppressReason: reason, suppressUntil: suppressUntil.toISOString() });
+    const updated = await patchLocalNote(resolvedAgentId, noteId, { lifecycleStatus: "suppressed", suppressReason: reason, suppressUntil: suppressUntil.toISOString() }, opts);
     if (!updated) return { ok: false, error: { code: "NOTE_NOT_FOUND", message: `Memory note not found: ${noteId}` } };
     return { ok: true, value: updated };
   }
@@ -690,7 +699,7 @@ export async function suppressMemoryNote(
     });
   } catch (err) {
     if (!isConnectionError(err)) throw err;
-    const updated = await patchLocalNote(resolvedAgentId, noteId, { lifecycleStatus: "suppressed", suppressReason: reason, suppressUntil: suppressUntil.toISOString() });
+    const updated = await patchLocalNote(resolvedAgentId, noteId, { lifecycleStatus: "suppressed", suppressReason: reason, suppressUntil: suppressUntil.toISOString() }, opts);
     if (!updated) return { ok: false, error: { code: "NOTE_NOT_FOUND", message: `Memory note not found: ${noteId}` } };
     return { ok: true, value: updated };
   }
@@ -719,7 +728,7 @@ export async function suppressMemoryNote(
     previousValues: { lifecycleStatus: existing.lifecycleStatus },
   }, opts);
 
-  await mirrorMemoryNote(resolvedAgentId, updated as unknown as Record<string, unknown>).catch(() => {});
+  await mirrorMemoryNote(resolvedAgentId, updated as unknown as Record<string, unknown>, opts?.workspaceId).catch(() => {});
 
   return { ok: true, value: toPreview(updated) };
 }

@@ -25,11 +25,8 @@ export async function runsRoutes(app: FastifyInstance) {
   }
 
   // Local-first: loopback is the trust boundary; no role gates (single user).
-  app.post<{ Params: z.infer<typeof runIdParamSchema> }>(
-    "/api/runs/:id/resume",
-    { schema: { params: runIdParamSchema } },
-    async (request, reply) => {
-      const { id } = request.params;
+  app.post("/api/runs/:id/resume", { schema: { params: runIdParamSchema } }, async (request, reply) => {
+    const { id } = request.params as z.infer<typeof runIdParamSchema>;
       const workspaceId = workspaceIdFrom(request);
       if (workspaceId) {
         const existing = await runsGate.getById(id, workspaceId);
@@ -131,11 +128,8 @@ export async function runsRoutes(app: FastifyInstance) {
     return reply.send({ runId: run.id, status: run.status, resumeFrom: checkpoint, delivery, ...(deliveryDetail ? { deliveryDetail } : {}) });
   });
 
-  app.get<{ Params: z.infer<typeof runIdParamSchema> }>(
-    "/api/runs/:id/compensations",
-    { schema: { params: runIdParamSchema } },
-    async (request, reply) => {
-      const { id } = request.params;
+  app.get("/api/runs/:id/compensations", { schema: { params: runIdParamSchema } }, async (request, reply) => {
+      const { id } = request.params as z.infer<typeof runIdParamSchema>;
       const workspaceId = workspaceIdFrom(request);
       const run = await runsGate.getById(id, workspaceId);
       if (!run) return reply.status(404).send({ error: "run not found" });
@@ -144,14 +138,10 @@ export async function runsRoutes(app: FastifyInstance) {
       }
       const entries = await runsGate.listCompensations(id, workspaceId);
       return reply.send({ runId: id, entries });
-    },
-  );
+  });
 
-  app.post<{ Params: z.infer<typeof runCompParamsSchema> }>(
-    "/api/runs/:id/compensations/:compId/undo",
-    { schema: { params: runCompParamsSchema } },
-    async (request, reply) => {
-      const { id, compId } = request.params;
+  app.post("/api/runs/:id/compensations/:compId/undo", { schema: { params: runCompParamsSchema } }, async (request, reply) => {
+      const { id, compId } = request.params as z.infer<typeof runCompParamsSchema>;
       const workspaceId = workspaceIdFrom(request);
       const run = await runsGate.getById(id, workspaceId);
       if (!run) return reply.status(404).send({ error: "run not found" });
@@ -171,14 +161,10 @@ export async function runsRoutes(app: FastifyInstance) {
         }
       } catch {}
       return reply.send({ runId: id, entries });
-    },
-  );
+  });
 
-  app.get<{ Params: z.infer<typeof runIdParamSchema> }>(
-    "/api/runs/:id",
-    { schema: { params: runIdParamSchema } },
-    async (request, reply) => {
-      const { id } = request.params;
+  app.get("/api/runs/:id", { schema: { params: runIdParamSchema } }, async (request, reply) => {
+      const { id } = request.params as z.infer<typeof runIdParamSchema>;
       const workspaceId = workspaceIdFrom(request);
       const run = await runsGate.getById(id, workspaceId);
       if (!run) return reply.status(404).send({ error: "run not found" });

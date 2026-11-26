@@ -39,6 +39,7 @@ export interface browserPage {
 export interface browserHandle {
   page: browserPage;
   close(): Promise<void>;
+  onClose?(cb: () => void): void;
 }
 
 /** Playwright launch options, kept in-domain so they can be asserted on. */

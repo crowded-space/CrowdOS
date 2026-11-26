@@ -73,6 +73,7 @@ export class CodingRuntime extends BaseRuntime {
   readonly type = 'coding' as const;
 
   async execute(packet: ContextPacket, broker: EventBroker): Promise<RuntimeResult> {
+    const totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     try {
       // Cancellation checkpoint (HM2)
       if (packet.abortSignal?.aborted) {
@@ -176,6 +177,11 @@ export class CodingRuntime extends BaseRuntime {
             { signal: signal ?? packet.abortSignal }
           )
         );
+        if (response.usage) {
+          totalUsage.promptTokens += response.usage.promptTokens ?? 0;
+          totalUsage.completionTokens += response.usage.completionTokens ?? 0;
+          totalUsage.totalTokens += response.usage.totalTokens ?? 0;
+        }
 
         // Read native tool calls from adapter response
         const toolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> =
@@ -504,7 +510,7 @@ export class CodingRuntime extends BaseRuntime {
     } catch (err) {
       console.error('[CodingRuntime] Execution Error:', err);
       await this.kernel.setAgentStatus(broker, packet.agentId, 'idle');
-      return await this.buildFailedResult(packet, err, broker);
+      return await this.buildFailedResult(packet, err, broker, totalUsage);
     }
   }
 }

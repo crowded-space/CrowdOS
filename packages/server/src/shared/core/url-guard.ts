@@ -7,6 +7,7 @@ function isPrivateIpv4(octets: number[]): boolean {
     a === 0 ||
     a === 10 ||
     a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
     (a === 192 && b === 168) ||
     (a === 172 && b >= 16 && b <= 31)
@@ -54,8 +55,11 @@ export function isSafeHttpUrl(rawUrl: string, allowPrivate = false): boolean {
       if (isPrivateIpv4([(high >> 8) & 0xff, high & 0xff, (low >> 8) & 0xff, low & 0xff])) return false;
     }
 
-    // Check IPv6 loopback / unique local / link local
-    if (hostname.startsWith("fc") || hostname.startsWith("fd") || hostname.startsWith("fe80:")) {
+    // Check IPv6 loopback / unique local / link local (IPv6 literals only — never domain names like fdic.gov)
+    if (
+      hostname.includes(":") &&
+      (hostname.startsWith("fc") || hostname.startsWith("fd") || hostname.startsWith("fe80:"))
+    ) {
       return false;
     }
 

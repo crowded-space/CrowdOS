@@ -7,6 +7,7 @@ export class ConversationalRuntime extends BaseRuntime {
 
   async execute(packet: ContextPacket, broker: EventBroker): Promise<RuntimeResult> {
     const runtimeEvents: RuntimeEvent[] = []
+    const totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
 
     try {
       // Cancellation checkpoint (HM2)
@@ -29,6 +30,11 @@ export class ConversationalRuntime extends BaseRuntime {
       runtimeEvents.push(this.kernel.buildEvent('agent:thinking', { agentId: packet.agentId }))
 
       const llmResponse = await this.kernel.callLLM(packet, broker)
+      if (llmResponse.usage) {
+        totalUsage.promptTokens += llmResponse.usage.promptTokens ?? 0
+        totalUsage.completionTokens += llmResponse.usage.completionTokens ?? 0
+        totalUsage.totalTokens += llmResponse.usage.totalTokens ?? 0
+      }
 
       if (llmResponse.thoughts) {
         await this.kernel.persistMessage(
@@ -90,7 +96,7 @@ export class ConversationalRuntime extends BaseRuntime {
     } catch (err) {
       console.error(`[ConversationalRuntime] Error:`, err)
       await this.kernel.setAgentStatus(broker, packet.agentId, 'idle')
-      return await this.buildFailedResult(packet, err, broker)
+      return await this.buildFailedResult(packet, err, broker, totalUsage)
     }
   }
 }

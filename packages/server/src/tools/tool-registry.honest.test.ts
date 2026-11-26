@@ -6,6 +6,7 @@ import { ToolExecutor } from "./tool-executor.js";
 import { toolRegistry } from "./tool-registry.js";
 import { queueGate } from "../queue/queue-gate.js";
 import { EventBroker, setSharedBroker, resetSharedBrokerForTests } from "../event-broker/event-broker-gate.js";
+import * as workspaceGateMod from "../workspace/workspace-gate.js";
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
 import * as databaseMod from "../shared/config/database.js";
 import * as seqMod from "../shared/core/sequence-number.js";
@@ -241,6 +242,96 @@ describe("TOOL-1 · Honest tools — query_database", () => {
       // If we decided to block no-table selects, that's okay as long as not canned
       expect(res.error).toBeDefined();
     }
+  });
+
+  it("SEC-07: blocks SQL comments, WITH CTEs, subqueries, table functions, and disallowed comma-separated FROM targets", async () => {
+    const blockedQueries = [
+      "SELECT * FROM agents -- comment",
+      "SELECT * FROM /* comment */ agents",
+      "WITH leak AS (SELECT * FROM api_keys) SELECT * FROM agents",
+      "SELECT * FROM agents WHERE id IN (WITH x AS (SELECT id FROM channels) SELECT id FROM x)",
+      "SELECT * FROM agents a, api_keys b",
+      "SELECT * FROM channels, users",
+      "SELECT * FROM (SELECT * FROM api_keys) sub",
+      "SELECT * FROM agents JOIN (SELECT * FROM channels) c ON true",
+      "SELECT * FROM LATERAL (SELECT * FROM agents) a",
+      "SELECT * FROM generate_series(1, 5)",
+      "SELECT pg_sleep(1) FROM agents",
+      "SELECT lo_get(1) FROM agents",
+      "SELECT lo_put(1, 0, '') FROM agents",
+      "SELECT lo_import('/etc/passwd') FROM agents",
+      "SELECT lo_export(1, '/tmp/out') FROM agents",
+      "SELECT pg_ls_logdir() FROM agents",
+      "SELECT pg_ls_waldir() FROM agents",
+      "SELECT pg_current_logfile() FROM agents",
+    ];
+    for (const sql of blockedQueries) {
+      clearQueries();
+      const res = await ToolExecutor.execute("agent-probe", "query_database", { sql });
+      expect(res.success, `expected block for: ${sql}`).toBe(false);
+      expect(getHonestQueries()).toEqual([]);
+    }
+  });
+
+  it("SEC-07: allows comma-separated allowlisted tables and enforces SET TRANSACTION READ ONLY", async () => {
+    setFakeRows([{ id: "a1" }]);
+    clearQueries();
+    const res = await ToolExecutor.execute("agent-probe", "query_database", {
+      sql: "SELECT a.id FROM agents a, channels c",
+    });
+    expect(res.success).toBe(true);
+    const queries = getHonestQueries();
+    expect(queries[0]).toBe("SET TRANSACTION READ ONLY");
+    expect(queries[1]).toContain("SET LOCAL statement_timeout");
+  });
+
+  it("SEC-07: routes query_database to workspace-scoped DB when ctx.workspaceId is provided", async () => {
+    const wsQueries: string[] = [];
+    let beginReadOnlyArg: unknown = null;
+    const fakeWsSqlClient = {
+      begin: async (modeOrFn: unknown, maybeFn?: (tx: unknown) => Promise<unknown>) => {
+        beginReadOnlyArg = typeof modeOrFn === "string" ? modeOrFn : null;
+        const fn = (typeof modeOrFn === "function" ? modeOrFn : maybeFn)!;
+        const tx = {
+          unsafe: async (q: string) => {
+            wsQueries.push(q);
+            if (q.includes("__honest_q")) return [{ id: "ws-agent-1" }];
+            return [];
+          },
+        };
+        return fn(tx);
+      },
+    };
+    const wsSpy = vi.spyOn(workspaceGateMod, "getWorkspaceDb").mockResolvedValue({
+      db: {
+        $client: fakeWsSqlClient,
+        query: {
+          agents: {
+            findFirst: async () => ({
+              id: "agent-probe",
+              name: "probe-agent",
+              authorityLevel: 1,
+              isOmniscient: true,
+            }),
+          },
+        },
+      },
+      workspaceId: "ws-isolated-07",
+    } as never);
+
+    const res = await ToolExecutor.execute(
+      "agent-probe",
+      "query_database",
+      { sql: "SELECT id FROM agents" },
+      { workspaceId: "ws-isolated-07", channelId: "ch-1" },
+    );
+
+    expect(wsSpy).toHaveBeenCalledWith("ws-isolated-07");
+    expect(res.success).toBe(true);
+    expect(JSON.parse(res.output)).toEqual([{ id: "ws-agent-1" }]);
+    expect(beginReadOnlyArg).toBe("READ ONLY");
+    expect(wsQueries[0]).toBe("SET TRANSACTION READ ONLY");
+    expect(getHonestQueries()).toEqual([]);
   });
 });
 

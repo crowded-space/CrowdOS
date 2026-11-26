@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { ContextPacket, RuntimeResult, RuntimeEvent } from '../types.js'
 import type { EventBroker } from '../../event-broker/event-broker-gate.js'
 import { BaseRuntime } from './base-runtime.js'
@@ -109,7 +110,7 @@ export class SwarmRuntime extends BaseRuntime {
       })
       const workerExecutor = async (
         task: { id: string; dependsOn: string[]; assigneeTemplate: string; goal?: string; description?: string },
-        _ctx: { packet: ContextPacket; broker: EventBroker; runId: string },
+        workerCtx: { packet: ContextPacket; broker: EventBroker; runId: string; childRunId?: string; abortSignal?: AbortSignal },
       ) => {
         const resolved = swarmGate.resolveWorker(task.assigneeTemplate, candidates, {
           requestingAgent: { id: packet.agentId, name: packet.agentName, authorityLevel: packet.authorityLevel } as AgentProfile,
@@ -122,14 +123,18 @@ export class SwarmRuntime extends BaseRuntime {
         })
 
         const goal = task.goal ?? task.description ?? `Complete subtask ${task.id}`
+        // Isolate per-worker runId so clearToolExpansions(workerPacket.runId) in
+        // AgenticRuntime never wipes a sibling worker's expanded tool schemas.
+        const workerRunId = workerCtx.childRunId ?? randomUUID()
+        const workerAbortSignal = workerCtx.abortSignal ?? workerCtx.packet.abortSignal ?? packet.abortSignal
         const workerPacket = await this.assembler.assemble({
           agent: resolved.agent,
           channelId: packet.channelId,
           workspaceId: packet.workspaceId,
           userInput: goal,
           runtimeType: 'agentic',
-          abortSignal: packet.abortSignal,
-          runId: packet.runId ?? null,
+          abortSignal: workerAbortSignal,
+          runId: workerRunId,
         })
         // A worker gets the full agentic loop: it may need to read a file or run
         // a command to finish a surgical subtask. Its usage is accumulated so
@@ -161,6 +166,23 @@ export class SwarmRuntime extends BaseRuntime {
         workerExecutor,
         abortSignal: packet.abortSignal,
       })
+
+      if (packet.abortSignal?.aborted) {
+        try {
+          await this.kernel.setAgentStatus(broker, packet.agentId, 'idle')
+        } catch (err) {
+          console.warn('[SwarmRuntime] setAgentStatus idle failed:', (err as Error)?.message || err)
+        }
+        return {
+          requestId: packet.requestId,
+          agentId: packet.agentId,
+          channelId: packet.channelId,
+          finalResponse: 'Run cancelled by user.',
+          runtimeEvents,
+          usage,
+          status: 'cancelled',
+        }
+      }
 
       // 4. Aggregate (dedupe/conflict notes, honest partial completed X/Y)
       const tasks = await swarmGate.listByRun(runId)
@@ -305,7 +327,7 @@ export class SwarmRuntime extends BaseRuntime {
       } catch (err) {
         console.warn('[SwarmRuntime] setAgentStatus idle failed after error:', (err as Error)?.message || err)
       }
-      return await this.buildFailedResult(packet, err, broker)
+      return await this.buildFailedResult(packet, err, broker, usage)
     }
   }
 }

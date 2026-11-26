@@ -10,14 +10,34 @@
 export interface ActiveRunEntry {
   controller: AbortController;
   startedAt: number;
+  channelId?: string;
+  agentId?: string;
   /** Audit HIGH-2: run row id bound by the executor once the row is known; null/undefined = not yet bound. */
   runId?: string | null;
 }
 
 export const activeRuns = new Map<string, ActiveRunEntry[]>();
 
+const MAX_RUN_KEY_META = 2000;
+const runKeyMeta = new Map<string, { channelId: string; agentId: string }>();
+
+function splitFallbackKey(key: string): { channelId: string; agentId: string } {
+  const sep = key.indexOf(":");
+  if (sep < 0) return { channelId: key, agentId: "" };
+  return { channelId: key.slice(0, sep), agentId: key.slice(sep + 1) };
+}
+
 export function runKey(channelId: string, agentId: string): string {
-  return `${channelId}:${agentId}`;
+  const key = `${channelId}:${agentId}`;
+  // Bounded FIFO lookup so keys containing `:` (e.g. thread:123, ws-a:agent)
+  // keep exact channelId/agentId attribution without changing runKey()'s return format.
+  if (runKeyMeta.has(key)) runKeyMeta.delete(key);
+  else if (runKeyMeta.size >= MAX_RUN_KEY_META) {
+    const oldest = runKeyMeta.keys().next().value;
+    if (oldest !== undefined) runKeyMeta.delete(oldest);
+  }
+  runKeyMeta.set(key, { channelId, agentId });
+  return key;
 }
 
 /** Raised when a trigger arrives for a channel:agent pair that is already running. */
@@ -30,10 +50,21 @@ export class DuplicateRunError extends Error {
   }
 }
 
-export function beginRun(key: string, agentName: string): ActiveRunEntry {
+export function beginRun(
+  key: string,
+  agentName: string,
+  meta?: { channelId?: string; agentId?: string },
+): ActiveRunEntry {
   const queue = activeRuns.get(key);
   if (queue && queue.length > 0) throw new DuplicateRunError(agentName);
-  const entry: ActiveRunEntry = { controller: new AbortController(), startedAt: Date.now() };
+  const recorded = runKeyMeta.get(key);
+  const fallback = splitFallbackKey(key);
+  const entry: ActiveRunEntry = {
+    controller: new AbortController(),
+    startedAt: Date.now(),
+    channelId: meta?.channelId ?? recorded?.channelId ?? fallback.channelId,
+    agentId: meta?.agentId ?? recorded?.agentId ?? fallback.agentId,
+  };
   activeRuns.set(key, [...(queue ?? []), entry]);
   return entry;
 }
@@ -78,10 +109,12 @@ export function cancelTargets(
 ): Array<{ key: string; entry: ActiveRunEntry }> {
   const targets: Array<{ key: string; entry: ActiveRunEntry }> = [];
   for (const [key, entries] of [...activeRuns.entries()]) {
-    const [runChannel, runAgent] = key.split(":");
-    if (payload.channelId && runChannel !== payload.channelId) continue;
-    if (!payload.runId && payload.agentId && runAgent !== payload.agentId) continue;
     for (const entry of entries) {
+      const fallback = splitFallbackKey(key);
+      const runChannel = entry.channelId ?? fallback.channelId;
+      const runAgent = entry.agentId ?? fallback.agentId;
+      if (payload.channelId && runChannel !== payload.channelId) continue;
+      if (!payload.runId && payload.agentId && runAgent !== payload.agentId) continue;
       if (payload.runId && entry.runId !== payload.runId) continue;
       targets.push({ key, entry });
     }

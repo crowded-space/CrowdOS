@@ -79,8 +79,14 @@ function waitForApprovalDecision(opts: {
   abortSignal?: AbortSignal;
   partialCtx: unknown;
   onPoll?: () => void;
+  agentDb?: unknown;
+  runWithDb?: (db: unknown, fn: () => Promise<ApprovalRow>) => Promise<ApprovalRow>;
 }): Promise<ApprovalRow> {
-  const { pendingId, pendingTtl, startWait, abortSignal, partialCtx, onPoll } = opts;
+  const { pendingId, pendingTtl, startWait, abortSignal, partialCtx, onPoll, agentDb, runWithDb } = opts;
+  const readApproval = (): Promise<ApprovalRow> =>
+    agentDb && runWithDb
+      ? runWithDb(agentDb, () => approvalGate.getById(pendingId))
+      : approvalGate.getById(pendingId);
   let settled = false;
   let off: (() => void) | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -128,7 +134,7 @@ function waitForApprovalDecision(opts: {
             cleanup();
             abortSignal?.removeEventListener('abort', onAbort);
             // Fast path: fetch decided row once
-            approvalGate.getById(pendingId).then(r => resolve(r)).catch(() => resolve(null));
+            readApproval().then(r => resolve(r)).catch(() => resolve(null));
           };
           try {
             const subId = targetBroker.on('approval.decided', undefined, handler as any);
@@ -157,13 +163,13 @@ function waitForApprovalDecision(opts: {
       }
       // ponytail: sweeper-only expiry — executor never writes expire, resolves locally and lets sweeper persist.
       if (Date.now() - startWait > pendingTtl + 2000) {
-        const after = await approvalGate.getById(pendingId).catch(() => null);
+        const after = await readApproval().catch(() => null);
         cleanup();
         abortSignal?.removeEventListener('abort', onAbort);
         resolve(after && after.status !== "pending" ? after : after ? ({ ...after, status: "expired" as const } as ApprovalRow) : null);
         return;
       }
-      const current = await approvalGate.getById(pendingId).catch(() => null);
+      const current = await readApproval().catch(() => null);
       onPoll?.();
       if (!current) {
         cleanup();
@@ -383,12 +389,14 @@ export class ToolExecutor {
       // Local-only calls pass no handle, and resolution degrades through
       // the owning gates without requiring a database.
       const { runWithDb } = await import("../shared/config/database.js");
+      const withAgentDb = <T>(fn: () => Promise<T>): Promise<T> =>
+        agentDb
+          ? (runWithDb as (db: unknown, cb: () => Promise<T>) => Promise<T>)(agentDb, fn)
+          : fn();
       const { skillsGate } = await import("../skills/skills-gate.js");
-      const allowedTools = agentDb
-        ? await (runWithDb as (db: unknown, fn: () => Promise<string[]>) => Promise<string[]>)(agentDb, () =>
-          skillsGate.getResolvedToolsForAgent(agentId, ctxWorkspaceId),
-        )
-        : await skillsGate.getResolvedToolsForAgent(agentId, ctxWorkspaceId);
+      const allowedTools = await withAgentDb(() =>
+        skillsGate.getResolvedToolsForAgent(agentId, ctxWorkspaceId),
+      );
       // SK-008: fallback list is the shared constant (was a 5-id copy
       // missing lock_in/lock_out).
       const { UNIVERSAL_TOOL_IDS } = await import("./tools-gate.js");
@@ -449,6 +457,7 @@ export class ToolExecutor {
           // Reusable grant check — auto-approve without new pending row if a
           // still-valid grant exists for (tool, scopeHash, requester). Audit
           // still logs a new approved row.
+          await withAgentDb(async () => {
           const reusable = await approvalGate.findReusableGrant(toolId, scopeHash, requestedBy);
           if (reusable) {
             try {
@@ -541,6 +550,8 @@ export class ToolExecutor {
               onPoll: () => {
                 approvalWaitPolls += 1;
               },
+              agentDb,
+              runWithDb: runWithDb as unknown as (db: unknown, fn: () => Promise<ApprovalRow>) => Promise<ApprovalRow>,
             });
             try {
               recordTiming("approval.wait_ms", Date.now() - startWait);
@@ -588,6 +599,7 @@ export class ToolExecutor {
               throw new Error(`Safety ASK denied: ${verdict.reason}. ${why} — command "${args.command.slice(0, 120)}" not executed (run ${runId} resumed, tool failed safely)`);
             }
           }
+          });
         }
       } else if (toolId === "execute_safe") {
         if (typeof args?.command !== "string") {
@@ -601,7 +613,7 @@ export class ToolExecutor {
         // 2026-09-26 audit fix: the full fsPolicy (blockPaths/autoAllowPaths) is read here —
         // the one place the policy is resolved — instead of requireApprovalFor alone.
         type FsPolicy = { requireApprovalFor: string[]; autoAllowPaths: string[]; blockPaths: string[] };
-        const fsPolicy: FsPolicy = await (async () => {
+        const fsPolicy: FsPolicy = await withAgentDb(async () => {
           const defaults: FsPolicy = { requireApprovalFor: ["delete", "execute"], autoAllowPaths: [], blockPaths: [] };
           try {
             const chId = (partialCtx as unknown as { channelId?: string })?.channelId;
@@ -635,7 +647,7 @@ export class ToolExecutor {
             }
             return defaults;
           } catch { return defaults; }
-        })();
+        });
         const requiresApprovalFor = fsPolicy.requireApprovalFor;
         const toolOp = toolId === "delete_file" ? "delete" : toolId === "write_file" || toolId === "edit_file" ? "write" : "general";
         const targetPath = String((args as any)?.path ?? "");
@@ -653,7 +665,14 @@ export class ToolExecutor {
                 const e = path.resolve(root, entry);
                 return abs === e || Guard.isInsideRoot(abs, e);
               });
-          } catch {}
+          } catch (rootErr) {
+            // Fail closed when operator-configured blockPaths cannot be checked against a resolved root.
+            if (fsPolicy.blockPaths.length > 0) {
+              throw new Error(
+                `Safety DENY: FS ${toolOp} on "${targetPath}" cannot verify fsPolicy.blockPaths — ${rootErr instanceof Error ? rootErr.message : String(rootErr)}`,
+              );
+            }
+          }
         }
         // blockPaths = hard deny, checked before the approval flow: an operator-blocked
         // path must fail outright, never open a grantable approval request.
@@ -677,6 +696,7 @@ export class ToolExecutor {
           // reusable-grant prefix collisions (see bash path).
           const scopeHash = approvalGate.computeScopeHash(toolId, args as Record<string, unknown>);
           // Try grant lookup (typed gate port — reusable audit mirrors bash path)
+          await withAgentDb(async () => {
           let reusable: Awaited<ReturnType<typeof approvalGate.findReusableGrant>> = null;
           try {
             reusable = await approvalGate.findReusableGrant(toolId, scopeHash, requestedBy);
@@ -751,6 +771,8 @@ export class ToolExecutor {
               startWait,
               abortSignal,
               partialCtx,
+              agentDb,
+              runWithDb: runWithDb as unknown as (db: unknown, fn: () => Promise<ApprovalRow>) => Promise<ApprovalRow>,
             });
             if (abortSignal?.aborted || !decidedRow) {
               try { await runsGate.transition(runId, "running", abortSignal?.aborted ? "approval_cancelled" : "approval_not_found"); } catch (terr: any) { console.warn(`[ToolExecutor] transition to running failed for run ${runId}:`, terr?.message ?? terr); }
@@ -771,6 +793,7 @@ export class ToolExecutor {
               throw new Error(`Safety ASK denied: FS ${toolOp} on "${(args as any).path}" — ${why} (run ${runId} resumed, tool failed safely)`);
             }
           }
+          });
         }
       }
 

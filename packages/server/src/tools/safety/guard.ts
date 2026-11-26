@@ -67,6 +67,8 @@ const DENY_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   { pattern: /\b(authorized_keys|known_hosts)\b/, reason: "SSH credential file access" },
   { pattern: /\bhistory\s+-c\b|\bbash_history\b|\bshred\b/, reason: "Audit/history tampering" },
   { pattern: /\breg\s+add\b|\bschtasks\s+\/create\b|\bat\s+\\\\/i, reason: "Persistence mechanism (registry/scheduled task)" },
+  { pattern: /%[a-z0-9_]+%/i, reason: "Windows environment variable expansion is blocked" },
+  { pattern: /\^/, reason: "Shell caret escape sequence is blocked" },
 ];
 
 const ASK_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
@@ -93,7 +95,12 @@ const ASK_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
 const SENSITIVE_FILE_BLACKLIST = [
   "credentials.json", "package-lock.json", ".git",
   ".npmrc", ".netrc", "id_rsa", "*.pem", "secrets.*",
+  "workspace.json", "api-keys.json",
 ];
+
+// Git flags that override config/repo paths or invoke arbitrary binaries/diff outside repo.
+const GIT_DANGEROUS_FLAG_RE =
+  /^-(?:c\b|c.|C\b|-config|-git-dir|-work-tree|-exec-path|-upload-pack|-no-index)/i;
 
 export class Guard {
   // ponytail: TtlCache FIFO eviction (Map insertion order, O(1)) — old sort-by-timestamp was O(n log n).
@@ -129,17 +136,21 @@ export class Guard {
    */
   static async getWorkspaceDir(customRoot?: string): Promise<string> {
     if (customRoot) {
-      if (await Guard.cachedExists(customRoot)) {
-        return path.resolve(customRoot);
+      if (path.isAbsolute(customRoot)) {
+        if (await Guard.cachedExists(customRoot)) {
+          return path.resolve(customRoot);
+        }
+      } else {
+        const sandboxBase = path.resolve(process.env.WORKSPACE_DIR?.trim() || path.join(process.cwd(), "sandbox"));
+        const sandboxPath = path.resolve(sandboxBase, customRoot);
+        if (
+          sandboxPath !== sandboxBase &&
+          Guard.isInsideRoot(sandboxPath, sandboxBase) &&
+          (await Guard.cachedExists(sandboxPath))
+        ) {
+          return sandboxPath;
+        }
       }
-      const sandboxBase = process.env.WORKSPACE_DIR?.trim() || path.join(process.cwd(), "sandbox");
-      const sandboxPath = path.join(sandboxBase, customRoot);
-      if (await Guard.cachedExists(sandboxPath)) {
-        return path.resolve(sandboxPath);
-      }
-    }
-    if (process.env.WORKSPACE_DIR && (await Guard.cachedExists(process.env.WORKSPACE_DIR))) {
-      return path.resolve(process.env.WORKSPACE_DIR);
     }
     throw new Error(
       `Access Denied: no resolvable workspace root for ${customRoot ? `"${customRoot}"` : "this agent"}. ` +
@@ -344,6 +355,14 @@ export class Guard {
       return null;
     }
 
+    if (base === "git") {
+      const dangerousFlag = args.find((a) => GIT_DANGEROUS_FLAG_RE.test(a));
+      if (dangerousFlag) {
+        return `Git flag (${dangerousFlag}) requires approval`;
+      }
+      return null;
+    }
+
     return null;
   }
 
@@ -355,6 +374,7 @@ export class Guard {
     if (SAFE_BASES.has(base)) return true;
 
     if (base === "git") {
+      if (args.some((a) => GIT_DANGEROUS_FLAG_RE.test(a))) return false;
       const sub = args.find((a) => !a.startsWith("-"))?.toLowerCase();
       return !!sub && GIT_READONLY.has(sub);
     }
@@ -471,16 +491,19 @@ export class Guard {
     for (const segment of Guard.splitSegments(command)) {
       const tokens = Guard.tokenizeCommand(segment);
       if (tokens.length === 0) continue;
-      if (!SAFE_BASES.has(Guard.baseName(tokens[0]))) continue;
+      const base = Guard.baseName(tokens[0]);
+      const isGit = base === "git";
+      if (!SAFE_BASES.has(base) && !isGit) continue;
       for (const raw of tokens.slice(1)) {
-        for (const candidate of Guard.pathLikeArgs(raw)) {
+        if (isGit && raw.startsWith("-")) continue;
+        for (const candidate of Guard.pathLikeArgs(raw, isGit)) {
           await Guard.validatePath(candidate, workspaceRoot); // throws Access Denied
         }
       }
     }
   }
 
-  private static pathLikeArgs(token: string): string[] {
+  private static pathLikeArgs(token: string, isGit = false): string[] {
     if (!token) return [];
     // win32 command switches (`dir /a`, `findstr /i`, `tree /f`) are not paths.
     if (process.platform === "win32" && /^\/[a-zA-Z](:[a-zA-Z0-9._-]+)?$/.test(token)) return [];
@@ -489,9 +512,17 @@ export class Guard {
       const eq = token.indexOf("=");
       return eq > 0 && eq < token.length - 1 ? [token.slice(eq + 1)] : [];
     }
+    const candidates: string[] = [];
     const looksLikePath =
       token.includes("/") || token.includes("\\") || token.includes(".") ||
       token.includes("~") || token.includes(":");
-    return looksLikePath ? [token] : [];
+    if (looksLikePath) candidates.push(token);
+    if (isGit && !token.includes("://")) {
+      const revColon = /^[A-Za-z0-9_.~^@{}-]{2,}:(.+)$/.exec(token);
+      if (revColon && revColon[1]) {
+        candidates.push(...Guard.pathLikeArgs(revColon[1], false));
+      }
+    }
+    return candidates;
   }
 }

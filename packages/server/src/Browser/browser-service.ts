@@ -35,7 +35,11 @@ export async function navigateBrowser(
   }
   return enqueueCommand(workspaceId, async (page) => {
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
-    return { url: page.url(), title: await page.title() };
+    const finalUrl = page.url();
+    if (finalUrl && finalUrl !== "about:blank" && !isSafeHttpUrl(finalUrl)) {
+      throw new Error(`Refusing redirected URL "${finalUrl}": URL failed the http/https safety guard.`);
+    }
+    return { url: finalUrl, title: await page.title() };
   });
 }
 

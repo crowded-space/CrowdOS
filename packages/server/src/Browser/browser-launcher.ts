@@ -4,6 +4,7 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { isSafeHttpUrl } from "../shared/core/url-guard.js";
 import type { browserLaunchOptions, browserLauncher } from "./browser-types.js";
 
 /**
@@ -108,28 +109,45 @@ export function createPlaywrightLauncher(): browserLauncher {
       profileDir,
       buildLaunchOptions(findChromeExecutable()),
     );
-    const page = context.pages()[0] ?? (await context.newPage());
-    // Runs before any page script in every frame: the page must not see the
-    // automation flag, and no Chromium-only switch may be used for it.
-    await context.addInitScript(HIDE_WEBDRIVER_SCRIPT);
-    // Explicit adapter: Playwright exposes `page.mouse`/`page.keyboard`, while
-    // browserPage names the two takeover verbs directly so fakes stay tiny.
-    return {
-      page: {
-        goto: (url, opts) => page.goto(url, opts),
-        screenshot: (opts) => page.screenshot(opts),
-        click: (selector, opts) => page.click(selector, opts),
-        fill: (selector, value) => page.fill(selector, value),
-        mouseClick: (x, y) => page.mouse.click(x, y),
-        keyboardType: (text) => page.keyboard.type(text),
-        innerText: (selector) => page.innerText(selector),
-        waitForSelector: (selector, opts) => page.waitForSelector(selector, opts ?? {}),
-        waitForLoadState: (state, opts) => page.waitForLoadState(state, opts),
-        title: () => page.title(),
-        url: () => page.url(),
-      },
-      close: () => context.close(),
-    };
+    try {
+      const page = context.pages()[0] ?? (await context.newPage());
+      // Runs before any page script in every frame: the page must not see the
+      // automation flag, and no Chromium-only switch may be used for it.
+      await context.addInitScript(HIDE_WEBDRIVER_SCRIPT);
+      // SEC-04: enforce URL safety on every navigation, redirect, and subresource.
+      await context.route("**/*", async (route) => {
+        const reqUrl = route.request().url();
+        if (!isSafeHttpUrl(reqUrl)) {
+          await route.abort().catch(() => undefined);
+          return;
+        }
+        await route.continue().catch(() => undefined);
+      });
+      // Explicit adapter: Playwright exposes `page.mouse`/`page.keyboard`, while
+      // browserPage names the two takeover verbs directly so fakes stay tiny.
+      return {
+        page: {
+          goto: (url, opts) => page.goto(url, opts),
+          screenshot: (opts) => page.screenshot(opts),
+          click: (selector, opts) => page.click(selector, opts),
+          fill: (selector, value) => page.fill(selector, value),
+          mouseClick: (x, y) => page.mouse.click(x, y),
+          keyboardType: (text) => page.keyboard.type(text),
+          innerText: (selector) => page.innerText(selector),
+          waitForSelector: (selector, opts) => page.waitForSelector(selector, opts ?? {}),
+          waitForLoadState: (state, opts) => page.waitForLoadState(state, opts),
+          title: () => page.title(),
+          url: () => page.url(),
+        },
+        close: () => context.close(),
+        onClose: (cb) => {
+          context.on("close", cb);
+        },
+      };
+    } catch (err) {
+      await Promise.resolve(context.close()).catch(() => undefined);
+      throw err;
+    }
   };
 }
 

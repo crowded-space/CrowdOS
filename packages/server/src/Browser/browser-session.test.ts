@@ -9,6 +9,7 @@ import {
   closeAllSessions,
   closeWorkspaceSession,
   enqueueCommand,
+  enqueueIfOpen,
   resetBrowserSessionsForTests,
   resolveBrowserProfileDir,
 } from "./browser-session.js";
@@ -214,5 +215,32 @@ describe("browser session close", () => {
     await expect(closeAllSessions()).resolves.toBeUndefined();
     // A later command must open a fresh session, proving the map was cleared.
     await expect(enqueueCommand("ws-good", async (page) => page.title())).resolves.toBe("Fake");
+  });
+
+  it("BUG-15: clears session.handle when browser context fires close event and relaunches on next command", async () => {
+    let launches = 0;
+    let triggerClose: (() => void) | null = null;
+    setBrowserLauncherForTests(async () => {
+      launches += 1;
+      const page = fakePage({ title: async () => `Launch-${launches}` });
+      return {
+        page,
+        close: async () => {},
+        onClose: (cb) => {
+          triggerClose = cb;
+        },
+      };
+    });
+
+    await expect(enqueueCommand("ws-ctx-close", async (p) => p.title())).resolves.toBe("Launch-1");
+    expect(triggerClose).not.toBeNull();
+
+    // External close (user closes browser window) clears session.handle
+    triggerClose!();
+    await expect(enqueueIfOpen("ws-ctx-close", async (p) => p.title())).resolves.toBeNull();
+
+    // Subsequent enqueueCommand lazily opens a fresh handle instead of reusing dead one
+    await expect(enqueueCommand("ws-ctx-close", async (p) => p.title())).resolves.toBe("Launch-2");
+    expect(launches).toBe(2);
   });
 });

@@ -118,6 +118,18 @@ describe("navigateBrowser", () => {
     expect(captured!.url).toBe("https://example.com/start");
     expect(captured!.opts).toEqual({ waitUntil: "domcontentloaded", timeout: 30000 });
   });
+
+  it("SEC-04: rejects when a server redirect lands on an unsafe internal/CGNAT URL", async () => {
+    setBrowserLauncherForTests(async () => ({
+      page: fakePage({
+        goto: async () => null,
+        url: () => "http://100.64.0.5/internal-admin",
+      }),
+      close: async () => {},
+    }));
+
+    await expect(navigateBrowser(WS, "https://example.com/redirector")).rejects.toThrow(/guard|blocked/i);
+  });
 });
 
 describe("screenshotBrowser", () => {

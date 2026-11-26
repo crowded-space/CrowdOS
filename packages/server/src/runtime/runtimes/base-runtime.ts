@@ -95,8 +95,14 @@ export abstract class BaseRuntime implements IRuntime {
   protected async buildFailedResult(
     packet: ContextPacket,
     error: unknown,
-    broker?: EventBroker
+    broker?: EventBroker,
+    totalUsage?: { promptTokens: number; completionTokens: number; totalTokens: number }
   ): Promise<RuntimeResult> {
+    const usage = {
+      promptTokens: totalUsage?.promptTokens ?? 0,
+      completionTokens: totalUsage?.completionTokens ?? 0,
+      totalTokens: totalUsage?.totalTokens ?? 0,
+    }
     // User-initiated cancellation is not a failure — report cleanly, persist nothing.
     // Typed errors first (CAN-1); string fallback retained for unknown shapes
     // (e.g. pi-core loop errors that only carry a message).
@@ -114,7 +120,7 @@ export abstract class BaseRuntime implements IRuntime {
         runtimeEvents: [
           this.kernel.buildEvent('agent:status', { agentId: packet.agentId, status: 'idle' }),
         ],
-        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        usage,
         status: 'cancelled',
       }
     }
@@ -143,7 +149,7 @@ export abstract class BaseRuntime implements IRuntime {
       runtimeEvents: [
         this.kernel.buildEvent('agent:status', { agentId: packet.agentId, status: 'idle' }),
       ],
-      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      usage,
       status: 'failed',
     }
   }

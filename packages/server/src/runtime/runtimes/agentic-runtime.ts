@@ -29,6 +29,7 @@ export class AgenticRuntime extends BaseRuntime {
     const completedIds = new Set(resumeContext?.completedCallIds ?? [])
     const runtimeEvents: RuntimeEvent[] = []
     const toolCallRecords: ToolCallRecord[] = []
+    const totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
 
     try {
       // PERF-3 rollback switch: PER_ITERATION_BUDGET=false restores the legacy
@@ -41,7 +42,6 @@ export class AgenticRuntime extends BaseRuntime {
       let iteration = 0
       let finalResponse = ''
       let lastThoughts: string | undefined
-      let totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
 
       // Keep a local copy of message history to append tool execution outcomes
       const localHistory: HistoryMessage[] = [...packet.history]
@@ -322,7 +322,7 @@ export class AgenticRuntime extends BaseRuntime {
     } catch (err) {
       console.error(`[AgenticRuntime] Error:`, err)
       await this.kernel.setAgentStatus(broker, packet.agentId, 'idle')
-      return await this.buildFailedResult(packet, err, broker)
+      return await this.buildFailedResult(packet, err, broker, totalUsage)
     } finally {
       // §21: a finished run’s expansions are no longer reachable, so drop them
       // rather than letting the registry grow one entry per run forever.

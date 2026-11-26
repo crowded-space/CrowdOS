@@ -44,7 +44,9 @@ function fakeContext() {
       pages: () => [page],
       newPage: async () => page,
       addInitScript: vi.fn(),
-      close: vi.fn(),
+      route: vi.fn().mockResolvedValue(undefined),
+      on: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
     },
   };
 }
@@ -122,5 +124,76 @@ describe("createPlaywrightLauncher", () => {
     expect(options.chromiumSandbox).toBe(Boolean(findChromeExecutable()));
     // The page must not see the automation flag: injected into every frame.
     expect(context.addInitScript).toHaveBeenCalledTimes(1);
+    expect(context.route).toHaveBeenCalledWith("**/*", expect.any(Function));
+  });
+
+  it("closes context if newPage() or addInitScript() throws", async () => {
+    const base1 = fakeContext();
+    base1.context.pages = () => [];
+    base1.context.newPage = vi.fn().mockRejectedValue(new Error("newPage boom"));
+    h.launchPersistentContext.mockResolvedValueOnce(base1.context);
+
+    await expect(createPlaywrightLauncher()("/tmp/profile-1")).rejects.toThrow("newPage boom");
+    expect(base1.context.close).toHaveBeenCalledTimes(1);
+
+    const base2 = fakeContext();
+    base2.context.addInitScript = vi.fn().mockRejectedValue(new Error("initScript boom"));
+    h.launchPersistentContext.mockResolvedValueOnce(base2.context);
+
+    await expect(createPlaywrightLauncher()("/tmp/profile-2")).rejects.toThrow("initScript boom");
+    expect(base2.context.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("installs context.route SSRF guard aborting unsafe redirects/subresources", async () => {
+    const { context } = fakeContext();
+    let routeHandler!: (route: any) => Promise<void>;
+    context.route = vi.fn(async (_pattern: string, fn: (route: any) => Promise<void>) => {
+      routeHandler = fn;
+    });
+    h.launchPersistentContext.mockResolvedValueOnce(context);
+
+    await createPlaywrightLauncher()("/tmp/profile-ssrf");
+    expect(routeHandler).toBeTypeOf("function");
+
+    const unsafeUrls = [
+      "http://127.0.0.1/admin",
+      "http://100.64.0.1/internal",
+      "http://169.254.169.254/latest/meta-data",
+      "file:///etc/passwd",
+      "http://[fd00::1]/secret",
+    ];
+    for (const url of unsafeUrls) {
+      const abort = vi.fn().mockResolvedValue(undefined);
+      const cont = vi.fn().mockResolvedValue(undefined);
+      await routeHandler({ request: () => ({ url: () => url }), abort, continue: cont });
+      expect(abort).toHaveBeenCalledTimes(1);
+      expect(cont).not.toHaveBeenCalled();
+    }
+
+    const abortSafe = vi.fn().mockResolvedValue(undefined);
+    const contSafe = vi.fn().mockResolvedValue(undefined);
+    await routeHandler({
+      request: () => ({ url: () => "https://fdic.gov/api" }),
+      abort: abortSafe,
+      continue: contSafe,
+    });
+    expect(contSafe).toHaveBeenCalledTimes(1);
+    expect(abortSafe).not.toHaveBeenCalled();
+  });
+
+  it("wires handle.onClose to context.on('close')", async () => {
+    const { context } = fakeContext();
+    const listeners = new Map<string, () => void>();
+    context.on = vi.fn((event: string, cb: () => void) => {
+      listeners.set(event, cb);
+    });
+    h.launchPersistentContext.mockResolvedValueOnce(context);
+
+    const handle = await createPlaywrightLauncher()("/tmp/profile-close");
+    const closed = vi.fn();
+    handle.onClose?.(closed);
+    expect(context.on).toHaveBeenCalledWith("close", closed);
+    listeners.get("close")?.();
+    expect(closed).toHaveBeenCalledTimes(1);
   });
 });

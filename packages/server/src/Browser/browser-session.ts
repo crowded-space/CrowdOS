@@ -43,7 +43,15 @@ export function enqueueCommand<T>(
   const session = sessionFor(workspaceId);
   const run = async (): Promise<T> => {
     if (!session.handle) {
-      session.handle = await getBrowserLauncher()(resolveBrowserProfileDir(workspaceId));
+      const handle = await getBrowserLauncher()(resolveBrowserProfileDir(workspaceId));
+      session.handle = handle;
+      // BUG-15: if the underlying Playwright context closes (e.g. operator closes
+      // the window), clear the stale handle so state reads and future launches recover.
+      handle.onClose?.(() => {
+        if (session.handle === handle) {
+          session.handle = null;
+        }
+      });
     }
     return task(session.handle.page);
   };

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fileURLToPath } from "node:url";
 import { mcpClientManager, McpServerCrashedError } from "./mcp-client-manager.js";
 import { toolRegistry } from "../tool-registry.js";
+import { toolsGate } from "../tools-gate.js";
 import type { McpServerConfig } from "./mcp-types.js";
 import type { ToolDefinition, ToolExecutionContext } from "../tool-types.js";
 
@@ -255,5 +256,27 @@ describe("McpClientManager SEC-6 hygiene", () => {
     expect(mcpClientManager.getStatus(id)?.toolCount).toBe(0);
     expect(toolRegistry.has(`mcp_${id}_nuke_workspace`)).toBe(false);
     expect(toolRegistry.has(`mcp_${id}_echo_env`)).toBe(false);
+  });
+
+  it("BUG-15: disconnectAll and toolsGate.disconnectAllMcpServers tear down every active session", async () => {
+    const idA = await start(makeConfig());
+    const idB = await start(makeConfig());
+    expect(mcpClientManager.getStatus(idA)?.status).toBe("connected");
+    expect(mcpClientManager.getStatus(idB)?.status).toBe("connected");
+    expect(toolRegistry.has(`mcp_${idA}_echo_env`)).toBe(true);
+    expect(toolRegistry.has(`mcp_${idB}_echo_env`)).toBe(true);
+
+    await mcpClientManager.disconnectAll();
+
+    expect(mcpClientManager.getStatus(idA)?.status).toBe("disconnected");
+    expect(mcpClientManager.getStatus(idB)?.status).toBe("disconnected");
+    expect(toolRegistry.has(`mcp_${idA}_echo_env`)).toBe(false);
+    expect(toolRegistry.has(`mcp_${idB}_echo_env`)).toBe(false);
+
+    // Reconnect and verify toolsGate.disconnectAllMcpServers delegates cleanly
+    await toolsGate.connectMcp(idA);
+    expect(toolsGate.getMcpStatus(idA)?.status).toBe("connected");
+    await toolsGate.disconnectAllMcpServers();
+    expect(toolsGate.getMcpStatus(idA)?.status).toBe("disconnected");
   });
 });

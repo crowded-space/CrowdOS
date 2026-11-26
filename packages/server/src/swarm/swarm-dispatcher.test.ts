@@ -1,7 +1,9 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { swarmGate } from './swarm-gate.js';
+import { swarmLeases } from './swarm-dispatcher.js';
 import { resetSwarmForTests } from './swarm-repository.js';
 import { EventBroker } from '../event-broker/event-broker-gate.js';
+import * as heartbeat from '../shared/core/agent-heartbeat.js';
 import type { ContextPacket } from '../runtime/types.js';
 
 describe('swarmDispatcher DAG respects dependsOn', () => {
@@ -136,11 +138,9 @@ describe('swarmDispatcher DAG respects dependsOn', () => {
     expect(t2?.outputRef).toMatch(/^blocked:/);
   });
 
-  it('lease ownership survives overlapping same-agent dispatches (CRITICAL-2)', async () => {
-    const g = globalThis as { __swarmLeaseCleanup?: { agentId: string; cleanup: () => void } };
-    // read through a closure: defeats TS narrowing after `delete`
-    const getLease = () => g.__swarmLeaseCleanup;
-    delete g.__swarmLeaseCleanup;
+  it('swarmLeases tracks overlapping same-agent dispatches via refcount without global singleton (CRITICAL-2)', async () => {
+    swarmLeases.clear();
+    const idleSpy = vi.spyOn(heartbeat, 'markAgentIdle');
     const settle = (ms = 20) => new Promise((r) => setTimeout(r, ms));
     let release1!: () => void;
     let release2!: () => void;
@@ -151,35 +151,84 @@ describe('swarmDispatcher DAG respects dependsOn', () => {
       fallbackUsed: false,
     };
 
-    const d1 = swarmGate.dispatch({
-      plan, runId: 'run-lease-1', packet, broker,
-      workerExecutor: async () => { await done1; return 'one'; },
+    try {
+      const d1 = swarmGate.dispatch({
+        plan, runId: 'run-lease-1', packet, broker,
+        workerExecutor: async () => { await done1; return 'one'; },
+      });
+      await settle();
+      expect(swarmLeases.has('run-lease-1:agent-1')).toBe(true);
+      expect(swarmLeases.size).toBe(1);
+
+      const d2 = swarmGate.dispatch({
+        plan, runId: 'run-lease-2', packet, broker,
+        workerExecutor: async () => { await done2; return 'two'; },
+      });
+      await settle();
+      expect(swarmLeases.has('run-lease-1:agent-1')).toBe(true);
+      expect(swarmLeases.has('run-lease-2:agent-1')).toBe(true);
+      expect(swarmLeases.size).toBe(2);
+
+      release1();
+      await d1;
+      // First dispatch finishing must not mark agent-1 idle while d2 still holds a lease.
+      expect(swarmLeases.has('run-lease-1:agent-1')).toBe(false);
+      expect(swarmLeases.has('run-lease-2:agent-1')).toBe(true);
+      expect(idleSpy).not.toHaveBeenCalledWith('agent-1');
+
+      release2();
+      await d2;
+      expect(swarmLeases.size).toBe(0);
+      expect(idleSpy).toHaveBeenCalledWith('agent-1');
+    } finally {
+      idleSpy.mockRestore();
+    }
+  });
+
+  it('passes distinct childRunId per worker and aborts per-worker signal on withTimeout expiry (BUG-08)', async () => {
+    const plan = {
+      tasks: [
+        { id: 'fast', dependsOn: [], assigneeTemplate: 'agent-1', goal: 'fast' },
+        { id: 'slow', dependsOn: [], assigneeTemplate: 'agent-1', goal: 'slow' },
+      ],
+      fallbackUsed: false,
+    };
+    const seenChildRunIds = new Map<string, string | undefined>();
+    const signalAborted = new Map<string, boolean>();
+    let fastDone = false;
+
+    const results = await swarmGate.dispatch({
+      plan,
+      runId: 'run-timeout-abort',
+      packet,
+      broker,
+      taskTimeoutMs: 40,
+      workerExecutor: async (task, ctx) => {
+        seenChildRunIds.set(task.id, ctx.childRunId);
+        if (task.id === 'fast') {
+          fastDone = true;
+          return 'fast-ok';
+        }
+        await new Promise<void>((_, reject) => {
+          ctx.abortSignal?.addEventListener(
+            'abort',
+            () => {
+              signalAborted.set(task.id, true);
+              reject(new Error('worker observed abort'));
+            },
+            { once: true },
+          );
+        });
+        return 'unreachable';
+      },
     });
-    await settle();
-    expect(getLease()?.agentId).toBe('agent-1');
-    const lease1 = getLease()!;
 
-    const d2 = swarmGate.dispatch({
-      plan, runId: 'run-lease-2', packet, broker,
-      workerExecutor: async () => { await done2; return 'two'; },
-    });
-    await settle();
-    const lease2 = getLease();
-    // Same agent overlapping: the second dispatch takes ownership WITHOUT
-    // releasing the agent (a same-agent prev cleanup would hand the live
-    // agent to the orphan sweeper mid-flight).
-    expect(lease2).toBeTruthy();
-    expect(lease2).not.toBe(lease1);
-    expect(lease2!.agentId).toBe('agent-1');
-
-    release1();
-    await d1;
-    // First dispatch finishing must not idle an agent the second still uses.
-    expect(getLease()).toBe(lease2);
-
-    release2();
-    await d2;
-    // Only after the owner finishes does the agent go idle.
-    expect(getLease()).toBeUndefined();
+    expect(fastDone).toBe(true);
+    expect(seenChildRunIds.get('fast')).toBeTruthy();
+    expect(seenChildRunIds.get('slow')).toBeTruthy();
+    expect(seenChildRunIds.get('fast')).not.toBe(seenChildRunIds.get('slow'));
+    expect(signalAborted.get('slow')).toBe(true);
+    expect(results.get('fast')?.status).toBe('completed');
+    expect(results.get('slow')?.status).toBe('failed');
   });
 });

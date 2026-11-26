@@ -41,6 +41,7 @@ export const toolsGate = {
     ToolExecutor.executeBatch(agentId, calls, ctx),
   connectMcp: (serverId: string) => mcpClientManager.connect(serverId),
   disconnectMcp: (serverId: string) => mcpClientManager.disconnect(serverId),
+  disconnectAllMcpServers: () => mcpClientManager.disconnectAll(),
   getMcpStatus: (serverId: string) => mcpClientManager.getStatus(serverId),
   listMcpStatuses: () => mcpClientManager.listStatuses(),
   registerMcpServer: (config: McpServerConfig) => mcpClientManager.registerServer(config),

@@ -39,31 +39,95 @@ const QUERY_BLOCKED_RE =
 // `WHERE name = pg_read_file(…)`. Blocked regardless of how harmless the
 // statement's shape looks.
 const QUERY_FUNC_BLOCKED_RE =
-  /\b(pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|pg_logdir_error|lo_import|lo_export|dblink(?:_\w+)?|query_to_xml\w*|current_setting|set_config|pg_terminate_backend|pg_cancel_backend)\b/i;
+  /\b(pg_read_file|pg_read_binary_file|pg_ls_dir|pg_ls_logdir|pg_ls_waldir|pg_current_logfile|pg_stat_file|pg_logdir_error|pg_sleep|lo_get|lo_put|lo_import|lo_export|dblink(?:_\w+)?|query_to_xml\w*|current_setting|set_config|pg_terminate_backend|pg_cancel_backend)\b/i;
 
-function extractTableNames(sql: string): string[] {
+const SQL_CLAUSE_STOP_RE =
+  /^(?:where|group|having|order|limit|offset|fetch|union|intersect|except|for|window|inner|left|right|full|cross|natural|join|on|using)\b/i;
+
+function maskSingleQuotedStrings(rawSql: string): string {
+  if (/\$\$|\$[A-Za-z_]\w*\$/.test(rawSql)) {
+    throw new Error("Dollar-quoted strings are not allowed in read-only queries.");
+  }
+  if (/\bE'/i.test(rawSql)) {
+    throw new Error("Escape string literals (E'...') are not allowed in read-only queries.");
+  }
+  const masked = rawSql.replace(/'(?:[^']|'')*'/g, "''");
+  if (masked.replace(/''/g, "").includes("'")) {
+    throw new Error("Invalid SQL: unterminated string literal.");
+  }
+  return masked;
+}
+
+function extractTableNames(maskedSql: string): string[] {
   const out: string[] = [];
-  // Robust FROM/JOIN table extraction handling schema-qualified, quoted, and
-  // comma-separated lists (e.g., FROM agents, secret_table or JOIN ...).
-  // We scan for each FROM/JOIN keyword and then capture the leading table list.
+  // Strict FROM/JOIN parser: handles schema-qualified, quoted, aliased, and
+  // comma-separated lists (e.g. `FROM agents a, api_keys b`), while rejecting
+  // subqueries `(SELECT ...)` and table-valued functions in FROM/JOIN.
   const clauseRe = /\b(?:from|join)\b/gi;
   let m: RegExpExecArray | null;
-  while ((m = clauseRe.exec(sql))) {
-    const start = m.index + m[0].length;
-    const rest = sql.slice(start);
-    const tableListMatch = rest.match(
-      /^\s*((?:"[^"]+"|'[^']+'|[\w$]+)(?:\s*\.\s*(?:"[^"]+"|'[^']+'|[\w$]+))?(\s*,\s*(?:"[^"]+"|'[^']+'|[\w$]+)(?:\s*\.\s*(?:"[^"]+"|'[^']+'|[\w$]+))?)*)/i,
-    );
-    if (!tableListMatch) continue;
-    const listStr = tableListMatch[0];
-    const parts = listStr.split(",").map((s) => s.trim()).filter(Boolean);
-    for (let part of parts) {
-      const firstToken = part.split(/\s+/)[0];
-      const segments = firstToken.split(".").map((s) => s.replace(/^["']|["']$/g, ""));
-      const base = segments[segments.length - 1];
-      if (base) out.push(base);
+  while ((m = clauseRe.exec(maskedSql))) {
+    let pos = m.index + m[0].length;
+    for (;;) {
+      while (pos < maskedSql.length && /\s/.test(maskedSql[pos])) pos++;
+      const rest = maskedSql.slice(pos);
+      if (!rest || rest[0] === "(") {
+        throw new Error("Subqueries in FROM/JOIN are not allowed.");
+      }
+      if (/^lateral\b/i.test(rest)) {
+        throw new Error("LATERAL expressions in FROM/JOIN are not allowed.");
+      }
+      if (/^only\b/i.test(rest)) {
+        throw new Error("ONLY keyword in FROM/JOIN is not allowed.");
+      }
+      const identMatch = rest.match(
+        /^((?:"[^"]+"|[\w$]+)(?:\s*\.\s*(?:"[^"]+"|[\w$]+))?)/,
+      );
+      if (!identMatch) {
+        throw new Error("Unrecognized table expression in FROM/JOIN.");
+      }
+      const rawIdent = identMatch[1];
+      pos += identMatch[0].length;
+
+      const afterIdentRaw = maskedSql.slice(pos);
+      const wsLen = afterIdentRaw.match(/^\s*/)?.[0].length ?? 0;
+      if (afterIdentRaw[wsLen] === "(") {
+        throw new Error(`Table functions in FROM/JOIN are not allowed: "${rawIdent}".`);
+      }
+
+      const segments = rawIdent.split(".").map((s) => s.trim().replace(/^"|"$/g, ""));
+      const base = segments[segments.length - 1]?.toLowerCase() ?? "";
+      if (!base || !QUERY_ALLOWED_TABLES.has(base)) {
+        throw new Error(
+          `Table not allowed: "${rawIdent}" — allowed: ${Array.from(QUERY_ALLOWED_TABLES).join(", ")}`,
+        );
+      }
+      out.push(base);
+
+      // Consume optional `[AS] alias` without eating a trailing SQL clause keyword.
+      const afterIdent = maskedSql.slice(pos);
+      const asAliasMatch = afterIdent.match(/^\s+as\s+(?:"[^"]+"|[\w$]+)/i);
+      if (asAliasMatch) {
+        pos += asAliasMatch[0].length;
+      } else {
+        const bareAliasMatch = afterIdent.match(/^\s+("[^"]+"|[\w$]+)/);
+        if (bareAliasMatch && !SQL_CLAUSE_STOP_RE.test(bareAliasMatch[1])) {
+          pos += bareAliasMatch[0].length;
+        }
+      }
+
+      while (pos < maskedSql.length && /\s/.test(maskedSql[pos])) pos++;
+      if (pos >= maskedSql.length) break;
+      if (maskedSql[pos] === ",") {
+        pos += 1;
+        continue;
+      }
+      const tail = maskedSql.slice(pos);
+      if (tail[0] === ")" || SQL_CLAUSE_STOP_RE.test(tail)) {
+        break;
+      }
+      throw new Error(`Unexpected token after table "${rawIdent}" in FROM/JOIN.`);
     }
-    clauseRe.lastIndex = start + tableListMatch[0].length;
+    clauseRe.lastIndex = pos;
   }
   return out;
 }
@@ -493,13 +557,24 @@ export class ToolRegistry {
         },
         dangerLevel: "moderate",
         authLevelRequired: 1,
-        handler: async (args) => {
+        handler: async (args, ctx) => {
           const rawInput = String(args?.sql ?? "").trim();
           try {
             if (!rawInput) throw new Error("SQL is required.");
-            // Only SELECT/WITH allowed
-            if (!/^\s*(select|with)\b/i.test(rawInput)) {
-              throw new Error("Only SELECT/WITH queries are allowed — mutation blocked.");
+            // Reject SQL comments before anything else (-- or /*)
+            if (/--|\/\*/.test(rawInput)) {
+              throw new Error("SQL comments (-- and /* */) are not allowed in read-only queries.");
+            }
+            // Only SELECT allowed (WITH CTEs rejected explicitly)
+            if (/^\s*with\b/i.test(rawInput)) {
+              throw new Error("Only SELECT queries are allowed — WITH CTEs are not allowed.");
+            }
+            if (!/^\s*select\b/i.test(rawInput)) {
+              throw new Error("Only SELECT queries are allowed — mutation blocked.");
+            }
+            const masked = maskSingleQuotedStrings(rawInput);
+            if (/\bwith\b/i.test(masked)) {
+              throw new Error("Only SELECT queries are allowed — WITH CTEs are not allowed.");
             }
             // Mutation blocklist (word-boundary, case-insensitive)
             if (QUERY_BLOCKED_RE.test(rawInput)) {
@@ -510,39 +585,77 @@ export class ToolRegistry {
               throw new Error("Blocked function: file read/export, DB-link, and config-exfil primitives are not allowed in read-only queries.");
             }
             // Block multiple statements (semicolon followed by content)
-            if (hasMultipleStatements(rawInput)) {
+            if (hasMultipleStatements(masked)) {
               throw new Error("Multiple statements not allowed.");
             }
             // Allowlist check — every FROM/JOIN target must be in allowed set.
-            // SELECT without FROM/JOIN (e.g. SELECT version(), pg_sleep()) has
-            // no targets but is not harmless — require at least one allowlisted table.
-            const targets = extractTableNames(rawInput);
-            if (/^\s*select\b/i.test(rawInput) && targets.length === 0) {
+            const targets = extractTableNames(stripTrailingSemicolons(masked));
+            if (targets.length === 0) {
               throw new Error("SELECT requires at least one allowlisted table (bare SELECT blocked).");
-            }
-            for (const t of targets) {
-              const base = t.split(".").pop()!.replace(/"/g, "").replace(/'/g, "").toLowerCase();
-              if (base && !QUERY_ALLOWED_TABLES.has(base)) {
-                throw new Error(
-                  `Table not allowed: "${t}" — allowed: ${Array.from(QUERY_ALLOWED_TABLES).join(", ")}`,
-                );
-              }
             }
             // Build capped query: outer LIMIT 100 guarantees row cap regardless
             // of inner LIMIT; statement_timeout is enforced via SET LOCAL.
             const inner = stripTrailingSemicolons(rawInput);
             const capped = `SELECT * FROM (${inner}) AS __honest_q LIMIT 100`;
-            // Pooled connection via postgres.js — statement_timeout 5s
-            const { getSqlClient } = await import("../shared/config/database.js");
-            const sqlClient = getSqlClient();
+            // Resolve workspace-scoped DB when ctx?.workspaceId is set instead of
+            // routing every tenant through the global pool.
+            const wsId = ctx?.workspaceId;
+            let sqlClient: { begin?: (...args: any[]) => Promise<unknown> } | null = null;
+            let drizzleDb: { transaction?: (fn: (tx: any) => Promise<unknown>) => Promise<unknown> } | null = null;
+            if (wsId) {
+              let noDb = false;
+              try {
+                const { getWorkspaceDb } = await import("../workspace/workspace-gate.js");
+                const resolved = await getWorkspaceDb(wsId);
+                if (resolved?.db) {
+                  const client = (resolved.db as unknown as { $client?: unknown }).$client;
+                  if (client && typeof (client as { begin?: unknown }).begin === "function") {
+                    sqlClient = client as { begin: (...args: any[]) => Promise<unknown> };
+                  } else {
+                    drizzleDb = resolved.db as unknown as { transaction: (fn: (tx: any) => Promise<unknown>) => Promise<unknown> };
+                  }
+                }
+              } catch (err: unknown) {
+                const code = (err as { code?: unknown })?.code;
+                if (code !== "NO_DATABASE") throw err;
+                noDb = true;
+                if (wsId !== "default") throw err;
+                const { getWorkspaceRecord } = await import("../workspace/workspace-gate.js").catch(() => ({ getWorkspaceRecord: null }));
+                const rec = getWorkspaceRecord ? await getWorkspaceRecord(wsId).catch(() => null) : null;
+                if (rec) throw err;
+              }
+              if (noDb && !sqlClient && !drizzleDb) {
+                const { getSqlClient } = await import("../shared/config/database.js");
+                sqlClient = getSqlClient();
+              }
+            } else {
+              const { getSqlClient } = await import("../shared/config/database.js");
+              sqlClient = getSqlClient();
+            }
+
             let rows: unknown[];
             try {
-              rows = (await (sqlClient as unknown as { begin: (fn: (tx: unknown) => Promise<unknown>) => Promise<unknown> }).begin(async (tx: unknown) => {
-                const unsafe = (tx as { unsafe: (q: string) => Promise<unknown> }).unsafe;
-                await unsafe(`SET LOCAL statement_timeout = '5s'`);
-                const result = await unsafe(capped);
-                return result as unknown[];
-              })) as unknown[];
+              if (sqlClient?.begin) {
+                const runBegin = async (tx: unknown): Promise<unknown[]> => {
+                  const unsafe = (tx as { unsafe: (q: string) => Promise<unknown> }).unsafe;
+                  await unsafe("SET TRANSACTION READ ONLY");
+                  await unsafe("SET LOCAL statement_timeout = '5s'");
+                  const result = await unsafe(capped);
+                  return result as unknown[];
+                };
+                rows = (await (sqlClient.begin.length >= 2
+                  ? sqlClient.begin("READ ONLY", runBegin)
+                  : sqlClient.begin(runBegin))) as unknown[];
+              } else if (drizzleDb?.transaction) {
+                rows = (await drizzleDb.transaction(async (tx: { execute: (q: unknown) => Promise<unknown> }) => {
+                  await tx.execute(sql.raw("SET TRANSACTION READ ONLY"));
+                  await tx.execute(sql.raw("SET LOCAL statement_timeout = '5s'"));
+                  const result = await tx.execute(sql.raw(capped));
+                  return result as unknown[];
+                })) as unknown[];
+              } else {
+                throw new Error("Workspace database handle does not support read-only transactions.");
+              }
             } catch (e: unknown) {
               const msg = e instanceof Error ? e.message : String(e);
               // Postgres statement_timeout shows as "canceling statement due to statement timeout"
@@ -1152,7 +1265,7 @@ export class ToolRegistry {
             const { skillsGate: skills } = await import("../skills/skills-gate.js");
             let authorized: string[] = [];
             try {
-              authorized = await skills.getResolvedToolsForAgent(agentId);
+              authorized = await skills.getResolvedToolsForAgent(agentId, ctx?.workspaceId);
             } catch {
               authorized = [];
             }
