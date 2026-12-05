@@ -17,7 +17,7 @@ Non-goals (other owners):
 - Postgres itself → external Postgres 16 on 127.0.0.1; this domain only migrates then connects.
 
 ## Expect
-- Gate-only imports: nothing outside `packages/desktop/` imports past `desktopGate.ts`. `[Observed]` (`desktopGate.ts:60-63`)
+- Gate-only imports: nothing outside `packages/desktop/` imports past `desktop-gate.ts`. `[Observed]` (`desktop-gate.ts:60-63`)
 - Loopback-only: renderer `connect-src` is `http://127.0.0.1:*` + `ws://127.0.0.1:*`; backend binds `127.0.0.1`; navigation allows only `app:` / bundled `file:` / loopback ports. `[Observed]` (`security-policy.ts:10-11`, `utility/embedded-backend.ts:91`, `main/navigation-guard.ts:23-61`)
 - No raw Node in renderer: preload exposes only `window.crowdos` (`invoke`/`on` over allowlist + `pickDirectory`); no fs/shell/require. `[Observed]` (`preload/bridge.ts:34-35`, `preload/index.ts:1-8`)
 - Data plane stays on HTTP/socket in v1: `fs:*` / `runs:*` / `approvals:*` IPC calls return a REST-fallback envelope, never backend results. `[Observed]` (`main/ipc-handlers.ts:12-16`, `main/ipc-handlers.ts:97-101`)
@@ -26,21 +26,21 @@ Non-goals (other owners):
 ## Flow
 1. Entry: `app.whenReady → boot()`; single-instance lock first, second launch quits (`main/index.ts:672-674`, `main/app-shell.ts:62-69`).
 2. Roots: `getDesktopPaths(userData)` → `dataRoot`; `mkdir` workspaces + logs; `loadDesktopConfig(config.json)` (`main/index.ts:153-156`).
-3. Env: `DATABASE_URL` from env, else parsed from `.env` candidates (repo root, desktop, dataRoot), else `DEFAULT_DATABASE_URL`; then `QUEUE_MODE=inline`, `DESKTOP_MODE=1`, `WORKSPACE_DIR=<workspacesDir>` defaults (`main/index.ts:185-224`).
-4. Migrate: `ensureDatabase({ databaseUrl, bootstrapCandidates })`; `failed` shows error box and continues (`main/index.ts:227-233`).
-5. Backend: preferred port dev `12077` else stored (never `3001`) → `pickFreePort` probes +10 → `startEmbeddedBackend({ port, databaseUrl })` → persist `backendPort` (`main/index.ts:236-241`); start failure shows error box and quits (`main/index.ts:240-253`).
-6. IPC: `registerIpcHandlers` with live `ipcMain/dialog/shell/Notification`, backend + window getters, `<logs>/desktop.log`, `isPackaged` (`main/index.ts:272-309`).
-7. Window: resolve preload `dist/preload/index.cjs|.js` candidates → `buildMainWindowOptions` + stored bounds → `ready-to-show` + 1500 ms fallback show; resize (500 ms debounce) / close persist bounds (`main/index.ts:311-377`).
-8. Hardening: `will-navigate` → `isAllowedNavigation` (backendPort, devServerPort `22077`, `DEV_RENDERER_URL`); `win.webContents.setWindowOpenHandler` denies popup + `isAllowedExternal` → `shell.openExternal`; permission handler grants `notifications` only; CSP header injected when packaged (`main/index.ts`).
-9. Protocol/tray: `registerCrowdosProtocol` forwards deep links as `crowdos:deep-link`; `second-instance` refocuses; tray and JumpList recents sanitize `recentWorkspaceIds` via `sanitizeRecentWorkspaceIds` (`/^[A-Za-z0-9_-]+$/`) (`main/index.ts`, `main/config-store.ts`).
-10. Load: dev → `loadURL(DEV_RENDERER_URL)` + detached DevTools unless `CROWDOS_DEVTOOLS=0`; packaged → first existing `rendererCandidates` → `protocol.handle("app")` serves from `client/dist` via `resolveAppProtocolFile` (trailing `path.sep`-anchored containment + 403 on escape + SPA fallback), else `loadFile` fallback; missing renderer errors and quits (`main/index.ts`, `main/app-protocol.ts`).
-11. Quit: `before-quit` preventDefault → `backend.stop()` → `quit()`; `window-all-closed` → `quit()` (`main/app-shell.ts:160-184`, `main/index.ts:667-669`).
+3. Env: `DATABASE_URL` from env, else parsed from `.env` candidates (repo root, desktop, dataRoot), else left empty (file-first local operation); `QUEUE_MODE=inline`, `DESKTOP_MODE=1`, `WORKSPACE_DIR=<workspacesDir>` defaults (`main/index.ts`).
+4. Migrate: `ensureDatabase({ databaseUrl, bootstrapCandidates })`; `failed` or `skipped` logs a warning and continues offline (`main/index.ts`).
+5. Backend: preferred port dev `12077` else stored (never `3001`) → `pickFreePort` probes `+10` then OS ephemeral port `0` → `startEmbeddedBackend({ port, databaseUrl })` → persist `backendPort` (`main/index.ts`); start failure shows error box and quits. `installGracefulShutdown` is wired immediately after backend starts, racing `backend.stop()` against a 10 s timeout (`main/app-shell.ts`, `main/index.ts`).
+6. IPC: `registerIpcHandlers` with live `ipcMain/dialog/shell/Notification`, backend + window getters, `<logs>/desktop.log` (single shared stream via `writeDesktopLogLine`), `isPackaged` (`main/index.ts`, `main/desktop-log.ts`).
+7. Window: resolve preload `dist/preload/index.cjs|.js` candidates → `buildMainWindowOptions` + stored bounds → `ready-to-show` + 1500 ms fallback show; resize (500 ms debounce) / close persist bounds via `shouldPersistWindowBounds` (skipping minimized/maximized/off-screen/tiny bounds) (`main/index.ts`, `main/app-shell.ts`).
+8. Hardening: `will-navigate` → `isAllowedNavigation` (backendPort, devServerPort `22077`, `DEV_RENDERER_URL` origin match, `file:` trailing `path.sep` containment); `win.webContents.setWindowOpenHandler` denies popup + `isAllowedExternal` (blocks all loopback/unspecified hosts) → `shell.openExternal`; permission handler grants `notifications` only; CSP header injected when packaged (`main/index.ts`, `main/navigation-guard.ts`).
+9. Protocol/tray: `registerCrowdosProtocol` forwards deep links as `crowdos:deep-link` and cold-launch `process.argv` deep links are forwarded on `did-finish-load`; `second-instance` refocuses; tray (`onOpen`, `onOpenWorkspace`, `onCheckUpdates`, `onQuit` callbacks) and JumpList recents refresh via `recordRecentWorkspace` and sanitize `recentWorkspaceIds` via `sanitizeRecentWorkspaceIds` (`/^[A-Za-z0-9_-]+$/`) (`main/index.ts`, `main/tray-menu.ts`, `main/config-store.ts`).
+10. Load: dev → `loadURL(DEV_RENDERER_URL)` + detached DevTools unless `CROWDOS_DEVTOOLS=0`; packaged → first existing `rendererCandidates` → `protocol.handle("app")` serves from `client/dist` via `resolveAppProtocolFile` (403 on escape, 404 on missing static asset extensions, SPA `index.html` fallback for routes), else `loadFile` fallback; missing renderer errors and quits (`main/index.ts`, `main/app-protocol.ts`).
+11. Quit: `before-quit` preventDefault → `backend.stop()` raced against 10 s timeout → `quit()`; `window-all-closed` → `quit()` (`main/app-shell.ts`).
 
 ## Current Implementation
 | File | Role |
 | ---- | ---- |
-| `desktopGate.ts` | ONLY public entry: re-exports types/constants + `desktopGate` ports; no logic |
-| `ipc-contracts.ts` | Zod allowlist: 21 invoke + 3 event channels; `IPC_ALLOWLIST` single source of truth |
+| `desktop-gate.ts` | ONLY public entry: re-exports types/constants + `desktopGate` ports; no logic |
+| `ipc-contracts.ts` | Zod allowlist: 23 invoke + 3 event channels; `IPC_ALLOWLIST` single source of truth |
 | `security-policy.ts` | Pure window baseline + loopback `allowedConnectSrc` + CSP string; no Electron import |
 | `paths.ts` | Pure injected-root resolution (`dataRoot`, workspaces, logs, config); renderer candidates; never `process.cwd()` |
 | `main/index.ts` | Real main entry: boot sequence above; only file importing live `electron` values |
@@ -57,8 +57,8 @@ Non-goals (other owners):
 | `preload/bridge.ts` | `window.crowdos` factory (`invoke`/`on` allowlist + `pickDirectory`); handle-injected, no live Electron import |
 | `preload/index.ts` | Preload entry: exposes bridge with live `contextBridge`/`ipcRenderer` |
 | `utility/embedded-backend.ts` | Dynamic-import `buildServer` resolver + `127.0.0.1`/`inline` start/stop handle |
-| `scripts/dev-electron.mjs` | Dev launcher: builds server+desktop, reuses/starts vite :22077, launches Electron with `CROWDOS_DEV=1` + inspector probe |
-| `electron-builder.yml` | Packaging: `com.crowdos.app`, NSIS x64 unsigned, bundles `dist` + `client/dist` + `server/dist`, `publish: null` |
+| `scripts/dev-electron.mjs` | Dev launcher: builds pi-core+server+desktop, reuses/starts vite :22077, launches Electron with `CROWDOS_DEV=1` + inspector probe, uses `taskkill /T /F` on Windows |
+| `electron-builder.yml` | Packaging: `com.crowded-space.crowdspace`, NSIS x64 unsigned, `asarUnpack` for `server/dist/**` & `node_modules/**`, bundles `dist` + `client/dist` + `icon_only_dark.png` + `server/dist`, `publish: null` |
 | `package.json` | Scripts (`build`, `build:preload` esbuild CJS, `dev`, `dev:electron`, `dist`); deps `zod` + optional-peer `electron` |
 
 ## Ports
@@ -68,8 +68,8 @@ Types (re-exported):
 - `IpcEventChannel` — main→renderer one-way channels (`ipc-contracts.ts:44`).
 - `DesktopSecurityPolicy` — `typeof DESKTOP_SECURITY` (`security-policy.ts:14`).
 - `DesktopPaths` — `{ dataRoot, workspaceRoot, workspacesDir, logsDir, configFile }` (`paths.ts:73-82`).
-- `CrowdosDeepLink` — `` crowdos://c/${string} | crowdos://w/${string}/${string} `` (`main/notifications.ts:18-20`).
-- `DesktopNotification` — `{ title, body, channelId?, runId? }` (`main/notifications.ts:8-13`).
+- `CrowdosDeepLink` — `` crowdos://c/${string} | crowdos://w/${string}/${string} | crowdos://w/${string} | "crowdos://" `` (`main/notifications.ts`).
+- `DesktopNotification` — `{ title, body, channelId?, workspaceId?, runId? }` (`main/notifications.ts`).
 - `NotificationAction` — `{ deepLink }` (`main/notifications.ts:22-24`).
 - `TrayMenuState` — `{ recentWorkspaces, runningCount, pendingApprovals }` (`main/tray-menu.ts:16-20`).
 - `TrayRecentWorkspace` — `{ id, name }` (`main/tray-menu.ts:11-14`).
@@ -79,20 +79,20 @@ Types (re-exported):
 - `AutoUpdateDecision` — `{ ok, reason? }` (`main/updater.ts:19-22`).
 - `DesktopPermission` — `camera | microphone | geolocation | notifications` (`main/navigation-guard.ts:87-91`).
 - `NavigationGuardOptions` — `{ backendPort, devServerPort?, devServerUrl?, allowedRendererPaths? }` (`main/navigation-guard.ts:12-17`).
-- `DesktopGate` — `typeof desktopGate` (`desktopGate.ts:74`).
+- `DesktopGate` — `typeof desktopGate` (`desktop-gate.ts:74`).
 Constants (re-exported):
 - `IPC_ALLOWLIST` — readonly invoke + event channel list (`ipc-contracts.ts:50-53`).
 - `DESKTOP_SECURITY` — window baseline + `allowedConnectSrc` + `csp` (`security-policy.ts:5-12`).
 - `EXTERNAL_HTTPS_ALLOWLIST` — `[]` (empty = allow safe non-loopback http/https) (`main/navigation-guard.ts:65`).
 - `UPDATE_CHANNELS` — `["stable", "beta"]` (`main/updater.ts:8`).
 Gate object:
-- `desktopGate.getIpcContracts` — `getIpcAllowlist` passthrough (`desktopGate.ts:65`).
-- `desktopGate.getSecurityPolicy` — `getDesktopSecurity` passthrough (`desktopGate.ts:66`).
-- `desktopGate.getPaths` — `getDesktopPaths(appUserDataPath)` passthrough (`desktopGate.ts:67`).
-- `desktopGate.getTrayMenu` — `getTrayMenuTemplate(state)` passthrough (`desktopGate.ts:68`).
-- `desktopGate.canAutoUpdate` — updater policy passthrough (`desktopGate.ts:69`).
-- `desktopGate.isAllowedNavigation` — navigation guard passthrough (`desktopGate.ts:70`).
-- `desktopGate.buildNotificationAction` — deep-link builder passthrough (`desktopGate.ts:71`).
+- `desktopGate.getIpcContracts` — `getIpcAllowlist` passthrough (`desktop-gate.ts:65`).
+- `desktopGate.getSecurityPolicy` — `getDesktopSecurity` passthrough (`desktop-gate.ts:66`).
+- `desktopGate.getPaths` — `getDesktopPaths(appUserDataPath)` passthrough (`desktop-gate.ts:67`).
+- `desktopGate.getTrayMenu` — `getTrayMenuTemplate(state)` passthrough (`desktop-gate.ts:68`).
+- `desktopGate.canAutoUpdate` — updater policy passthrough (`desktop-gate.ts:69`).
+- `desktopGate.isAllowedNavigation` — navigation guard passthrough (`desktop-gate.ts:70`).
+- `desktopGate.buildNotificationAction` — deep-link builder passthrough (`desktop-gate.ts:71`).
 
 ## Relations
 Gates this domain calls:
@@ -128,7 +128,7 @@ Known outside callers of `desktopGate`:
 - `ELECTRON_RUN_AS_NODE` — set `1` on the migrate child so fork runs as plain Node (`main/ensure-database.ts:60`).
 
 ## Decisions
-- [Observed] Gate is wire-only: every port is a direct re-export/passthrough with zero branching (`desktopGate.ts:64-72`) — why: keeps the facade a stable contract while internals stay replaceable.
+- [Observed] Gate is wire-only: every port is a direct re-export/passthrough with zero branching (`desktop-gate.ts:64-72`) — why: keeps the facade a stable contract while internals stay replaceable.
 - [Observed] IPC channels are zod enums as single source of truth, with derived readonly arrays (`ipc-contracts.ts:5-53`) — why: renderer, bridge, and main validate against the same list; no drift.
 - [Observed] Data-plane channels return 501-style REST pointers instead of backend results (`main/ipc-handlers.ts:97-101`) — why: avoids duplicating the HTTP/socket backend behind IPC in v1.
 - [Observed] Security/policy modules import no Electron values (`security-policy.ts:1-3`, `main/navigation-guard.ts:1-6`, `main/notifications.ts:1-6`, `main/ipc-handlers.ts:18-20`, `preload/bridge.ts:11-13`) — why: unit-testable in plain Node and `tsc` passes without the Electron binary.

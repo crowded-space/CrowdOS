@@ -1,12 +1,7 @@
-// Pure navigation / permission hardening for the desktop shell (P3b stub).
-//
-// The real main process wires these into `will-navigate`, `setWindowOpenHandler`,
-// `session.setPermissionRequestHandler`, and `shell.openExternal`. Kept as pure
-// functions (no Electron imports at all) so unit tests cover the policy in
-// plain Node.
+// Pure navigation / permission / external-URL guards for the desktop shell.
 
 import { fileURLToPath } from "node:url";
-import { normalize } from "node:path";
+import { normalize, sep } from "node:path";
 import { rendererCandidates } from "../paths.js";
 
 export interface NavigationGuardOptions {
@@ -16,10 +11,6 @@ export interface NavigationGuardOptions {
   allowedRendererPaths?: string[];
 }
 
-// Top-level navigation allowlist: the bundled renderer itself (`app://`,
-// `file://`) plus the loopback-only embedded backend on the injected port
-// (http + ws). In dev mode, the dev renderer server (e.g. 127.0.0.1:22077)
-// is also permitted. Everything else is denied here.
 export function isAllowedNavigation(
   url: string,
   opts: NavigationGuardOptions,
@@ -39,7 +30,9 @@ export function isAllowedNavigation(
         const candidates = opts.allowedRendererPaths ?? rendererCandidates();
         return candidates.some((c) => {
           const candidatePath = normalize(c).toLowerCase();
-          return filePath === candidatePath || filePath.startsWith(candidatePath.replace(/index\.html$/, ""));
+          const dir = candidatePath.replace(/index\.html$/, "");
+          const dirWithSep = dir.endsWith(sep) ? dir : dir + sep;
+          return filePath === candidatePath || filePath.startsWith(dirWithSep);
         });
       } catch {
         return false;
@@ -52,7 +45,13 @@ export function isAllowedNavigation(
       const portNum = Number(parsed.port);
       if (portNum === opts.backendPort) return true;
       if (opts.devServerPort && portNum === opts.devServerPort) return true;
-      if (opts.devServerUrl && url.startsWith(opts.devServerUrl)) return true;
+      if (opts.devServerUrl) {
+        try {
+          if (parsed.origin === new URL(opts.devServerUrl).origin) return true;
+        } catch {
+          // ignore malformed devServerUrl
+        }
+      }
       return false;
     }
     default:
@@ -60,9 +59,23 @@ export function isAllowedNavigation(
   }
 }
 
-// Host allowlist for `shell.openExternal`. If non-empty, restricts opens to
-// listed hosts. When empty, permits safe external https: web destinations.
 export const EXTERNAL_HTTPS_ALLOWLIST: readonly string[] = [];
+
+function isLoopbackOrUnspecifiedHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.$/, "");
+  if (
+    h === "localhost" ||
+    h === "0.0.0.0" ||
+    h === "[::1]" ||
+    h === "::1" ||
+    h === "[::]" ||
+    h === "::" ||
+    h === "[::ffff:127.0.0.1]"
+  ) {
+    return true;
+  }
+  return /^127(?:\.\d{1,3}){1,3}$/.test(h);
+}
 
 export function isAllowedExternal(url: string): boolean {
   let parsed: URL;
@@ -74,8 +87,8 @@ export function isAllowedExternal(url: string): boolean {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     return false;
   }
-  // Disallow loopback addresses from openExternal to prevent local port confusion
-  if (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") {
+  // Block loopback/unspecified hosts from openExternal to prevent local port confusion.
+  if (isLoopbackOrUnspecifiedHost(parsed.hostname)) {
     return false;
   }
   if (EXTERNAL_HTTPS_ALLOWLIST.length > 0) {
@@ -90,8 +103,6 @@ export type DesktopPermission =
   | "geolocation"
   | "notifications";
 
-// Least privilege: only Notification toasts are granted; camera, microphone,
-// and geolocation are always denied.
 export function getPermissionDecision(
   permission: DesktopPermission,
 ): boolean {

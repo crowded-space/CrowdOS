@@ -1,13 +1,8 @@
 import { DESKTOP_SECURITY } from "../security-policy.js";
-// @ts-ignore - electron is an optional peer dependency; type-only import,
-// erased at runtime so `tsc --noEmit` passes without electron installed.
-import type { App, BrowserWindow } from "electron";
 // @ts-ignore - electron is an optional peer dependency; type-only import.
-import type { BrowserWindowConstructorOptions } from "electron";
+import type { App, BrowserWindow, BrowserWindowConstructorOptions } from "electron";
 
-// Minimal structural shapes so this module stays importable (and testable)
-// without Electron installed. The real main entry (Phase P1) will
-// `await import("electron")` and pass the live handles in.
+// Structural shapes so this module stays importable and testable without Electron.
 export interface ElectronAppHandle {
   requestSingleInstanceLock(): boolean;
   quit(): void;
@@ -28,9 +23,24 @@ export interface CreateMainWindowOptions {
   preloadPath: string;
 }
 
-// BrowserWindow options derived from the shared DESKTOP_SECURITY baseline.
-// Loopback-only: the renderer may only reach the embedded backend on 127.0.0.1
-// (see security-policy.ts allowedConnectSrc / csp).
+export interface WindowBoundsLike {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+}
+
+export function shouldPersistWindowBounds(
+  bounds: WindowBoundsLike,
+  state?: { isMinimized?: boolean; isMaximized?: boolean },
+): boolean {
+  if (state?.isMinimized || state?.isMaximized) return false;
+  if (typeof bounds.x === "number" && bounds.x <= -10000) return false;
+  if (typeof bounds.y === "number" && bounds.y <= -10000) return false;
+  if (bounds.width < 200 || bounds.height < 200) return false;
+  return true;
+}
+
 export function buildMainWindowOptions(
   opts: CreateMainWindowOptions,
 ): BrowserWindowConstructorOptions {
@@ -54,8 +64,7 @@ export function createMainWindow(
   handles: DesktopShellHandles,
   opts: CreateMainWindowOptions,
 ): BrowserWindow {
-  const win = new handles.BrowserWindow(buildMainWindowOptions(opts));
-  return win;
+  return new handles.BrowserWindow(buildMainWindowOptions(opts));
 }
 
 // Single-instance lock: second launches quit so only one backend owns the port.
@@ -68,16 +77,13 @@ export function ensureSingleInstanceLock(handles: DesktopShellHandles): boolean 
   return true;
 }
 
-// crowdos:// deep-link protocol. Registers the OS handler and wires
-// second-instance / open-url argv parsing, emitting the raw URL to the
-// optional callback (the main entry forwards it as `crowdos:deep-link`).
 export function registerCrowdosProtocol(
   handles: DesktopShellHandles,
   onDeepLink?: (url: string) => void,
 ): void {
   try {
     (handles.app as unknown as { setAsDefaultProtocolClient?: (scheme: string) => void }).setAsDefaultProtocolClient?.(
-      'crowdos',
+      "crowdos",
     );
   } catch {
     // Best-effort: protocol registration must never break startup.
@@ -87,9 +93,8 @@ export function registerCrowdosProtocol(
     const appAny = handles.app as unknown as {
       on(event: string, listener: (...args: unknown[]) => void): unknown;
     };
-    appAny.on('second-instance', (...args: unknown[]) => {
+    appAny.on("second-instance", (...args: unknown[]) => {
       try {
-        // Electron: second-instance args are (event, commandLine, workingDirectory).
         const commandLine = args[1];
         const url = extractDeepLinkFromArgv(
           Array.isArray(commandLine) ? (commandLine as string[]) : [],
@@ -99,11 +104,10 @@ export function registerCrowdosProtocol(
         // ignore malformed second-instance argv
       }
     });
-    appAny.on('open-url', (...args: unknown[]) => {
+    appAny.on("open-url", (...args: unknown[]) => {
       try {
-        // macOS: open-url args are (event, url).
         const raw = args[1];
-        const parsed = parseCrowdosUrl(typeof raw === 'string' ? raw : String(raw ?? ''));
+        const parsed = parseCrowdosUrl(typeof raw === "string" ? raw : String(raw ?? ""));
         if (parsed) onDeepLink(parsed);
       } catch {
         // ignore malformed open-url payloads
@@ -114,12 +118,8 @@ export function registerCrowdosProtocol(
   }
 }
 
-/**
- * Validate/normalize a single crowdos:// URL. Returns the trimmed,
- * unquoted URL when it carries the crowdos:// scheme, else null.
- */
 export function parseCrowdosUrl(url: string): string | null {
-  if (typeof url !== 'string') return null;
+  if (typeof url !== "string") return null;
   let cleaned = url.trim();
   if (cleaned.length >= 2) {
     const first = cleaned[0];
@@ -133,30 +133,24 @@ export function parseCrowdosUrl(url: string): string | null {
   return cleaned;
 }
 
-/**
- * Find the first crowdos:// URL in an argv array (incl. Windows
- * second-instance argv, where the URL may be quoted or embedded in a
- * larger arg). Returns the normalized URL or null.
- */
 export function extractDeepLinkFromArgv(argv: string[]): string | null {
   if (!Array.isArray(argv)) return null;
   for (const arg of argv) {
-    if (typeof arg !== 'string') continue;
-    const idx = arg.toLowerCase().indexOf('crowdos://');
+    if (typeof arg !== "string") continue;
+    const idx = arg.toLowerCase().indexOf("crowdos://");
     if (idx === -1) continue;
     let candidate = arg.slice(idx).trim();
-    // Cut at whitespace (argv entries are usually exact, but be defensive).
     const ws = candidate.search(/\s/);
     if (ws !== -1) candidate = candidate.slice(0, ws);
-    // Strip trailing quotes/commas possibly added by shell quoting.
-    candidate = candidate.replace(/['",;]+$/g, '').trim();
+    candidate = candidate.replace(/['",;]+$/g, "").trim();
     const parsed = parseCrowdosUrl(candidate);
     if (parsed) return parsed;
   }
   return null;
 }
 
-// Graceful shutdown: stop the embedded backend before the app exits.
+const SHUTDOWN_TIMEOUT_MS = 10_000;
+
 export function installGracefulShutdown(
   handles: DesktopShellHandles,
   onShutdown: () => Promise<void>,
@@ -170,11 +164,22 @@ export function installGracefulShutdown(
       // ignore
     }
     isQuitting = true;
-    void Promise.resolve(onShutdown())
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        console.error("[desktop] shutdown timed out after 10s; forcing quit");
+        resolve();
+      }, SHUTDOWN_TIMEOUT_MS);
+      if (typeof (timer as unknown as { unref?: () => void }).unref === "function") {
+        (timer as unknown as { unref: () => void }).unref();
+      }
+    });
+    void Promise.race([Promise.resolve(onShutdown()), timeout])
       .catch((err) => {
         console.error("[desktop] shutdown error:", err);
       })
       .finally(() => {
+        if (timer) clearTimeout(timer);
         handles.app.quit();
       });
   }) as (...a: never[]) => void);

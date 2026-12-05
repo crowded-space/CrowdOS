@@ -5,33 +5,33 @@ Map only. Truth lives in gates + their doc. Statuses:
 
 | Domain | Gate (code) | Doc | Status |
 |---|---|---|---|
-| Agents | `agents/agent-gate.ts` | `Agents.md` | draft |
-| Approvals | `approvals/approval-gate.ts` | `Approvals.md` | draft |
-| Artifacts | `artifacts/artifacts-gate.ts` | `Artifacts.md` | draft |
+| Agents | `Agents/agent-gate.ts` | `Agents.md` | draft |
+| Approvals | `Approvals/approval-gate.ts` | `Approvals.md` | draft |
+| Artifacts | `Artifacts/artifacts-gate.ts` | `Artifacts.md` | draft |
 | Browser | `Browser/browser-gate.ts` | `Browser.md` | draft |
-| Channels | `channels/channel-gate.ts` | `Channels.md` | draft |
-| ChannelMounts | `channel-mounts/channel-mount-gate.ts` | `ChannelMounts.md` | draft |
-| Capabilities | `capabilities/capabilities-gate.ts` | `Capabilities.md` | draft |
-| EventBroker | `event-broker/event-broker-gate.ts` | `EventBroker.md` | draft |
-| Events | `events/events-gate.ts` | `Events.md` | draft |
-| Memories | `memories/memories-gate.ts` | `Memories.md` | draft |
-| Messages | `messages/message-gate.ts` | `Messages.md` | draft |
-| Modules | `modules/module-gate.ts` | `Modules.md` | draft |
-| Observability | `observability/observability-gate.ts` | `Observability.md` | draft |
-| Queue | `queue/queue-gate.ts` | `Queue.md` | draft |
-| Runs | `runs/runs-gate.ts` | `Runs.md` | draft |
-| State | `state/state-gate.ts` | `State.md` | draft |
-| Runtime | `runtime/runtime-gate.ts` | `Runtime.md` | draft |
-| Runtime/Context | `runtime/context-gate.ts` | `Runtime/Context.md` | draft |
-| SearchProviders | `search-providers/search-provider-gate.ts` | `SearchProviders.md` | draft |
-| Skills | `skills/skills-gate.ts` | `Skills.md` | draft |
-| Swarm | `swarm/swarm-gate.ts` | `Swarm.md` | draft |
-| Threads | `threads/thread-gate.ts` | `Threads.md` | draft |
-| Tools | `tools/tools-gate.ts` | `Tools.md` | draft |
+| Channels | `Channels/channel-gate.ts` | `Channels.md` | draft |
+| ChannelMounts | `ChannelMounts/channel-mount-gate.ts` | `ChannelMounts.md` | draft |
+| Capabilities | `Capabilities/capabilities-gate.ts` | `Capabilities.md` | draft |
+| EventBroker | `EventBroker/event-broker-gate.ts` | `EventBroker.md` | draft |
+| Events | `Events/events-gate.ts` | `Events.md` | draft |
+| Memories | `Memories/memories-gate.ts` | `Memories.md` | draft |
+| Messages | `Messages/message-gate.ts` | `Messages.md` | draft |
+| Modules | `Modules/module-gate.ts` | `Modules.md` | draft |
+| Observability | `Observability/observability-gate.ts` | `Observability.md` | draft |
+| Queue | `Queue/queue-gate.ts` | `Queue.md` | draft |
+| Runs | `Runs/runs-gate.ts` | `Runs.md` | draft |
+| State | `State/state-gate.ts` | `State.md` | draft |
+| Runtime | `Runtime/runtime-gate.ts` | `Runtime.md` | draft |
+| Runtime/Context | `Runtime/context-gate.ts` | `Runtime/Context.md` | draft |
+| SearchProviders | `SearchProviders/search-provider-gate.ts` | `SearchProviders.md` | draft |
+| Skills | `Skills/skills-gate.ts` | `Skills.md` | draft |
+| Swarm | `Swarm/swarm-gate.ts` | `Swarm.md` | draft |
+| Threads | `Threads/thread-gate.ts` | `Threads.md` | draft |
+| Tools | `Tools/tools-gate.ts` | `Tools.md` | draft |
 | Filesystem | `Filesystem/filesystem-gate.ts` | `Filesystem.md` | draft |
-| Workspace | `Workspace/workspace-gate.ts` ⚠ | `Workspace.md` | migrate |
+| Workspace | `Workspace/workspace-gate.ts` | `Workspace.md` | draft |
 | Auth/Pin | `Shared/auth/pin-gate.ts` ⚠ | `Auth/Pin.md` | migrate |
-| Desktop | `packages/desktop/desktopGate.ts` ⚠ | — | uncovered |
+| Desktop | `packages/desktop/desktop-gate.ts` | — | uncovered |
 | Client | — | — | uncovered |
 | Routes | — | — | uncovered |
 

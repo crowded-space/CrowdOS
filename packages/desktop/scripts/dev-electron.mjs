@@ -1,22 +1,4 @@
-// Debug launcher for the CrowdOS desktop shell (Windows-first).
-//
-// `npm run dev --workspace @crowdspace/desktop` (or `npm run dev:electron`
-// from the repo root):
-//   1. compiles main/preload (tsc emit + esbuild bundle -> dist/),
-//   2. starts the vite renderer (:22077) unless it is already up,
-//   3. launches Electron with CROWDOS_DEV=1 (loads vite, not the bundle) and
-//      --inspect for main-process debugging.
-//
-// Debugging:
-//   - Main:  chrome://inspect -> configure 127.0.0.1:9229 (override with
-//     ELECTRON_INSPECT=0 to disable, =<port> for a base port; a taken port
-//     falls back upward automatically).
-//   - Renderer: DevTools auto-open (CROWDOS_DEVTOOLS=0 to disable).
-//   - Backend:  [embedded-backend]/Fastify logs in this console;
-//     desktop file log at <userData>/logs/desktop.log via crowdos:log:write.
-//
-// Dependency-free (node:child_process / fetch only). Exits non-zero when the
-// build fails, vite never comes up, or Electron is not installed.
+// Dev launcher for the CrowdOS desktop shell (builds workspaces, starts vite :22077, launches Electron).
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -63,13 +45,24 @@ function track(child) {
   child.on("exit", () => children.delete(child));
   return child;
 }
+function killChildTree(child, signal = "SIGTERM") {
+  if (!child || child.killed) return;
+  try {
+    if (process.platform === "win32" && child.pid) {
+      spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    } else {
+      child.kill(signal);
+    }
+  } catch {
+    // ignore — already gone
+  }
+}
 function shutdown(signal) {
   for (const child of children) {
-    try {
-      child.kill(signal);
-    } catch {
-      // ignore — already gone
-    }
+    killChildTree(child, signal);
   }
 }
 process.on("SIGINT", () => shutdown("SIGINT"));
@@ -215,20 +208,8 @@ async function main() {
     }),
   );
   const code = await new Promise((resolve) => electron.on("exit", resolve));
-  if (viteChild) {
-    try {
-      viteChild.kill("SIGTERM");
-    } catch {
-      // ignore
-    }
-  }
-  if (apiChild) {
-    try {
-      apiChild.kill("SIGTERM");
-    } catch {
-      // ignore
-    }
-  }
+  if (viteChild) killChildTree(viteChild, "SIGTERM");
+  if (apiChild) killChildTree(apiChild, "SIGTERM");
   process.exitCode = typeof code === "number" ? code : 0;
 }
 

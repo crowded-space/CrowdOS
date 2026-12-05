@@ -1,24 +1,20 @@
-# electron-builder config — Windows-first (NSIS x64), CrowdSpace Nightly 0.1.1.
-# Version comes from packages/desktop/package.json (0.1.1); the Nightly channel
-# is expressed via productName + artifactName (version itself stays semver).
-#
-# Signing (Windows): electron-builder signs automatically when the build env
-# provides CSC_LINK + CSC_KEY_PASSWORD (pfx path + password), so no hardcoded
-# certificate path lives in this file. For Azure Trusted Signing, set
-# AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET (+ endpoint below)
-# and uncomment win.azureSignOptions. Unsigned local builds still work — the
-# old `signAndEditExecutable: false` (which forcibly disabled signing) is
-# intentionally gone; do NOT re-add it.
+# electron-builder config — Windows-first (NSIS x64), CrowdSpace Nightly.
+# Signing is picked up from CSC_LINK + CSC_KEY_PASSWORD when set; do NOT add signAndEditExecutable: false.
 appId: com.crowded-space.crowdspace
 productName: CrowdSpace Nightly
 directories:
   output: release
   buildResources: build
+asarUnpack:
+  - server/dist/**
+  - node_modules/**
 files:
   - from: dist
     to: dist
   - from: ../client/dist
     to: client/dist
+  - from: ../client/public/icon_only_dark.png
+    to: client/dist/icon_only_dark.png
   - from: ../server/dist
     to: server/dist
   - from: package.json

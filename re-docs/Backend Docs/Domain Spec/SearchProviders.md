@@ -49,7 +49,7 @@ Non-goals (other domains):
 | ---- | ---- |
 | `search-providers/search-provider-gate.ts` | thin `searchProviderGate` facade + type re-exports (all logic lives in `search-provider-service.ts`) |
 | `search-providers/search-provider-service.ts` | normalize/dedupe/freshness helpers, provider ordering, fan-out with early-exit + allSettled, limit/query validation, aggregate warnings |
-| `search-providers/search-provider-types.ts` | `SearchResult`, `SearchProvider`, `SearchOptions` shapes |
+| `search-providers/search-provider-types.ts` | `searchSource` (`"brave" | "tavily" | "serper"`), `SearchResult`, `SearchProvider`, `SearchOptions` shapes |
 | `search-providers/providers/brave.ts` | Brave backend: key guard, GET fetch, shape mapper, `__testMapBraveJson` |
 | `search-providers/providers/tavily.ts` | Tavily backend: key guard, POST fetch, shape mapper, `__testMapTavilyJson` |
 | `search-providers/providers/serper.ts` | Serper backend: key guard, POST fetch, shape mapper, `__testMapSerperJson` |
@@ -61,7 +61,8 @@ Gate exports (must equal `search-provider-gate.ts`):
 - `searchProviderGate.dedupeByUrl` / `dedupeByUrl` — `{ deduped, duplicates }` by normalized URL, first-seen wins.
 - `searchProviderGate.dedupeEvidence` / `dedupeEvidence` — `{ deduped, duplicates }` by URL + snippet similarity (single owner; runtime re-exports).
 - `searchProviderGate.sortByFreshness` / `sortByFreshness` — newest-first sort by timestamp; rows without a parsable timestamp keep input order at the end (single owner; runtime re-exports).
-- `SearchResult` — `{ url, title, snippet, timestamp?, source }` record type.
+- `searchSource` — `"brave" | "tavily" | "serper"` validated provider union type.
+- `SearchResult` — `{ url, title, snippet, timestamp?, source: searchSource }` record type.
 - `SearchProvider` — `{ name, search(query, opts?) }` backend interface type.
 - `SearchOptions` — `{ limit?, signal?, timeoutMs? }` options type.
 
@@ -113,7 +114,7 @@ Test mapper entry points ARE labeled test-only: `__testMap*Json` are domain-inte
 SEARCH_PROVIDER_PRIORITY unknown names warn listing valid options. Silent degrade to default ordering is forbidden.
 Fan-out latency has a bound: first-sequential + parallel-rest ≈ 10s worst case vs Research's 6s caller timeout (composed signal aborts mid-fan-out). Silent unbounded fan-out is forbidden.
 Similarity and freshness dedupe live in this domain as gate ports (`dedupeEvidence`, `sortByFreshness`); Research merely re-exports. Freshness-blind consumers by accident are forbidden.
-source MUST be a validated union type. Free-form mapper strings flowing into artifacts are forbidden. (OPEN)
+source MUST be a validated union type (`searchSource`). Free-form mapper strings flowing into artifacts are forbidden. (DONE)
 Timestamp parse failure signals garbage explicitly: mapper drops + warns, sorter keeps input order at the end. Silent oldest sort is forbidden.
 Total failure MUST warn loudly once (`ALL N attempted providers failed`); changing the return type to signal failure needs a coordinated caller update (OPEN).
 ## Failure + Resume
@@ -126,7 +127,7 @@ Total failure MUST warn loudly once (`ALL N attempted providers failed`); changi
 
 ## Gaps
 - Total failure vs genuine empty is still indistinguishable to CALLERS: the return type stays `[]` for both (external callers `tool-registry.ts` / `research-runtime.ts` cannot be edited from this domain). In-domain mitigation: the loud `ALL N attempted providers failed` aggregate `console.warn` fires only when attempted > 0 and every fetch threw — operators can tell the cases apart in logs, code cannot. Closing this needs a coordinated caller-contract change.
-- `source` is a free-form string stamped by each mapper (`brave|tavily|serper`) with no union type or validation — a mapper typo would flow into artifacts unchecked (`search-provider-types.ts:7-8`).
+- CLOSED (SP-02): `source` is now typed as `searchSource` (`"brave" | "tavily" | "serper"`) on `SearchResult` (`search-provider-types.ts:1-11`).
 - No 429 retry/backoff: rate-limited providers are counted as failed for that call only — add backoff if throttling is observed (`brave.ts:103`).
 - `__testMap*Json` mapper entry points are domain-internal (not gate ports) — deliberate: only in-domain tests import them; external reuse bypassing the gate remains forbidden.
 - CLOSED 2026-09-26: EvidenceBundle was removed as a dead export (zero repo consumers; no gate port, no types entry).

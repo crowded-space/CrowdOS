@@ -1,12 +1,5 @@
 // CrowdOS desktop main entry (Windows-first, Zero-Auth, loopback-only).
-//
-// Run: `npm run dev:electron` (dev, loads vite) or packaged (`npm run dist`).
-// SINGLE-USER LOCAL SHELL: the embedded backend trusts the loopback caller;
-// never listen on LAN/WAN, never expose IPC past the allowlist.
-//
-// NOTE on the `@ts-ignore` below: Electron resolves at runtime under the
-// desktop shell. The ignore keeps `tsc --noEmit` green without the ~100MB
-// binary installed; `npm install` (devDeps) is still required for `dist`.
+// Single-user local shell: embedded backend trusts loopback; never expose IPC past allowlist.
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
@@ -35,8 +28,10 @@ import { DESKTOP_SECURITY } from "../security-policy.js";
 import {
   buildMainWindowOptions,
   ensureSingleInstanceLock,
+  extractDeepLinkFromArgv,
   installGracefulShutdown,
   registerCrowdosProtocol,
+  shouldPersistWindowBounds,
 } from "./app-shell.js";
 import type { DesktopShellHandles } from "./app-shell.js";
 import { resolveAppProtocolFile } from "./app-protocol.js";
@@ -122,7 +117,16 @@ async function pickFreePort(preferred: number): Promise<number> {
     });
     if (free) return port;
   }
-  return preferred;
+  return await new Promise<number>((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.once("listening", () => {
+      const addr = probe.address();
+      const port = typeof addr === "object" && addr ? addr.port : preferred;
+      probe.close(() => resolve(port));
+    });
+    probe.listen(0, "127.0.0.1");
+  });
 }
 
 function bootstrapCandidates(): string[] {
@@ -161,10 +165,7 @@ async function boot(): Promise<void> {
   const paths = getDesktopPaths(userData);
   mkdirSync(paths.workspacesDir, { recursive: true });
   mkdirSync(paths.logsDir, { recursive: true });
-  // Persist main-process diagnostics (console warn/error) to the documented
-  // file log so a packaged build keeps support evidence on disk (QA audit
-  // 2026-09-23: logs/desktop.log never existed). Boot/IPC/backend failures
-  // land here; the stream writer lives in ./desktop-log.ts.
+  // Persist main-process console warn/error to <userData>/logs/desktop.log.
   startDesktopLogTee(join(paths.logsDir, "desktop.log"));
 
   // Windows toast identity (required for native toasts) + crash evidence.
@@ -221,10 +222,7 @@ async function boot(): Promise<void> {
       }
     }
   }
-  // Local-only parity: leave DATABASE_URL unset when nothing configured it so
-  // the embedded backend runs file-first. Forcing a default Postgres URL here
-  // would put every desktop launch on a database even when the server
-  // supports Local-only operation. ensureDatabase skips cleanly on empty URLs.
+  // Leave DATABASE_URL unset when unconfigured so the embedded backend runs file-first.
   process.env.QUEUE_MODE = "inline";
   process.env.DESKTOP_MODE = "1";
   if (!process.env.WORKSPACE_DIR || process.env.WORKSPACE_DIR.trim().length === 0) {
@@ -263,9 +261,36 @@ async function boot(): Promise<void> {
   }
   const backendBaseUrl = `http://127.0.0.1:${backend.port}`;
   saveDesktopConfig(paths.configFile, { backendPort: backend.port });
+  installGracefulShutdown(handles, async () => {
+    await backend.stop();
+  });
 
   let mainWindow: MainWindowLike | null = null;
   let trayRefreshHook: (() => void) | null = null;
+
+  const refreshJumpList = () => {
+    try {
+      const jumpCfg = loadDesktopConfig(paths.configFile);
+      const jumpRecents = sanitizeRecentWorkspaceIds(jumpCfg.recentWorkspaceIds).slice(0, 5);
+      if (jumpRecents.length > 0) {
+        (app as unknown as {
+          setJumpList?: (items: Array<{ type: string; items?: Array<Record<string, unknown>> }>) => void;
+        }).setJumpList?.([
+          {
+            type: "custom",
+            items: jumpRecents.map((id) => ({
+              type: "task",
+              title: id,
+              program: process.execPath,
+              args: `crowdos://w/${id}`,
+            })),
+          },
+        ]);
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   const recordRecentWorkspace = (workspaceId: string) => {
     if (!WORKSPACE_ID_PATTERN.test(workspaceId)) return;
@@ -275,6 +300,7 @@ async function boot(): Promise<void> {
       const next = [workspaceId, ...existing.filter((id) => id !== workspaceId)].slice(0, 8);
       saveDesktopConfig(paths.configFile, { recentWorkspaceIds: next });
       trayRefreshHook?.();
+      refreshJumpList();
     } catch {
       // ignore
     }
@@ -363,29 +389,31 @@ async function boot(): Promise<void> {
     // ignore
   }
 
-  // Debounced bounds persistence
+  // Persist window bounds (skip minimized, maximized, or off-screen/tiny bounds).
+  const persistBounds = (sync: boolean) => {
+    try {
+      const winState = win as unknown as { isMinimized?: () => boolean; isMaximized?: () => boolean };
+      const bounds = win.getBounds();
+      if (
+        !shouldPersistWindowBounds(bounds, {
+          isMinimized: winState.isMinimized?.(),
+          isMaximized: winState.isMaximized?.(),
+        })
+      ) {
+        return;
+      }
+      const patch = {
+        windowBounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+      };
+      if (sync) saveDesktopConfig(paths.configFile, patch);
+      else saveDesktopConfigDebounced(paths.configFile, patch, 500);
+    } catch {
+      // ignore
+    }
+  };
   try {
-    win.on("resize", (() => {
-      try {
-        const bounds = win.getBounds();
-        saveDesktopConfigDebounced(paths.configFile, {
-          windowBounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
-        }, 500);
-      } catch {
-        // ignore
-      }
-    }) as (...a: never[]) => void);
-
-    win.on("close", (() => {
-      try {
-        const bounds = win.getBounds();
-        saveDesktopConfig(paths.configFile, {
-          windowBounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
-        });
-      } catch {
-        // ignore persistence failures on close
-      }
-    }) as (...a: never[]) => void);
+    win.on("resize", (() => persistBounds(false)) as (...a: never[]) => void);
+    win.on("close", (() => persistBounds(true)) as (...a: never[]) => void);
   } catch {
     // ignore
   }
@@ -440,6 +468,20 @@ async function boot(): Promise<void> {
     // ignore
   }
 
+  const initialDeepLink = extractDeepLinkFromArgv(process.argv);
+  if (initialDeepLink) {
+    let initialDeepLinkSent = false;
+    win.webContents.on("did-finish-load", (() => {
+      if (initialDeepLinkSent) return;
+      initialDeepLinkSent = true;
+      try {
+        win.webContents.send("crowdos:deep-link", { url: initialDeepLink });
+      } catch {
+        // ignore
+      }
+    }) as (...a: never[]) => void);
+  }
+
   registerCrowdosProtocol(handles, (url: string) => {
     try {
       win.webContents.send("crowdos:deep-link", { url });
@@ -455,8 +497,7 @@ async function boot(): Promise<void> {
     // ignore
   }
 
-  // System Tray setup (live recents from config; counts stay 0 until the
-  // run-status approval plumbing reports them — template renders honestly).
+  // System Tray setup.
   let trayRef: InstanceType<typeof Tray> | null = null;
   const refreshTray = () => {
     if (!trayRef) return;
@@ -468,7 +509,39 @@ async function boot(): Promise<void> {
       }));
       trayRef.setContextMenu(
         Menu.buildFromTemplate(
-          getTrayMenuTemplate({ recentWorkspaces: recents, runningCount: 0, pendingApprovals: 0 }),
+          getTrayMenuTemplate(
+            { recentWorkspaces: recents, runningCount: 0, pendingApprovals: 0 },
+            {
+              onOpen: () => focusMainWindow(win as unknown as Parameters<typeof focusMainWindow>[0]),
+              onOpenWorkspace: (id) => {
+                focusMainWindow(win as unknown as Parameters<typeof focusMainWindow>[0]);
+                try {
+                  win.webContents.send("crowdos:deep-link", {
+                    url: `crowdos://w/${encodeURIComponent(id)}`,
+                  });
+                } catch {
+                  // ignore
+                }
+              },
+              onCheckUpdates: () => {
+                focusMainWindow(win as unknown as Parameters<typeof focusMainWindow>[0]);
+                try {
+                  dialog.showMessageBoxSync(win as never, {
+                    type: "info",
+                    title: "CrowdOS Updates",
+                    message: "No updates available.",
+                    detail: "Auto-install is not wired in v1; install newer releases manually.",
+                    buttons: ["OK"],
+                  });
+                } catch {
+                  // ignore
+                }
+              },
+              onQuit: () => {
+                (app as unknown as { quit: () => void }).quit();
+              },
+            },
+          ),
         ),
       );
     } catch {
@@ -476,7 +549,11 @@ async function boot(): Promise<void> {
     }
   };
   try {
+    const resources = (process as unknown as { resourcesPath?: string }).resourcesPath;
     const iconCandidates = [
+      ...(resources ? [join(resources, "client", "dist", "icon_only_dark.png")] : []),
+      join(__dirname, "..", "..", "client", "dist", "icon_only_dark.png"),
+      join(__dirname, "..", "..", "..", "client", "dist", "icon_only_dark.png"),
       join(__dirname, "..", "..", "client", "public", "icon_only_dark.png"),
       join(__dirname, "..", "..", "..", "client", "public", "icon_only_dark.png"),
     ];
@@ -495,28 +572,7 @@ async function boot(): Promise<void> {
     // Tray is best-effort
   }
 
-  // Windows JumpList recents (Discord/Slack parity for taskbar right-click).
-  try {
-    const jumpCfg = loadDesktopConfig(paths.configFile);
-    const jumpRecents = sanitizeRecentWorkspaceIds(jumpCfg.recentWorkspaceIds).slice(0, 5);
-    if (jumpRecents.length > 0) {
-      (app as unknown as {
-        setJumpList?: (items: Array<{ type: string; items?: Array<Record<string, unknown>> }>) => void;
-      }).setJumpList?.([
-        {
-          type: "custom",
-          items: jumpRecents.map((id) => ({
-            type: "task",
-            title: id,
-            program: process.execPath,
-            args: `crowdos://w/${id}`,
-          })),
-        },
-      ]);
-    }
-  } catch {
-    // ignore
-  }
+  refreshJumpList();
 
   // Single global shortcut (user decision): show/hide the workspace.
   // Everything else stays in-app (Ctrl+K palette) to avoid OS conflicts.
@@ -649,7 +705,7 @@ async function boot(): Promise<void> {
     }
 
     const clientDistDir = dirname(target);
-    // Register app:// protocol to serve client assets seamlessly with proper MIME types
+    const staticAssetExtRe = /\.(?:js|mjs|css|png|jpg|svg|ico|woff2|json|map)$/i;
     try {
       protocol.handle("app", async (req: { url: string }) => {
         const resolvedFile = resolveAppProtocolFile(clientDistDir, req.url);
@@ -658,6 +714,9 @@ async function boot(): Promise<void> {
         }
         if (existsSync(resolvedFile) && statSync(resolvedFile).isFile()) {
           return net.fetch(pathToFileURL(resolvedFile).toString());
+        }
+        if (staticAssetExtRe.test(resolvedFile)) {
+          return new Response("Not Found", { status: 404 });
         }
         const indexPath = join(clientDistDir, "index.html");
         if (existsSync(indexPath)) {
@@ -671,10 +730,6 @@ async function boot(): Promise<void> {
       await win.loadFile(target);
     }
   }
-
-  installGracefulShutdown(handles, async () => {
-    await backend.stop();
-  });
 }
 
 void (app as unknown as { whenReady: () => Promise<void> })

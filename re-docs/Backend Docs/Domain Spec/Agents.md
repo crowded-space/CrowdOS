@@ -140,7 +140,7 @@ Reads (not owned): module tables via `moduleGate.validateReferences` and `module
 
 ## Decisions
 - `[Observed]` Identity-only profiles: prompts, models, tools live in module tables; agents store references — keeps identity stable while cognition is versioned separately (`agent-types.ts:16+`, `agent-service.ts:228-249`).
-- `[Observed]` Deny-by-default permission merge preserves existing grants on partial update — avoids accidental privilege wipe (`agent-service.ts:59-68,390,413,441`). 2026-09-23: the client update path no longer force-grants the full permission blob on every save (`crowdOsStore.ts updateAgent` sends only the fields the user edited; the server-side merge keeps existing values).
+- `[Observed]` Deny-by-default permission merge preserves existing grants on partial update — avoids accidental privilege wipe (`agent-service.ts:59-68,390,413,441`). 2026-09-23: the client update path no longer force-grants the full permission blob on every save (`crowd-os-store.ts updateAgent` sends only the fields the user edited; the server-side merge keeps existing values).
 - `[Observed]` Roster cache is 30s TTL, 50 keys, single-flight on the loader promise with fail-evict — hot mention/trigger paths share one query and transient DB errors are never pinned (`agent-roster-cache.ts:15-30`).
 - `[Observed]` Cache key includes tenant scope plus serialised filters — same filter shape shares an entry, different tenants/filters do not (`agent-service.ts:127-131`).
 - `[Observed]` Escalation pauses first, resolves second — a failing agent can never keep acting while routing is decided.

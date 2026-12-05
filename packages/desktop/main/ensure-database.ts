@@ -1,15 +1,7 @@
 import { fork } from "node:child_process";
 import { existsSync } from "node:fs";
 
-// First-run database migration for the desktop shell.
-//
-// Reuses the existing server one-shot script (`db/bootstrap.ts` → compiled
-// `db/bootstrap.js`, which applies drizzle migrations + pgvector + seed and
-// then exits). It auto-runs main() on import, so it must NEVER be imported —
-// it is forked as a child process with the desktop DATABASE_URL.
-//
-// Zero-Auth note: the local Postgres is trusted (loopback-only, single user);
-// no extra credentials are introduced here.
+// First-run database migration: forks compiled server db/bootstrap.js (auto-runs main() on import, never import directly).
 export interface EnsureDatabaseOptions {
   databaseUrl: string;
   /** Absolute candidate paths for compiled db/bootstrap.js (first hit wins). */
@@ -50,10 +42,7 @@ export async function ensureDatabase(opts: EnsureDatabaseOptions): Promise<Ensur
       resolve(r);
     };
     let child: ReturnType<typeof fork>;
-    // ponytail: fork() under Electron uses the Electron binary as execPath;
-    // ELECTRON_RUN_AS_NODE makes the child behave as plain Node so the
-    // one-shot migrate+seed script runs identically in dev and packaged.
-    // Stderr tail is captured so the next failure is self-explaining.
+    // ELECTRON_RUN_AS_NODE makes fork() run plain Node under Electron; capture stderr tail for diagnostics.
     const stderrTail: string[] = [];
     try {
       child = fork(target, [], {

@@ -30,7 +30,7 @@ Search tab: four grouped sections (Channels with counts, Agents with species/lev
 
 - 2026-09-27 visual polish: section headers are sentence-case 13px medium (no mono-uppercase), agent rows use a text link ("View profile →") instead of a filled badge, tool icons desaturated to zinc. Search flow, sections, and routing unchanged.
 - 2026-10-04 Phase E palette verbs: dual-mode Search + Commands (`role=tablist`), verbs registry `modals/palette-verbs.ts`, deduped single search block, commands empty state. Search-tab routing unchanged.
-- 2026-10-22 audit fixes: server search no longer dies without a database (local-tier message-log fallback, Backend Messages Domain Spec `messageGate.searchLocal`); agent reasoning rows are filtered from message hits; message hits locate the message (bounded page walk + scroll + flash via store `openMessageAt`/`messageLocateTarget` and a `MainChatArea.tsx` locate effect); the empty state states the real search scope. Regression: `crowdOsStore.locateMessage.test.ts`, `routes/search-local-fallback.test.ts` (server).
+- 2026-10-22 audit fixes: server search no longer dies without a database (local-tier message-log fallback, Backend Messages Domain Spec `messageGate.searchLocal`); agent reasoning rows are filtered from message hits; message hits locate the message (bounded page walk + scroll + flash via store `openMessageAt`/`messageLocateTarget` and a `MainChatArea.tsx` locate effect); the empty state states the real search scope. Regression: `crowd-os-store.locate-message.test.ts`, `routes/search-local-fallback.test.ts` (server).
 
 ## User Decision:
 

@@ -73,8 +73,7 @@ Non-goals (other domains):
 - `parseBeforeCursor` — parses `<ISO>;<seq>` into `{ timestamp, seq }`, throws on malformed.
 - `MalformedCursorError` — cursor error type with code `PAGINATION_BAD_CURSOR`.
 - `DEFAULT_PAGE_LIMIT` — default page size constant (50).
-- `listRecentMessages` — raw newest-first rows for context middlewares (DB or file); an implicit PG gap-fill resolves the owning workspace handle first and uses the ambient DB only when no workspace handle resolves. An explicit DB override remains pinned.
-- `messageGate.getChannelMessages` — legacy message list getter.
+- `listRecentMessages` — raw newest-first rows for context middlewares (DB or file, ordered by `(timestamp DESC, sequenceNumber DESC)` in all branches); an implicit PG gap-fill resolves the owning workspace handle first and uses the ambient DB only when no workspace handle resolves. An explicit DB override remains pinned.
 - `messageGate.searchLocal(query, { workspaceId?, limit? })` — workspace-wide local-tier message search (UI audit §2.15, 2026-10-22): scans every per-channel JSONL log under the workspace store, matches content or author name case-insensitively, newest-first, raw store rows with content truncated to 280 chars, limit clamped 1–50. `routes/search.ts` degrades to this port when no database is configured (or the tenant DB is unreachable) so OmniSearch covers persisted history in local mode instead of 500ing. Regression: `routes/search-local-fallback.test.ts`.
 - `messageGate.getChannelMessagesPage` — keyset-paginated message getter.
 - `messageGate.getThreadPage` — thread-scoped raw page getter (THR-015; the Threads domain's message-read path, raw rows incl. `threadId`).
@@ -85,7 +84,7 @@ Non-goals (other domains):
 ## Relations
 Gates this domain calls:
 - `threadGate` (Threads) — `threadGate.allocateSequence(input.threadId, 1, tx)` on the thread append branch (THR-016; `message-service.ts:665`). Gate-to-gate both ways: Threads reads thread pages via `messageGate.getThreadPage` (THR-015).
-- Shared-only: ambient `getDb` (+ optional `db` override), `stripToolCalls`/`parseToolCalls` from `@community-agent/shared` (`message-service.ts:1-5`).
+- Shared-only: ambient `getDb` (+ optional `db` override), `stripToolCalls`/`parseToolCalls` from `@crowdspace/shared` (`message-service.ts:1-20`).
 - Type-only (no runtime dependency): `AuthorityLevel` (`agent-gate.ts`), `MentionMetadata` (`types/mention.types.ts`) (`message-types.ts:1-2`).
 Consumer ports:
 - `messageGate.existsInChannel` is available for exact parent-message validation; the Threads consumer integration is handled in its own domain phase.
@@ -153,7 +152,7 @@ Migrator journal entries MUST use when newer than any deployed max. Older-when e
 
 - MSG-004 boundary pairing resolves single-row adjacency only: each page fetches ONE context row per side (a newer probe for cursor pages + the limit+1 older probe). When tool rows or extra monologue iterations separate a monologue from its final across a page edge, the older page still shows the synthetic *Reasoning completed* row and the final renders bare — multi-row continuity needs cursor-carried pairing state (follow-up if observed).
 - MSG-001 depends on migration 0025 (`messages_channel_thread_sequence_idx`) being applied before replica writes; until then PG still holds the old channel-scoped index and a legit channel/thread seq overlap surfaces as a replica-leg failure routed to outbox replay instead of a silent drop.
-- `buildReplicaInsert` (message-service.ts:566) is exported solely for the in-domain regression test — an internal seam, not a gate port.
+- `appendMessage` PG replica leg updates `"thread_sequences"` when `threadId` is truthy (and `"channel_sequences"` otherwise), and `floorLocalSequenceFromReplica` filters `isNull(messages.threadId)` for channel sequences.
 - MSG-008 fixed: structured tool-call results resolve status from explicit `result.ok`/`result.error` (structuredResultStatus, message-service.ts:175) before the legacy prefix fallback; non-string results JSON-stringify, never `String()` (message-service.ts:290-295). Regression: `message-pagination.test.ts:383`.
 - MSG-009 fixed: thread replies pass the broker INTO `messageGate.append` (routes/threads.ts:110-131) and the route no longer emits `message:new` itself - single emit from the domain (message-service.ts:652/684/736). Regression: `message-pagination.test.ts:418`.
 - MSG-010 fixed: the read gap-fill resolves the workspace-record DB handle (`resolveWorkspaceHandle(workspaceId) ?? getDb()`, `message-service.ts:487`) — the same handle the write replica leg uses; ambient pool stays the single-DB fallback. Regression: `message-pagination.test.ts:527`.

@@ -41,8 +41,9 @@ Non-goals (other domains):
 | ---- | ---- |
 | `approval-types.ts` | Pure policy/helpers, no I/O. `ApprovalRiskClass`/`ApprovalStatus`/`ApprovalRequest`/`CreateApprovalInput`/`DecideApprovalInput` types; `APPROVAL_PENDING_TTL_MS` (5min) + `APPROVAL_REUSABLE_TTL_MS` (1h) env parsing; `isApprovalsEnabled`, `computeScopeHash`, `mapVerdictToRiskClass`, `argsPreviewFromCommand` |
 | `approval-repository.ts` | DB owner. `createRequest`/`createPendingRequest`/`createApprovedRequest`/`getById`/`findPendingByRun`/`listByRun`/`findReusableGrant`/`decide`/`expirePendingApprovals`/`sweepExpired`/`findPending` plus `ApprovalRow` type |
-| `approval-gate.ts` | Thin facade, wire + re-export only, plus single `emitDecided()` emit helper. |
-| `approval-sweeper.ts` | TTL reaper. `sweepApprovalsOnce` fan-out, `sweepOneDb` expire + default-deny resume + emit, `startApprovalSweeper` 5s-delay + 30s interval with `unref`, `stopApprovalSweeper` |
+| `approval-events.ts` | Shared `ApprovalDecidedPayload` type + single `emitDecided()` emit helper (breaks gate→sweeper→gate cycle). |
+| `approval-gate.ts` | Thin facade, wire + re-export only (re-exports `emitDecided`, `sweepApprovalsOnce`, `startApprovalSweeper`, `stopApprovalSweeper`). |
+| `approval-sweeper.ts` | TTL reaper. `sweepApprovalsOnce` fan-out, `sweepOneDb` expire + default-deny resume (only when no other pending approvals remain) + emit, `startApprovalSweeper` 5s-delay + 30s interval (both `unref`ed), `stopApprovalSweeper` |
 | Types (from `approval-types.ts:3`, `approval-types.ts:11`, `db/schema.ts:571`) | `ApprovalRiskClass` (`install/network/destructive/git_push/db_write/general`), `ApprovalStatus` (`pending/approved/denied/expired`), `ApprovalRequest` (full row shape), `CreateApprovalInput` (no id/timestamps), `DecideApprovalInput` (`approved/denied` + decidedBy + optional scope/expires) |
 
 ## Ports
@@ -69,8 +70,10 @@ Non-goals (other domains):
 - `approvalGate.decide` — atomic pending-only claim + optional reusable extension; `null` on loss/miss.
 - `approvalGate.expirePendingApprovals` — bulk `pending → expired`, returns rows (sweeper-only owner).
 - `approvalGate.sweepExpired` — same expiry, returns count.
-- `approvalGate.sweepOnce` — 2026-09-25: queue-facing port, dynamic-imports `approval-sweeper.ts` (no static gate→sweeper→gate cycle); maintenance worker calls this, never the sweeper file.
-- `emitDecided` — single `approval.decided` emit (sweeper + REST/socket + executor share one shape).
+- `approvalGate.sweepOnce` — queue-facing port, static re-export of `sweepApprovalsOnce`.
+- `approvalGate.startSweeper` — starts the periodic 30s approval expiry sweeper (`startApprovalSweeper`).
+- `approvalGate.stopSweeper` — stops the periodic approval expiry sweeper and clears the initial boot timer (`stopApprovalSweeper`).
+- `emitDecided` — single `approval.decided` emit (re-exported from `approval-events.ts`; sweeper + REST/socket + executor share one shape).
 - `approvalGate.isEnabled` — alias of `isApprovalsEnabled`.
 - `approvalGate.computeScopeHash` — alias of `computeScopeHash`.
 - `approvalGate.mapRisk` — alias of `mapVerdictToRiskClass`.

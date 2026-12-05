@@ -1,11 +1,5 @@
-// Pure tray-menu template builder for the desktop shell (P3b stub).
-//
-// Returns Electron `MenuItemConstructorOptions`-shaped plain objects only —
-// the real main process passes the result to `Menu.buildFromTemplate` later.
-// No Electron runtime imports (type-only), no ipc calls, so this stays
-// unit-testable in plain Node without Electron installed.
-// @ts-ignore - electron is an optional peer dependency; type-only import,
-// erased at runtime so `tsc --noEmit` passes without electron installed.
+// Pure tray-menu template builder for the desktop shell.
+// @ts-ignore - electron is an optional peer dependency; type-only import.
 import type { MenuItemConstructorOptions } from "electron";
 
 export interface TrayRecentWorkspace {
@@ -19,12 +13,16 @@ export interface TrayMenuState {
   pendingApprovals: number;
 }
 
-// Recent-workspace items carry their target via the item `id`
-// (`crowdos:windows:open-channel:<workspaceId>`); main wires the click to
-// the `crowdos:windows:open-channel` invoke channel. Pause/Cancel is only
-// enabled while runs are in flight.
+export interface TrayMenuCallbacks {
+  onOpen?: () => void;
+  onOpenWorkspace?: (workspaceId: string) => void;
+  onCheckUpdates?: () => void;
+  onQuit?: () => void;
+}
+
 export function getTrayMenuTemplate(
   state: TrayMenuState,
+  callbacks?: TrayMenuCallbacks,
 ): MenuItemConstructorOptions[] {
   const recentItems: MenuItemConstructorOptions[] =
     state.recentWorkspaces.length > 0
@@ -33,6 +31,7 @@ export function getTrayMenuTemplate(
           id: `crowdos:windows:open-channel:${ws.id}`,
           toolTip: "crowdos:windows:open-channel",
           type: "normal",
+          ...(callbacks?.onOpenWorkspace ? { click: () => callbacks.onOpenWorkspace?.(ws.id) } : {}),
         }))
       : [{ label: "(No recent workspaces)", enabled: false }];
 
@@ -46,6 +45,16 @@ export function getTrayMenuTemplate(
       : "Review Approvals";
 
   return [
+    ...(callbacks?.onOpen
+      ? [
+          {
+            label: "Open CrowdOS",
+            id: "crowdos:windows:open",
+            click: () => callbacks.onOpen?.(),
+          } as MenuItemConstructorOptions,
+          { type: "separator" as const },
+        ]
+      : []),
     { label: "Open Recent", submenu: recentItems },
     { type: "separator" },
     {
@@ -65,8 +74,13 @@ export function getTrayMenuTemplate(
       label: "Check for Updates",
       id: "crowdos:updater:check",
       toolTip: "crowdos:updater:check",
+      ...(callbacks?.onCheckUpdates ? { click: () => callbacks.onCheckUpdates?.() } : {}),
     },
     { type: "separator" },
-    { label: "Quit", role: "quit" },
+    {
+      label: "Quit",
+      role: "quit",
+      ...(callbacks?.onQuit ? { click: () => callbacks.onQuit?.() } : {}),
+    },
   ];
 }

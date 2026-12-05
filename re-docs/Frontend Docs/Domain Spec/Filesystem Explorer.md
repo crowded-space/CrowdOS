@@ -81,7 +81,7 @@ Non-goals: the chat code editor popup itself (see Chat Area — `SandboxCodeView
 
 ## Emits-Listens
 
-- No socket calls in these files. The store listens for `sandbox:updated` → `incrementFilesystemRevision()` (`crowdOsStore.ts:1322-1331`), which re-fetches every tree root, and for `artifact.created/updated` + `diff.created`, which refresh diffs.
+- No socket calls in these files. The store listens for `sandbox:updated` → `incrementFilesystemRevision()` (`crowd-os-store.ts:1322-1331`), which re-fetches every tree root, and for `artifact.created/updated` + `diff.created`, which refresh diffs.
 - File content save/delete and diff apply/revert go over REST via the store / `apiClient`, not sockets.
 
 ## Owns

@@ -1,28 +1,12 @@
-import { createWriteStream, type WriteStream } from "node:fs";
-import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
 import { z } from "zod";
 import { isIpcInvokeChannel } from "../ipc-contracts.js";
 import type { IpcInvokeChannel } from "../ipc-contracts.js";
+import { writeDesktopLogLine } from "./desktop-log.js";
 import { buildNotificationAction } from "./notifications.js";
 import { canAutoUpdate } from "./updater.js";
 
-// IPC → action wiring for the desktop main process (Windows-first, v1).
-//
-// Scope: dialogs, config, notifications, windows, updater, logs. The
-// data-plane channels (filesystem:*, runs:*, approvals:*) intentionally stay on the
-// embedded HTTP API + socket.io in v1 — the renderer already speaks those via
-// apiClient/socket, so main returns a 501-style envelope pointing there
-// instead of duplicating the backend behind IPC.
-//
-// This module never imports Electron values (handles are injected), so it
-// stays unit-testable in plain Node and `tsc --noEmit` passes without the
-// Electron binary installed.
-
+// IPC -> action wiring for the desktop main process (handle-injected, no live Electron imports).
 export interface IpcEventLike {
-  // ponytail: `| null` keeps this assignable to Electron's real
-  // IpcMainInvokeEvent (senderFrame: WebFrameMain | null) now that the
-  // declared electron dep is actually installed; `?.` call sites unaffected.
   senderFrame?: { url?: string } | null;
 }
 
@@ -103,28 +87,6 @@ const REST_FALLBACK_BY_PREFIX: Array<{ prefix: string; area: string }> = [
   { prefix: "crowdos:approvals:", area: "approvals (decide/list)" },
 ];
 
-let activeLogStream: { path: string; stream: WriteStream } | null = null;
-let logDirReady = false;
-
-async function writeDesktopLog(logFile: string, line: string): Promise<void> {
-  if (!logDirReady) {
-    try {
-      await mkdir(dirname(logFile), { recursive: true });
-      logDirReady = true;
-    } catch {
-      // ignore
-    }
-  }
-  if (!activeLogStream || activeLogStream.path !== logFile) {
-    const stream = createWriteStream(logFile, { flags: "a", encoding: "utf8" });
-    stream.on("error", (err) => console.error("[desktop log error]", err));
-    activeLogStream = { path: logFile, stream };
-  }
-  return new Promise<void>((resolve) => {
-    activeLogStream?.stream.write(line, () => resolve());
-  });
-}
-
 export function isTrustedSender(event: IpcEventLike): boolean {
   const url = event?.senderFrame?.url;
   if (!url) return process.env.CROWDOS_DEV === "1";
@@ -172,9 +134,6 @@ async function handleInvoke(
       return { port: backend.port, backendBaseUrl: backend.backendBaseUrl };
     }
     case "crowdos:dialog:openDirectory": {
-      // Nitehunter parity: native openDirectory picker titled
-      // 'Select Repository Root'. Canceled → { canceled: true, path: null },
-      // otherwise the chosen directory (validate/attach stays server-side).
       const opts = dialogOptionsSchema.parse(payload);
       const defaultPath = opts?.defaultPath ?? opts?.initialPath;
       const res = await deps.dialog.showOpenDialog({
@@ -279,8 +238,8 @@ async function handleInvoke(
     }
     case "crowdos:log:write": {
       const parsed = logSchema.parse(payload);
-      const line = `${new Date().toISOString()} [${parsed.level ?? "info"}] ${parsed.message}\n`;
-      await writeDesktopLog(deps.logFile, line);
+      const line = `${new Date().toISOString()} [${parsed.level ?? "info"}] ${parsed.message}`;
+      await writeDesktopLogLine(deps.logFile, line);
       return { ok: true };
     }
     default: {

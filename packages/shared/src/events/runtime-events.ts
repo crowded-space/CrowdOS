@@ -125,11 +125,11 @@ export interface DelegationCompletedEventPayload {
   artifactRef?: string | null;
 }
 
-export type Mode = 'auto' | 'conversational' | 'agentic' | 'coding' | 'research' | 'chat'
+export type Mode = 'auto' | 'conversational' | 'agentic' | 'coding' | 'research' | 'swarm' | 'chat'
 export type ComposerModePayload = Mode
 
 export function isValidMode(mode: unknown): mode is Mode {
-  return typeof mode === 'string' && ['auto', 'conversational', 'agentic', 'coding', 'research', 'chat'].includes(mode)
+  return typeof mode === 'string' && ['auto', 'conversational', 'agentic', 'coding', 'research', 'swarm', 'chat'].includes(mode)
 }
 
 export interface UserMessageEventPayload {
@@ -138,6 +138,9 @@ export interface UserMessageEventPayload {
   mentions: string[];
   mode?: Mode;
   runtimeMode?: Mode;
+  authorName?: string;
+  authorTag?: string;
+  userPreference?: string;
 }
 
 export interface ChannelMessagePayload {
@@ -173,8 +176,11 @@ export interface BrokerEventMap {
   "budget:warning": BudgetWarningEventPayload;
   "budget:exceeded": BudgetExceededEventPayload;
   "workspace:sync": Record<string, never>;
-  "tool:start": { callId?: string; agentId: string; channelId: string; toolName: string; input: unknown };
-  "tool:complete": { callId?: string; agentId: string; channelId: string; toolName: string; output?: string; error?: string; success: boolean; durationMs?: number; structuredToolCall?: unknown };
+  "channel:mount-updated": { channelId: string; workspaceId?: string };
+  "category:mount-updated": { categoryId: string; workspaceId?: string };
+  "workspace:mount-updated": { workspaceId: string };
+  "tool:start": { runId?: string; callId?: string; agentId: string; channelId: string; toolName: string; input: unknown };
+  "tool:complete": { runId?: string; callId?: string; agentId: string; channelId: string; toolName: string; output?: string; error?: string; success: boolean; durationMs?: number; structuredToolCall?: unknown };
   "run.status_changed": RunStatusChangedEventPayload;
   "run.queued": RunQueuedEventPayload;
   "run.compensations": RunCompensationsEventPayload;

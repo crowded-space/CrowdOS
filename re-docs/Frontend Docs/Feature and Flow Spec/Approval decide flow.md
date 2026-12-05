@@ -8,7 +8,7 @@ Let the user grant or deny a pending agent action inline, then resume the run wi
 ## How it works
 1. Card shown: pending approval cards render above messages in the active channel, risk-badged with an args preview.
 2. User decides: Grant / Deny / Grant-for-session calls `decideApproval` (`ApprovalCard.tsx:84-109`).
-3. Persist: store POSTs the decision to `/api/approvals/:id/decision` (`stores/crowdOsStore.ts` via `apiClient`).
+3. Persist: store POSTs the decision to `/api/approvals/:id/decision` (`stores/crowd-os-store.ts` via `apiClient`).
 4. Card updates: `approval.decided` ingestion flips the card to its terminal status display (`ApprovalCard.tsx:69-74`).
 5. Run resumes: the run continues; failed/cancelled turns expose inline Retry via `POST /api/runs/:id/resume`.
 6. Inbox surface: the jobs branch also renders pending approvals as compact `OperationsInbox` rows with the same `decideApproval` path plus Jump (`setActiveChannel`) and Later (`deferLater`, local-only, no server endpoint; deferred rows restore via `undeferInbox`). Failure rows come from message-level cancelled turns plus genuinely failed runs projected from `jobsByRun` (`jobFailureItems`, deduped by runId); their Retry is enabled only when the linked run is `resumable`, matching the Jobs panel. Approval rows carry an amber icon+text badge; mention rows carry a rose icon+text badge — never color-only.

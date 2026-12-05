@@ -24,6 +24,8 @@ import {
   SandboxUpdatedEventSchema,
   WorkspacePatchedEventSchema,
   RuntimeSnapshotEventSchema,
+  RuntimeEvents as RootRuntimeEvents,
+  isValidMode as rootIsValidMode,
 } from '../index.js';
 import { isValidMode, RuntimeEvents } from './events/index.js';
 
@@ -53,6 +55,18 @@ describe('@crowdspace/shared text-utils', () => {
     assert.deepEqual(parseToolCalls('plain assistant response'), []);
   });
 
+  it('parseToolCalls preserves triple backticks inside JSON string values and requires matched quotes', () => {
+    const input = [
+      '<call_tool name="write_file">```json\n{"content":"hello ```ts\\ncode\\n``` world"}\n```</call_tool>',
+      '<call_tool name="mismatched\'>{"bad":true}</call_tool>',
+    ].join('\n');
+
+    const calls = parseToolCalls(input);
+    assert.deepEqual(calls, [
+      { name: 'write_file', input: '{"content":"hello ```ts\\ncode\\n``` world"}' },
+    ]);
+  });
+
   it('stripToolCalls removes full, self-closing, and stray closing tags', () => {
     assert.equal(stripToolCalls(''), '');
     assert.equal(
@@ -65,13 +79,18 @@ describe('@crowdspace/shared text-utils', () => {
 });
 
 describe('@crowdspace/shared runtime modes and events', () => {
-  it('isValidMode accepts documented modes and rejects unknown values', () => {
-    for (const valid of ['auto', 'conversational', 'agentic', 'coding', 'research', 'chat']) {
+  it('isValidMode accepts documented modes including swarm and rejects unknown values', () => {
+    for (const valid of ['auto', 'conversational', 'agentic', 'coding', 'research', 'swarm', 'chat']) {
       assert.equal(isValidMode(valid), true, `expected ${valid} to be valid`);
     }
-    for (const invalid of ['swarm', 'AUTO', '', null, undefined, 42, {}]) {
+    for (const invalid of ['AUTO', '', null, undefined, 42, {}]) {
       assert.equal(isValidMode(invalid), false, `expected ${String(invalid)} to be invalid`);
     }
+  });
+
+  it('root @crowdspace/shared index re-exports RuntimeEvents and isValidMode', () => {
+    assert.equal(RootRuntimeEvents, RuntimeEvents);
+    assert.equal(rootIsValidMode, isValidMode);
   });
 
   it('RuntimeEvents exposes stable wire names', () => {

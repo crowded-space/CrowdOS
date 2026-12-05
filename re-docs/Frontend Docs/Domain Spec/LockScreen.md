@@ -14,10 +14,10 @@ Non-goals (other areas): real authentication/authorization (server pin-gate), ch
 
 - `[Observed]` When locked, a full-viewport blurred veil (`z-[200]`, `role="dialog" aria-modal`) covers the workspace shell with no close path and no Escape handling (`LockScreen.tsx:36-42`).
 - `[Observed]` The only way out is submitting a PIN the backend accepts; wrong PIN shows an inline alert and stays locked (`LockScreen.tsx:22-34,69-73`).
-- `[Observed]` Locking clears the in-memory + localStorage PIN and disconnects the socket; already-rendered content is hidden by blur, not purged (`screenLockStore.ts:51-58`).
-- `[Observed]` Idle lock fires only for workspaces with screenlock enabled, after 5 min without activity, checked every 10 s and on window focus (`App.tsx:54-75`, `screenLockStore.ts:21`).
-- `[Observed]` Any `fetchWorkspaces` 401-shaped screenlock error (matched by `/screenlock/i`) locks the client and clears tenant slices (`crowdOsStore.ts:1717-1722,1801-1810`; `screenLockStore.ts:25-26`).
-- `[Observed]` Unlock re-handshakes the socket and refetches workspaces through one shared path (`unlockWithPin`); success clears the input (`LockScreen.tsx:29`, `screenLockStore.ts:60-72`).
+- `[Observed]` Locking clears the in-memory + localStorage PIN and disconnects the socket; already-rendered content is hidden by blur, not purged (`screen-lock-store.ts:51-58`).
+- `[Observed]` Idle lock fires only for workspaces with screenlock enabled, after 5 min without activity, checked every 10 s and on window focus (`App.tsx:54-75`, `screen-lock-store.ts:21`).
+- `[Observed]` Any `fetchWorkspaces` 401-shaped screenlock error (matched by `/screenlock/i`) locks the client and clears tenant slices (`crowd-os-store.ts:1717-1722,1801-1810`; `screen-lock-store.ts:25-26`).
+- `[Observed]` Unlock re-handshakes the socket and refetches workspaces through one shared path (`unlockWithPin`); success clears the input (`LockScreen.tsx:29`, `screen-lock-store.ts:60-72`).
 - `[Observed]` Settings panel never displays the PIN, only an enabled/disabled badge (`ScreenLockSettingsPanel.tsx:138-147`).
 - `[Inferred]` Manual "Lock now" exists as a store action but no caller was observed in the files read.
 
@@ -26,8 +26,8 @@ Non-goals (other areas): real authentication/authorization (server pin-gate), ch
 1. Opt in: user sets a PIN in the workspace settings panel — validations (≥4 / ≤128 chars, confirm match, current PIN required when already enabled), `POST` via `apiClient`, then `setPin` so this client stays authenticated (`ScreenLockSettingsPanel.tsx:61-98`).
 2. Change/disable: same panel; current PIN required; disable calls `DELETE` then `clearPin` (`ScreenLockSettingsPanel.tsx:100-123`).
 3. Idle lock: `App` wires `mousemove`/`keydown` → throttled `touchActivity` and interval/focus checks → `lock()` when `screenLockEnabled` and idle past `SCREENLOCK_IDLE_MS` (`App.tsx:54-75`).
-4. 401 lock: `fetchWorkspaces` (roster or tenant fetch) sees a screenlock 401 → `lock()` + `clearTenantSlices()` (`crowdOsStore.ts:1717-1722,1801-1810`).
-5. Unlock: overlay autofocuses PIN input (`LockScreen.tsx:18-20`); submit → `unlockWithPin`: trim → `setPin` → socket re-handshake → `fetchWorkspaces` → still a screenlock error means failure, else `locked: false` (`screenLockStore.ts:60-72`).
+4. 401 lock: `fetchWorkspaces` (roster or tenant fetch) sees a screenlock 401 → `lock()` + `clearTenantSlices()` (`crowd-os-store.ts:1717-1722,1801-1810`).
+5. Unlock: overlay autofocuses PIN input (`LockScreen.tsx:18-20`); submit → `unlockWithPin`: trim → `setPin` → socket re-handshake → `fetchWorkspaces` → still a screenlock error means failure, else `locked: false` (`screen-lock-store.ts:60-72`).
 6. Panel stays in sync: enable/disable mirrors `screenLockEnabled` onto the workspace row via direct `setState` (`ScreenLockSettingsPanel.tsx:49-59`).
 
 ## Current Implementation
@@ -35,7 +35,7 @@ Non-goals (other areas): real authentication/authorization (server pin-gate), ch
 | Component | Role |
 |---|---|
 | `LockScreen` (`components/lockscreen/LockScreen.tsx`) | Veil + PIN form; local `pin`/`unlocking`/`failed` state; autofocus; submit gating |
-| `useScreenLockStore` (`stores/screenLockStore.ts`) | `locked`, `lastActivity`, `touchActivity` (5 s throttle), `setLocked`, `lock`, `unlockWithPin`, `isScreenlockError` |
+| `useScreenLockStore` (`stores/screen-lock-store.ts`) | `locked`, `lastActivity`, `touchActivity` (5 s throttle), `setLocked`, `lock`, `unlockWithPin`, `isScreenlockError` |
 | `ScreenLockSettingsPanel` (`components/workspace/ScreenLockSettingsPanel.tsx`) | Per-workspace PIN status, set/change/disable forms, validation + error/notice states |
 | Idle wiring (`src/App.tsx:54-75`) | Activity listeners, 10 s interval check, focus check, per-workspace enable gate |
 | PIN storage (`src/config/pin.ts`) | Memory-first PIN with localStorage mirror (`crowdos_pin`) + `VITE_LOCAL_PIN` fallback |
@@ -66,13 +66,13 @@ Non-goals (other areas): real authentication/authorization (server pin-gate), ch
 
 ## Flags
 
-`SCREENLOCK_IDLE_MS = 5 min`, `ACTIVITY_THROTTLE_MS = 5 s` (`screenLockStore.ts:21-22`) — constants, no env vars or toggles. Per-workspace opt-in flag `screenLockEnabled` (server-sourced).
+`SCREENLOCK_IDLE_MS = 5 min`, `ACTIVITY_THROTTLE_MS = 5 s` (`screen-lock-store.ts:21-22`) — constants, no env vars or toggles. Per-workspace opt-in flag `screenLockEnabled` (server-sourced).
 
 ## Decisions
 
-- `[Observed]` Lock drops credentials + realtime, so "locked means no new data can arrive" — the veil is backed by an actual disconnect (`screenLockStore.ts:6-18,51-58`).
-- `[Observed]` Stale tenant rows are cleared on 401-lock (`clearTenantSlices`), but already-rendered content behind the veil is blur-hidden, not purged — documented in-code as surface-level (`screenLockStore.ts:9-13`).
-- `[Observed]` One shared unlock path for the overlay ("exactly one keyhole", `screenLockStore.ts:17-18`).
+- `[Observed]` Lock drops credentials + realtime, so "locked means no new data can arrive" — the veil is backed by an actual disconnect (`screen-lock-store.ts:6-18,51-58`).
+- `[Observed]` Stale tenant rows are cleared on 401-lock (`clearTenantSlices`), but already-rendered content behind the veil is blur-hidden, not purged — documented in-code as surface-level (`screen-lock-store.ts:9-13`).
+- `[Observed]` One shared unlock path for the overlay ("exactly one keyhole", `screen-lock-store.ts:17-18`).
 - `[Observed]` Panel writes through `apiClient` while unlock verification goes through `fetchWorkspaces` — two paths, one gate signal (`workspaceError`).
 
 ## User Decision:
@@ -92,8 +92,8 @@ Portal branch MUST have a defined lock behavior: veil coverage or explicit unloc
 ## Failure + Resume
 
 - Wrong PIN: inline `role="alert"` message, input kept, stays locked (`LockScreen.tsx:69-73`).
-- Unlock with non-screenlock fetch failure still clears `locked` (`screenLockStore.ts:60-72` returns true unless the error matches screenlock) — a failed refetch can leave an unlocked-but-stale shell; the store-level `workspaceError` is the only signal.
-- `lock()` is idempotent and disconnect is `try/catch`-guarded (`screenLockStore.ts:51-58`).
+- Unlock with non-screenlock fetch failure still clears `locked` (`screen-lock-store.ts:60-72` returns true unless the error matches screenlock) — a failed refetch can leave an unlocked-but-stale shell; the store-level `workspaceError` is the only signal.
+- `lock()` is idempotent and disconnect is `try/catch`-guarded (`screen-lock-store.ts:51-58`).
 - Panel load failure shows an inline error with no retry button; save/disable failures show inline errors and keep form state (`ScreenLockSettingsPanel.tsx:125-131,212-217`).
 - Locked + no active workspace renders the portal branch with no veil (`App.tsx:124-135`) — lock state is invisible there until a workspace is entered.
 - Reconnect behavior: unlock forces `socket.disconnect().connect()`; gap-fill/digest is owned by the store layer (Stores).

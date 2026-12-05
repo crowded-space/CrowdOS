@@ -1,10 +1,10 @@
 # Desktop Docs index
 
-Map only. Truth lives in the domain doc. Backend v2 template (gate-based — `desktopGate.ts` is a real facade).
+Map only. Truth lives in the domain doc. Backend v2 template (gate-based — `desktop-gate.ts` is a real facade).
 
 | Domain | Gate (code) | Doc | Status |
 |---|---|---|---|
-| Desktop Shell | `packages/desktop/desktopGate.ts` | <Domain Spec/Desktop Shell.md> | draft |
+| Desktop Shell | `packages/desktop/desktop-gate.ts` | <Domain Spec/Desktop Shell.md> | draft |
 
 Rule: gate shape change → same task updates the doc.
 

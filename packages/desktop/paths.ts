@@ -1,12 +1,7 @@
 import { join, normalize } from "node:path";
 
 // Filesystem roots for the desktop shell.
-//
-// IMPORTANT: never call process.cwd() here (or in any new desktop code).
-// The working directory is launch-dependent (dev runner vs. packaged app vs.
-// tests) and must not be treated as the data/workspace root. Callers inject
-// the Electron `app.getPath("userData")` value instead, which keeps this
-// module pure, deterministic, and unit-testable without Electron.
+// Invariant: never call process.cwd() here; callers inject app.getPath("userData").
 
 export function resolveDesktopDataRoot(appUserDataPath: string): string {
   if (!appUserDataPath || appUserDataPath.trim().length === 0) {

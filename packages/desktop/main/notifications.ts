@@ -1,30 +1,23 @@
-// Pure notification logic for the desktop shell (P3b hardening stub).
-//
-// No Electron value imports here: the real main process wires the Electron
-// `Notification` module later (showing the native toast + routing its click
-// through `buildNotificationAction`). This file stays runtime-free so unit
-// tests can import it in plain Node.
+// Pure notification gating and deep-link mapping for the desktop shell.
 
 export interface DesktopNotification {
   title: string;
   body: string;
   channelId?: string;
+  workspaceId?: string;
   runId?: string;
 }
 
-// Deep-link targets the main process routes on Notification click:
-//   crowdos://c/<channelId>      — open a channel
-//   crowdos://w/<ws>/<channelId> — open a workspace channel pair
 export type CrowdosDeepLink =
   | `crowdos://c/${string}`
-  | `crowdos://w/${string}/${string}`;
+  | `crowdos://w/${string}/${string}`
+  | `crowdos://w/${string}`
+  | "crowdos://";
 
 export interface NotificationAction {
   deepLink: CrowdosDeepLink;
 }
 
-// Native toasts are reserved for terminal run states plus approval prompts
-// (all other run-status chatter stays inside the renderer timeline).
 const NATIVE_STATUSES: ReadonlySet<string> = new Set([
   "completed",
   "failed",
@@ -37,9 +30,6 @@ export function shouldShowNativeNotification(runStatus: string): boolean {
   return NATIVE_STATUSES.has(normalized);
 }
 
-// A `channelId` already shaped as "<ws>/<channel>" maps to the `w` form;
-// a plain id maps to the `c` form. With no channel context the action
-// deep-links to the app home and main decides routing.
 export function buildNotificationAction(
   notification: DesktopNotification,
 ): NotificationAction {
@@ -54,5 +44,9 @@ export function buildNotificationAction(
   if (parts.length === 1) {
     return { deepLink: `crowdos://c/${parts[0]}` };
   }
-  return { deepLink: `crowdos://c/` };
+  const wsId = (notification.workspaceId ?? "").trim();
+  if (wsId.length > 0) {
+    return { deepLink: `crowdos://w/${wsId}` };
+  }
+  return { deepLink: "crowdos://" };
 }

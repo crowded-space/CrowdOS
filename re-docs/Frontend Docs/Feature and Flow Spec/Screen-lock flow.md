@@ -3,15 +3,15 @@
 ## Intent
 Block casual physical access with a non-dismissible PIN veil that also drops credentials and realtime, so locked means no new data can arrive.
 ## Architectural decision
-- [Observed] Lock drops the held PIN (memory + localStorage mirror) and disconnects the socket — the veil is backed by an actual disconnect, not theater (`screenLockStore.ts:51-58`).
-- [Observed] Already-rendered content is blur-hidden, not purged — documented in-code as surface-level protection (`screenLockStore.ts:9-13`).
-- [Observed] One shared unlock path (`unlockWithPin`) is the only keyhole: set PIN → socket re-handshake → refetch → clear lock (`screenLockStore.ts:60-72`).
+- [Observed] Lock drops the held PIN (memory + localStorage mirror) and disconnects the socket — the veil is backed by an actual disconnect, not theater (`screen-lock-store.ts:51-58`).
+- [Observed] Already-rendered content is blur-hidden, not purged — documented in-code as surface-level protection (`screen-lock-store.ts:9-13`).
+- [Observed] One shared unlock path (`unlockWithPin`) is the only keyhole: set PIN → socket re-handshake → refetch → clear lock (`screen-lock-store.ts:60-72`).
 ## How it works
-1. Lock trigger (idle): `App` wires `mousemove`/`keydown` to throttled `touchActivity` with a 10 s interval + focus check; idle past 5 min locks workspaces with `screenLockEnabled` (`App.tsx:54-75`, `screenLockStore.ts:21-22,44-47`).
-2. Lock trigger (401): a screenlock-shaped fetch error during workspace refresh calls `lock()` and clears tenant slices (`crowdOsStore.ts:1717-1722,1801-1810`).
+1. Lock trigger (idle): `App` wires `mousemove`/`keydown` to throttled `touchActivity` with a 10 s interval + focus check; idle past 5 min locks workspaces with `screenLockEnabled` (`App.tsx:54-75`, `screen-lock-store.ts:21-22,44-47`).
+2. Lock trigger (401): a screenlock-shaped fetch error during workspace refresh calls `lock()` and clears tenant slices (`crowd-os-store.ts:1717-1722,1801-1810`).
 3. Veil: `App` mounts `<LockScreen/>` over the shell when `locked`; the veil is a full-viewport blurred `role="dialog"` modal with no close path (`App.tsx:181`, `LockScreen.tsx:36-42`).
 4. PIN entry: the overlay autofocuses the PIN input and gates submit on non-empty, non-busy state (`LockScreen.tsx:18-20,22-24,50-67`).
-5. Verify: `unlockWithPin` trims, stores the PIN, forces `socket.disconnect().connect()`, and refetches workspaces; a still-screenlock error returns false and stays locked (`screenLockStore.ts:60-72`, `LockScreen.tsx:28-33`).
+5. Verify: `unlockWithPin` trims, stores the PIN, forces `socket.disconnect().connect()`, and refetches workspaces; a still-screenlock error returns false and stays locked (`screen-lock-store.ts:60-72`, `LockScreen.tsx:28-33`).
 6. Unlock: success clears the input and lock state; wrong PIN shows an inline alert and keeps the veil (`LockScreen.tsx:29,69-73`).
 7. Refresh: post-unlock state arrives via the refetch; gap-fill and digest resume through the store reconnect path.
 ## Components involved

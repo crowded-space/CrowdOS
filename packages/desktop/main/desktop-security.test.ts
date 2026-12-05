@@ -1,26 +1,33 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 import { resolveAppProtocolFile } from "./app-protocol.js";
+import { shouldPersistWindowBounds } from "./app-shell.js";
 import {
   loadDesktopConfig,
   sanitizeRecentWorkspaceIds,
   saveDesktopConfig,
   saveDesktopConfigDebounced,
 } from "./config-store.js";
+import { closeDesktopLogStream, writeDesktopLogLine } from "./desktop-log.js";
 import {
   buildOpenChannelDeepLink,
   isTrustedSender,
   registerIpcHandlers,
   type IpcEventLike,
 } from "./ipc-handlers.js";
+import { isAllowedExternal, isAllowedNavigation } from "./navigation-guard.js";
+import { buildNotificationAction } from "./notifications.js";
+import { getTrayMenuTemplate } from "./tray-menu.js";
 
 const tempDirs: string[] = [];
 
-afterEach(() => {
+afterEach(async () => {
   delete process.env.CROWDOS_DEV;
+  await closeDesktopLogStream();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });
@@ -174,5 +181,106 @@ describe("saveDesktopConfig timer cancellation", () => {
 
     const persisted = loadDesktopConfig(configFile);
     assert.deepEqual(persisted.windowBounds, { width: 900, height: 700 });
+  });
+});
+
+describe("navigation-guard hardening", () => {
+  it("compares devServerUrl by origin rather than string prefix", () => {
+    const opts = { backendPort: 12077, devServerUrl: "http://127.0.0.1:22077" };
+    assert.equal(isAllowedNavigation("http://127.0.0.1:22077/workspace/1", opts), true);
+    assert.equal(isAllowedNavigation("http://127.0.0.1:22077.evil.example/", opts), false);
+    assert.equal(isAllowedNavigation("http://127.0.0.1:2207/", opts), false);
+  });
+
+  it("enforces trailing path.sep on file: renderer directory prefix", () => {
+    const allowedDir = join(tmpdir(), "crowdos-nav", "dist");
+    const allowedIndex = join(allowedDir, "index.html");
+    const siblingEvil = join(tmpdir(), "crowdos-nav", "dist-evil", "index.html");
+    const opts = { backendPort: 12077, allowedRendererPaths: [allowedIndex] };
+
+    assert.equal(isAllowedNavigation(pathToFileURL(allowedIndex).href, opts), true);
+    assert.equal(isAllowedNavigation(pathToFileURL(siblingEvil).href, opts), false);
+  });
+
+  it("blocks all loopback and unspecified hosts in isAllowedExternal", () => {
+    for (const blocked of [
+      "http://localhost:8080",
+      "http://127.0.0.1:3000",
+      "http://127.0.0.2:8080",
+      "http://127.1:8080",
+      "http://0.0.0.0:12077",
+      "http://[::1]:12077",
+      "http://[::]:12077",
+    ]) {
+      assert.equal(isAllowedExternal(blocked), false, `expected ${blocked} to be blocked`);
+    }
+    assert.equal(isAllowedExternal("https://example.com/docs"), true);
+  });
+});
+
+describe("writeDesktopLogLine sanitization and stream reuse", () => {
+  it("strips CR/LF from single-line messages and switches streams cleanly", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "crowdos-log-"));
+    tempDirs.push(dir);
+    const logA = join(dir, "a.log");
+    const logB = join(dir, "b.log");
+
+    await writeDesktopLogLine(logA, "2026-01-01T00:00:00Z [info] line1\r\nline2\nline3");
+    await writeDesktopLogLine(logB, "2026-01-01T00:00:01Z [warn] switched");
+    await closeDesktopLogStream();
+
+    assert.equal(readFileSync(logA, "utf8"), "2026-01-01T00:00:00Z [info] line1 line2 line3\n");
+    assert.equal(readFileSync(logB, "utf8"), "2026-01-01T00:00:01Z [warn] switched\n");
+  });
+});
+
+describe("shouldPersistWindowBounds", () => {
+  it("skips minimized, maximized, off-screen, and undersized bounds", () => {
+    assert.equal(
+      shouldPersistWindowBounds({ x: 100, y: 100, width: 1200, height: 800 }, { isMinimized: true }),
+      false,
+    );
+    assert.equal(
+      shouldPersistWindowBounds({ x: 0, y: 0, width: 1920, height: 1080 }, { isMaximized: true }),
+      false,
+    );
+    assert.equal(shouldPersistWindowBounds({ x: -32000, y: -32000, width: 160, height: 28 }), false);
+    assert.equal(shouldPersistWindowBounds({ x: 100, y: 100, width: 150, height: 500 }), false);
+    assert.equal(shouldPersistWindowBounds({ x: 100, y: 100, width: 1200, height: 800 }), true);
+  });
+});
+
+describe("notifications and tray callbacks", () => {
+  it("routes empty channelId to workspace or app root instead of invalid path", () => {
+    assert.deepEqual(buildNotificationAction({ title: "Done", body: "", workspaceId: "ws_1" }), {
+      deepLink: "crowdos://w/ws_1",
+    });
+    assert.deepEqual(buildNotificationAction({ title: "Done", body: "" }), {
+      deepLink: "crowdos://",
+    });
+  });
+
+  it("wires tray menu click callbacks", () => {
+    const called: string[] = [];
+    const tpl = getTrayMenuTemplate(
+      { recentWorkspaces: [{ id: "ws_1", name: "ws_1" }], runningCount: 0, pendingApprovals: 0 },
+      {
+        onOpen: () => called.push("open"),
+        onOpenWorkspace: (id) => called.push(`ws:${id}`),
+        onCheckUpdates: () => called.push("updates"),
+        onQuit: () => called.push("quit"),
+      },
+    );
+    const openItem = tpl.find((i) => i.id === "crowdos:windows:open");
+    const recentMenu = tpl.find((i) => i.label === "Open Recent")?.submenu as Array<{ click?: () => void }>;
+    const updatesItem = tpl.find((i) => i.id === "crowdos:updater:check");
+    const quitItem = tpl.find((i) => i.label === "Quit");
+
+    openItem?.click?.({} as never, undefined, {} as never);
+    recentMenu?.[0]?.click?.();
+    updatesItem?.click?.({} as never, undefined, {} as never);
+    quitItem?.click?.({} as never, undefined, {} as never);
+
+    assert.deepEqual(called, ["open", "ws:ws_1", "updates", "quit"]);
   });
 });

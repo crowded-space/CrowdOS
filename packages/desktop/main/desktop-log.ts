@@ -1,55 +1,65 @@
-// Desktop file log (logs/desktop.log).
-//
-// QA audit 2026-09-23 finding: the file log documented by the dev launcher
-// and the Desktop Shell spec never existed. crowdos:log:write (the only
-// writer) had no renderer callers, and the main process / embedded backend
-// only logged to the parent terminal stdout - which vanishes when the
-// terminal closes and does not exist at all in a packaged build.
-//
-// This module is the single writer:
-//   1. startDesktopLogTee(logFile) captures main-process console
-//      warn/error and appends them to the file (never swallows the
-//   2. The existing crowdos:log:write IPC keeps its own appender for the
-//      renderer (any future caller works as documented).
-//
-// The stream is append-only, created lazily, and errors are swallowed so a
-// logging failure can never take the shell down.
+// Single append-only writer for <userData>/logs/desktop.log; errors are swallowed.
 
 import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
 import { dirname } from "node:path";
 
-let stream: WriteStream | null = null;
+let activeStream: { path: string; stream: WriteStream } | null = null;
 let installedTee = false;
 
-export function appendDesktopLog(logFile: string, line: string): void {
-  try {
-    if (!stream) {
-      mkdirSync(dirname(logFile), { recursive: true });
-      stream = createWriteStream(logFile, { flags: "a", encoding: "utf8" });
-      stream.on("error", () => {
-        // Keep logging failures silent-but-alive; drop the stream so the
-        // next write retries (e.g. after the file is deleted while running).
-        stream = null;
-      });
+export function writeDesktopLogLine(logFile: string, line: string): Promise<void> {
+  return new Promise((resolve) => {
+    try {
+      if (activeStream && activeStream.path !== logFile) {
+        try {
+          activeStream.stream.end();
+        } catch {
+          // ignore close errors
+        }
+        activeStream = null;
+      }
+      if (!activeStream) {
+        mkdirSync(dirname(logFile), { recursive: true });
+        const stream = createWriteStream(logFile, { flags: "a", encoding: "utf8" });
+        stream.on("error", () => {
+          if (activeStream?.stream === stream) activeStream = null;
+          resolve();
+        });
+        activeStream = { path: logFile, stream };
+      }
+      const sanitized = String(line).replace(/[\r\n]+/g, " ").trimEnd() + "\n";
+      activeStream.stream.write(sanitized, () => resolve());
+    } catch {
+      resolve();
     }
-    stream.write(line);
-  } catch {
-    // Logging must never crash the shell.
-  }
+  });
+}
+
+export function appendDesktopLog(logFile: string, line: string): void {
+  void writeDesktopLogLine(logFile, line);
+}
+
+/** Close the active log stream (primarily for test cleanup on Windows). */
+export function closeDesktopLogStream(): Promise<void> {
+  if (!activeStream) return Promise.resolve();
+  const current = activeStream.stream;
+  activeStream = null;
+  return new Promise((resolve) => {
+    try {
+      current.end(() => resolve());
+    } catch {
+      resolve();
+    }
+  });
 }
 
 /** Best-effort timestamped line for the shared desktop log. */
 export function logDesktopLine(logFile: string, level: string, message: string): void {
   const ts = new Date().toISOString();
-  const clean = String(message).replace(/\r?\n$/, "");
-  appendDesktopLog(logFile, ts + " [" + level + "] " + clean + "\n");
+  const clean = String(message).replace(/[\r\n]+/g, " ").trimEnd();
+  void writeDesktopLogLine(logFile, `${ts} [${level}] ${clean}`);
 }
 
-/**
- * Tee main-process console warn/error into the desktop log. Main-process
- * boot failures, embedded-backend errors, and updater noise are the signals
- * support needs from a packaged build; info/log spam stays console-only.
- */
+/** Tee main-process console warn/error into the desktop log. */
 export function startDesktopLogTee(logFile: string): void {
   if (installedTee) return;
   installedTee = true;

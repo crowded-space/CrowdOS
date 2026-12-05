@@ -8,9 +8,7 @@ import {
 // erased at runtime so `tsc --noEmit` passes without electron installed.
 import type { ContextBridge, IpcRenderer } from "electron";
 
-// Minimal structural shapes for the Electron preload APIs. The real preload
-// entry (Phase P1) passes the live `ipcRenderer` / `contextBridge` in, so
-// this module never imports Electron values and stays testable in plain Node.
+// Structural shapes so preload stays testable in plain Node without Electron.
 export interface PreloadIpcRenderer {
   invoke(channel: string, payload?: unknown): Promise<unknown>;
   on(channel: string, listener: (event: unknown, value: unknown) => void): unknown;
@@ -50,11 +48,7 @@ export interface CrowdosBridgeApi {
     channel: IpcEventChannel,
     listener: (payload: unknown) => void,
   ): CrowdosEventUnsubscribe;
-  // Nitehunter parity: typed `select-repository` wrapper over
-  // `crowdos:dialog:openDirectory`. The client tree UI already calls
-  // `window.crowdos.pickDirectory({ initialPath })` and falls back to
-  // `/api/fs/pick-folder` + manual browser when absent — this makes the
-  // native path actually resolve in the desktop shell.
+  // Typed wrapper over `crowdos:dialog:openDirectory` for native repository selection.
   pickDirectory(opts?: PickDirectoryOptions): Promise<PickDirectoryResult>;
 }
 

@@ -1,19 +1,4 @@
-// Embedded Fastify backend (QUEUE_MODE=inline, loopback-only).
-//
-// Hosts the API + worker inline in the Electron main process via the
-// side-effect-free `buildServer()` factory from
-// `packages/server/src/create-app.ts`, then `start()` listens on
-// 127.0.0.1 and `stop()` owns graceful shutdown.
-//
-// Why NOT a static `import ... from "@crowdspace/server/..."` here:
-// cross-workspace TS imports are awkward and a packaged Electron build may
-// not ship the server source at all. We therefore resolve the factory with
-// a path-agnostic dynamic import and fall back to a no-op handle so the
-// main-process wiring (single-instance lock, shutdown hook) keeps working.
-//
-// DB URL handling: pass-through via env — this module never assigns
-// `process.env.DATABASE_URL`. The desktop shell must set it before calling.
-
+// Embedded Fastify backend (QUEUE_MODE=inline, loopback-only) resolved via dynamic buildServer() import.
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -37,9 +22,6 @@ export async function startEmbeddedBackend(
   if (!Number.isInteger(opts.port) || opts.port <= 0) {
     throw new Error("startEmbeddedBackend: opts.port must be a positive integer");
   }
-  // Local-only parity: an empty URL means the embedded server runs without a
-  // database. The connection string still flows through process.env (owned by
-  // the desktop shell) and is never assigned here.
 
   const fileCandidates: string[] = [
     join(__dirname, "..", "..", "..", "server", "dist", "create-app.js"),
