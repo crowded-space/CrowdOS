@@ -10,9 +10,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
-import { setRegistryFilePathForTests } from "../workspace/workspace-registry.js";
-import { channelMountGate } from "../channel-mounts/channel-mount-gate.js";
-import { writeWorkspaceRuntimeConfig } from "../workspace/workspace-runtime.js";
+import { setRegistryFilePathForTests } from "../Workspace/workspace-registry.js";
+import { channelMountGate } from "../ChannelMounts/channel-mount-gate.js";
+import { writeWorkspaceRuntimeConfig } from "../Workspace/workspace-runtime.js";
 
 let base: string;
 let registryFile: string;
@@ -224,5 +224,14 @@ describe("canon virtual mount resolution", () => {
   it("refuses a channel id that does not exist", async () => {
     const res = await channelMountGate.setEffectiveMounts({ channelId: "ch-missing", mounts: [CH_MOUNT] });
     expect(res.ok).toBe(false);
+  });
+
+  it("refuses a missing channel id even when workspaceId is provided", async () => {
+    const res = await channelMountGate.setEffectiveMounts({
+      workspaceId: "ws-1",
+      channelId: "ch-missing",
+      mounts: [CH_MOUNT],
+    });
+    expect(res).toEqual({ ok: false, error: "Channel not found" });
   });
 });

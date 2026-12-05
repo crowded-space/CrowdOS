@@ -1,6 +1,6 @@
 import { agentRegistry } from "./agent-service.js";
-import { messageGate } from "../messages/message-gate.js";
-import type { EventBroker } from "../event-broker/event-broker-gate.js";
+import { messageGate } from "../Messages/message-gate.js";
+import type { EventBroker } from "../EventBroker/event-broker-gate.js";
 import type { AgentProfile } from "./agent-types.js";
 import { randomUUID } from "node:crypto";
 

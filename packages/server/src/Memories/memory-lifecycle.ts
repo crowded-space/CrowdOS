@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, count as sqlCount, eq, inArray, isNotNull, lte } from "drizzle-orm";
 import { getDb, runWithDb, dbScopeKey, isDatabaseConfigured, dbForWorkspace } from "../shared/config/database.js";
-import { forEachWorkspaceDb } from "../workspace/workspace-gate.js";
+import { forEachWorkspaceDb } from "../Workspace/workspace-gate.js";
 import { agentMemoryNotes, memoryUpdateLog } from "../db/schema.js";
 import { numEnv } from "./memory-env.js";
 import { memorySessionDiscards } from "./memory-session-discards.js";
@@ -193,7 +193,7 @@ export async function enforceNoteCap(
       agentId,
       action: "cap_archive",
       reason: `note_cap:${cap}`,
-    });
+    }, opts);
   }
   return { archived: victims.length };
 }
@@ -201,11 +201,11 @@ export async function enforceNoteCap(
 /** Cap safety net across every agent with active notes. */
 export async function enforceCapsAllAgents(cap: number = getNoteCap()): Promise<number> {
   const db = getDb();
-  const rows = await db.query.agentMemoryNotes.findMany({
-    where: eq(agentMemoryNotes.lifecycleStatus, "active"),
-    columns: { agentId: true },
-  });
-  const agentIds = [...new Set(rows.map((r) => r.agentId))];
+  const rows = await db
+    .selectDistinct({ agentId: agentMemoryNotes.agentId })
+    .from(agentMemoryNotes)
+    .where(eq(agentMemoryNotes.lifecycleStatus, "active"));
+  const agentIds = rows.map((r) => r.agentId);
   let archived = 0;
   // ponytail: concurrency 5 via chunks, order-independent sum
   for (let i = 0; i < agentIds.length; i += 5) {
@@ -288,7 +288,7 @@ export async function softSuppressNote(
     reason,
     fieldsChanged: ["suppressUntil"],
     previousValues: { suppressUntil: existing.suppressUntil },
-  });
+  }, opts);
   return true;
 }
 

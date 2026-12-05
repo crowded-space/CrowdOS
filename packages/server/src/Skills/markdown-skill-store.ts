@@ -1,22 +1,5 @@
-// §20 Markdown skill store — discovery-first, lazily expanded.
-//
-// Canon (mock-structure-polished): skills live inside the owning workspace:
-//
-//   <workspaceFolder>/vfs/.crowdos/skills/<slug>.md
-//
-// resolved through the same per-workspace store root as every other local tier.
-//
-// The two properties this module exists to provide:
-//
-//   DISCOVERY (listSummaries)  — id/name/description/category only. No bodies.
-//                                 This is what replaces wholesale prompt
-//                                 injection: the agent learns a skill EXISTS
-//                                 for one line of tokens.
-//   EXPANSION (getSkill)       — the full Markdown body, fetched only for the
-//                                 skills actually needed this turn.
-//
-// A skill file that fails to parse is SKIPPED and reported (never thrown): a
-// typo in one Markdown file must not be able to break context assembly.
+// §20 Markdown skill store (`<workspace>/vfs/.crowdos/skills/<slug>.md`): discovery-first summaries, lazy body expansion.
+// Malformed skill files are skipped and reported rather than thrown.
 
 import { promises as fs } from "node:fs";
 import { join } from "node:path";

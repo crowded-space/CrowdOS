@@ -23,6 +23,10 @@ vi.mock("../shared/config/database.js", async (importOriginal) => {
   return {
     ...actual,
     isDatabaseConfigured: () => h.tier === "pg",
+    resolveTier: () =>
+      h.tier === "pg"
+        ? { tier: "dual" as const, url: "postgresql://mock/db" }
+        : { tier: "local" as const, url: null },
     isConnectionError: () => false,
     getDb: () => ({
       query: {
@@ -43,7 +47,7 @@ vi.mock("../shared/config/database.js", async (importOriginal) => {
 });
 
 import { channelMountGate } from "./channel-mount-gate.js";
-import { setRegistryFilePathForTests } from "../workspace/workspace-registry.js";
+import { setRegistryFilePathForTests } from "../Workspace/workspace-registry.js";
 
 const TEST_ROOT = realpathSync(mkdtempSync(join(tmpdir(), "crowdos-cm-fix-")));
 const TEST_REGISTRY = join(TEST_ROOT, "workspaces.json");

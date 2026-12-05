@@ -279,11 +279,12 @@ export class SkillService {
    * use this port instead of writing `agentSkills` directly.
    */
   async replaceAgentSkills(agentId: string, skillIds: string[]): Promise<void> {
+    const uniqueIds = [...new Set(skillIds)];
     await withTransaction(async (tx: any) => {
       await tx.delete(agentSkills).where(eq(agentSkills.agentId, agentId));
-      if (skillIds.length > 0) {
+      if (uniqueIds.length > 0) {
         await tx.insert(agentSkills).values(
-          skillIds.map((skillId) => ({ agentId, skillId, isEnabled: true }))
+          uniqueIds.map((skillId) => ({ agentId, skillId, isEnabled: true }))
         );
       }
     });
@@ -328,12 +329,12 @@ export class SkillService {
     }
     if (!db) {
       // No database handle (Local-only): resolve through the owning gates.
-      const { agentGate } = await import("../agents/agent-gate.js");
+      const { agentGate } = await import("../Agents/agent-gate.js");
       const agent = await agentGate.getById(agentId, undefined, workspaceId).catch(() => null);
       toolkitModuleId = (agent as { toolkitModuleId?: string | null } | null)?.toolkitModuleId;
       if (toolkitModuleId) {
         try {
-          const { moduleGate } = await import("../modules/module-gate.js");
+          const { moduleGate } = await import("../Modules/module-gate.js");
           const toolkit = await moduleGate.toolkit.get(toolkitModuleId, workspaceId);
           const tools = (toolkit as { tools?: unknown } | null)?.tools;
           if (Array.isArray(tools)) {
@@ -366,7 +367,7 @@ export class SkillService {
     // cycle that breaks suites loading mention-parser->socket->registry.
     let UNIVERSAL_TOOLS: string[];
     try {
-      const mod = await import("../tools/tools-gate.js");
+      const mod = await import("../Tools/tools-gate.js");
       UNIVERSAL_TOOLS = (mod as { UNIVERSAL_TOOL_IDS?: string[] }).UNIVERSAL_TOOL_IDS ?? [
         "open_memory",
         "discard_memory_from_context",
@@ -388,7 +389,7 @@ export class SkillService {
       ];
     }
     try {
-      const { toolsGate } = await import("../tools/tools-gate.js");
+      const { toolsGate } = await import("../Tools/tools-gate.js");
       for (const t of UNIVERSAL_TOOLS) {
         try {
           if (toolsGate.has(t)) toolIds.add(t);

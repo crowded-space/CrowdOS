@@ -1,9 +1,4 @@
-// ─── Workspace Screenlock PIN (internal) ─────────────────────────────
-// Per-workspace opt-in screenlock. Only scrypt hashes are persisted
-// (in local workspaces.json registry & optionally workspaces.screen_lock_pin_hash);
-// plaintext PINs never touch the disk/DB.
-// Crypto lives in Shared/auth/pin-gate (importable shared infra); this module
-// owns the workspace-row read/write + API-safe sanitizing.
+// Per-workspace opt-in scrypt screenlock PINs (hashes in workspaces.json / workspaces table; plaintext never persisted).
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -31,12 +26,10 @@ export function sanitizeWorkspace<T extends Record<string, unknown>>(
 }
 
 async function loadHash(workspaceId: string): Promise<{ exists: boolean; hash: string | null }> {
-  try {
-    const record = await getWorkspaceRecord(workspaceId);
-    if (record) {
-      return { exists: true, hash: record.screenLockPinHash ?? null };
-    }
-  } catch {}
+  const record = await getWorkspaceRecord(workspaceId);
+  if (record) {
+    return { exists: true, hash: record.screenLockPinHash ?? null };
+  }
 
   try {
     const db = getDb();

@@ -27,8 +27,8 @@ afterAll(() => {
   (env as any).DATABASE_URL = prevDatabaseUrl;
 });
 
-vi.mock("../workspace/workspace-gate.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../workspace/workspace-gate.js")>();
+vi.mock("../Workspace/workspace-gate.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../Workspace/workspace-gate.js")>();
   const records = new Map<string, any>();
   return {
     ...actual,

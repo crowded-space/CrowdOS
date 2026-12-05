@@ -46,8 +46,8 @@ vi.mock("../shared/config/database.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../workspace/workspace-gate.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../workspace/workspace-gate.js")>();
+vi.mock("../Workspace/workspace-gate.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../Workspace/workspace-gate.js")>();
   return {
     ...actual,
     tierContextFor: async (workspaceId?: string | null) =>
@@ -61,8 +61,8 @@ vi.mock("../workspace/workspace-gate.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../channels/channel-gate.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../channels/channel-gate.js")>();
+vi.mock("../Channels/channel-gate.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../Channels/channel-gate.js")>();
   return {
     ...actual,
     channelGate: {

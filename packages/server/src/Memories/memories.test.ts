@@ -24,15 +24,15 @@ vi.mock("../shared/sockets/register-socket-server.js", () => ({
   globalBroker: null,
 }));
 
-vi.mock("../tools/safety/guard.js", () => ({
+vi.mock("../Tools/safety/guard.js", () => ({
   Guard: { validatePath: () => "/tmp/memtest" },
 }));
 
-vi.mock("../tools/safety/hardened-exec.js", () => ({
+vi.mock("../Tools/safety/hardened-exec.js", () => ({
   execHardened: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
 }));
 
-vi.mock("../agents/agent-gate.js", () => ({
+vi.mock("../Agents/agent-gate.js", () => ({
   agentGate: { list: async () => [] },
 }));
 
@@ -48,7 +48,7 @@ import { memoriesGate } from "./memories-gate.js";
 import { embedText } from "./embeddings.js";
 import { resetMemorySweeperForTests } from "./memory-lifecycle.js";
 import type { MemoryStoreResult } from "./memories-gate.js";
-import { toolsGate } from "../tools/tools-gate.js";
+import { toolsGate } from "../Tools/tools-gate.js";
 
 function assertOk<T>(result: MemoryStoreResult<T>): T {
   if (!result.ok) throw new Error(`expected ok, got ${result.error.code}: ${result.error.message}`);
@@ -623,5 +623,36 @@ describe("MEM-007/009/012/019 · narrow ledger fixes", () => {
     memTestStore.notes.push(note);
     await memoriesGate.discardFromContext("raven", CHANNEL, note.id, "not relevant");
     expect(memoriesGate.sessionDiscards.listDiscarded(AGENT, CHANNEL)).toContain(note.id);
+  });
+
+  it("local mirror preserves suppressUntil when syncing notes to local store", async () => {
+    const { mirrorMemoryNote, readLocalMemoryNotes } = await import("./memory-local-store.js");
+    const { setLocalStoreDirForTests } = await import("../shared/core/local-file.js");
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "mem-local-suppress-"));
+    setLocalStoreDirForTests(dir);
+    try {
+      const until = "2026-12-31T00:00:00.000Z";
+      await mirrorMemoryNote("agent-sup", {
+        id: "2026-07-04-sup000000001",
+        noteType: "episodic",
+        lifecycleStatus: "suppressed",
+        suppressUntil: until,
+        suppressReason: "manual",
+        suppressedAt: "2026-07-04T00:00:00.000Z",
+        hook: "h",
+        brief: "b",
+      });
+      const rows = await readLocalMemoryNotes("agent-sup");
+      expect(rows).toHaveLength(1);
+      expect(rows[0].suppressUntil).toBe(until);
+      expect(rows[0].suppressReason).toBe("manual");
+      expect(rows[0].suppressedAt).toBe("2026-07-04T00:00:00.000Z");
+    } finally {
+      setLocalStoreDirForTests(null);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

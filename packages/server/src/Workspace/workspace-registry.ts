@@ -281,11 +281,11 @@ export async function listWorkspaces(): Promise<WorkspaceDescriptor[]> {
 
 export async function getWorkspaceRecord(id: string): Promise<WorkspaceRecord | null> {
   const cached = recordCache.get(id);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) return structuredClone(cached);
   const records = await readAllRaw();
   const match = records.find((w) => w.id === id) || null;
   recordCache.set(id, match);
-  return match;
+  return structuredClone(match);
 }
 
 export async function getWorkspaceDescriptor(id: string): Promise<WorkspaceDescriptor | null> {

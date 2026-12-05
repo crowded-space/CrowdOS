@@ -13,7 +13,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
 import { env } from "../shared/config/env.js";
-import { setRegistryFilePathForTests } from "../workspace/workspace-registry.js";
+import { setRegistryFilePathForTests } from "../Workspace/workspace-registry.js";
 
 // No live DB: unset the env singleton so any unbound getDb() fails fast.
 const prevDatabaseUrl = env.DATABASE_URL;

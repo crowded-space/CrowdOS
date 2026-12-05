@@ -1,19 +1,5 @@
-// ─── Workspace Database Runtime (Phase 2: DB routing) ───────────────
-// Pooled per-workspace Postgres handles with an LRU cap, idle eviction, and
-// URL-hash rotation. Secrets live only in workspaces.json connection strings
-// held in memory — never in logs or errors.
-// ponytail: `.env` lookup kept as legacy fallback; remove when importer lands.
-//
-// Routing contract (workspace-scoped):
-//   - `getWorkspaceDb(workspaceId)` resolves `{ db, source: "workspace" }`
-//     from the registry record (or per-workspace env file).
-//   - No id or no assigned URL throws NO_DATABASE — NEVER the process-wide
-//     DATABASE_URL pool (that fallback was the "single predetermined db" leak).
-//     Callers degrade to local files.
-//   - `source === "global"` is retained on the type for the tenant hook's
-//     local-mode branch but is no longer produced here.
-//   - One drizzle handle === one Postgres database: never mix handles inside
-//     a single transaction.
+// Per-workspace pooled Postgres handles (LRU cap + idle eviction); secrets stay in memory only.
+// No workspace ID or URL throws NO_DATABASE instead of falling back to global DATABASE_URL.
 
 import { createHash } from "node:crypto";
 import { drizzle } from "drizzle-orm/postgres-js";

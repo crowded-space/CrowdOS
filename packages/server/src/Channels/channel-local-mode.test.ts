@@ -19,10 +19,10 @@ afterAll(() => {
 });
 
 import { channelGate } from "./channel-gate.js";
-import { messageGate } from "../messages/message-gate.js";
-import { agentRegistry } from "../agents/agent-service.js";
-import { localSeedDefaultAgent } from "../agents/agent-local-store.js";
-import { resolveChannelMount } from "../channel-mounts/channel-mount-service.js";
+import { messageGate } from "../Messages/message-gate.js";
+import { agentRegistry } from "../Agents/agent-service.js";
+import { localSeedDefaultAgent } from "../Agents/agent-local-store.js";
+import { resolveChannelMount } from "../ChannelMounts/channel-mount-service.js";
 
 let dir: string;
 
@@ -291,5 +291,32 @@ describe("guard parity: rename / case / archived / category / seed", () => {
     const again = await channelGate.seedLocalPresets("ws-seed");
     expect(again.category.id).toBe(seeded.category.id);
     expect(again.channel.id).toBe(seeded.channel.id);
+  });
+
+  it("listCategories filters archived nested channels and scopes by workspaceId", async () => {
+    const catA = await channelGate.createCategory({ name: "CatA", workspaceId: "ws-list-a", createdBy: "system" });
+    const catB = await channelGate.createCategory({ name: "CatB", workspaceId: "ws-list-b", createdBy: "system" });
+    const chActive = await channelGate.create(
+      { name: "active-ch", type: "standard", createdBy: "system", categoryId: catA.id, position: 0 } as any,
+      undefined,
+      "ws-list-a",
+    );
+    const chArchived = await channelGate.create(
+      { name: "archived-ch", type: "standard", createdBy: "system", categoryId: catA.id, position: 1 } as any,
+      undefined,
+      "ws-list-a",
+    );
+    await channelGate.create(
+      { name: "other-ws-ch", type: "standard", createdBy: "system", categoryId: catB.id, position: 0 } as any,
+      undefined,
+      "ws-list-b",
+    );
+    const archivedId = (chArchived as any).channel?.id ?? (chArchived as any).id;
+    const activeId = (chActive as any).channel?.id ?? (chActive as any).id;
+    await channelGate.update(archivedId, { type: "archived" } as any, undefined, "ws-list-a");
+
+    const catsA = await channelGate.listCategories({ workspaceId: "ws-list-a" });
+    expect(catsA.map((c: any) => c.id)).toEqual([catA.id]);
+    expect(catsA[0].channels.map((c: any) => c.id)).toEqual([activeId]);
   });
 });

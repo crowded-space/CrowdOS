@@ -29,8 +29,8 @@ afterAll(() => {
 
 let recorderHandle: any = null;
 
-vi.mock("../workspace/workspace-gate.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../workspace/workspace-gate.js")>();
+vi.mock("../Workspace/workspace-gate.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../Workspace/workspace-gate.js")>();
   return {
     ...actual,
     // Every named workspace resolves dual in this suite; the URL is derived

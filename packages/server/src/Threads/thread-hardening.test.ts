@@ -7,8 +7,8 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
 import { env } from "../shared/config/env.js";
 import { validatorCompiler } from "../shared/core/validation.js";
-import { channelGate } from "../channels/channel-gate.js";
-import { messageGate } from "../messages/message-gate.js";
+import { channelGate } from "../Channels/channel-gate.js";
+import { messageGate } from "../Messages/message-gate.js";
 import { threadRoutes } from "../routes/threads.js";
 import { threadGate } from "./thread-gate.js";
 import {

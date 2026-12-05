@@ -6,11 +6,11 @@
 // wait loop owns retry semantics the funnel would duplicate; research-runtime
 // child hops stay direct until consolidated (STATE-002).
 // Depends-on: runs-gate, messages/message-gate, event-broker-gate (gates only)
-import { runsGate } from "../runs/runs-gate.js";
-import { messageGate } from "../messages/message-gate.js";
-import type { RunStatus } from "../runs/runs-gate.js";
-import type { AppendMessageInput, AppendMessageOpts } from "../messages/message-gate.js";
-import type { EventBroker } from "../event-broker/event-broker-gate.js";
+import { runsGate } from "../Runs/runs-gate.js";
+import { messageGate } from "../Messages/message-gate.js";
+import type { RunStatus } from "../Runs/runs-gate.js";
+import type { AppendMessageInput, AppendMessageOpts } from "../Messages/message-gate.js";
+import type { EventBroker } from "../EventBroker/event-broker-gate.js";
 import {
   emitRunStatus,
   flushPendingRunStatusEvents,
@@ -58,7 +58,7 @@ export async function applyRunTransition(input: RunTransitionInput) {
   let broker: EventBroker | null | undefined = input.broker;
   if (!broker) {
     try {
-      broker = (await import("../event-broker/event-broker-gate.js")).getSharedBroker();
+      broker = (await import("../EventBroker/event-broker-gate.js")).getSharedBroker();
     } catch {
       broker = null;
     }

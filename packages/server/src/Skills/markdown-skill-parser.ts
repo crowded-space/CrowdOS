@@ -1,28 +1,4 @@
-// §20 Markdown skill parser: front-matter + body, no dependencies.
-//
-// Format (`skills/<slug>.md`):
-//
-//   ---
-//   id: debugging
-//   name: Debugging
-//   category: cognitive
-//   topic: root-cause-analysis
-//   description: One line, shown during discovery.
-//   tools: read_file, execute_bash
-//   workflowPattern: react
-//   enabled: true
-//   ---
-//   ## Procedure
-//   ...markdown body, expanded only on demand...
-//
-// Design rules:
-//   * Hand-rolled front-matter (scalars + comma lists). A skill file must never
-//     be able to crash discovery, and pulling a YAML dependency into the hot
-//     path for eight scalar keys is not worth it.
-//   * PARSE FAILURES ARE VALUES, NOT THROWS. A malformed skill is skipped with a
-//     reported reason; it must never take down context assembly.
-//   * An unknown `category` is a parse error — §20 defines a closed taxonomy, and
-//     silently coercing would let a typo quietly disable the taxonomy.
+// §20 Markdown skill parser: scalar front-matter + body. Parse failures return `{ skill: null, error }` (never throw).
 
 import type { SkillCategory, MarkdownSkill, SkillParseResult } from "./markdown-skill-types.js";
 import { SKILL_CATEGORIES } from "./markdown-skill-types.js";
@@ -30,7 +6,7 @@ import type { SkillWorkflowPattern } from "./skill-types.js";
 
 export const MAX_SKILL_BODY_CHARS = 50_000;
 
-const FRONT_MATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
+const FRONT_MATTER_RE = /^---\r?\n(?:---\r?\n?|([\s\S]*?)\r?\n---\r?\n?)/;
 const WORKFLOW_PATTERNS: readonly SkillWorkflowPattern[] = ["react", "plan_execute", "evaluator_optimizer"];
 
 function isCategory(value: string): value is SkillCategory {
@@ -99,7 +75,7 @@ export function parseMarkdownSkill(raw: string, filePath: string): SkillParseRes
   if (!match) {
     return { skill: null, error: `${filePath}: missing front-matter block (--- ... ---)` };
   }
-  const { values: fm, foldedKeys } = parseScalarFrontMatter(match[1]);
+  const { values: fm, foldedKeys } = parseScalarFrontMatter(match[1] ?? "");
   const body = text.slice(match[0].length).trim();
 
   if (foldedKeys.length > 0) {

@@ -25,7 +25,7 @@ vi.mock("../shared/config/database.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../workspace/workspace-gate.js", async (importOriginal) => {
+vi.mock("../Workspace/workspace-gate.js", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,

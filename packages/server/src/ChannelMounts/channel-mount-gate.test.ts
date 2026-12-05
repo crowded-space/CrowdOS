@@ -18,7 +18,7 @@ const REPO_DIR = join(TEST_HOME, "repo-a");
 const CHANNEL_REPO = join(TEST_HOME, "repo-channel");
 
 import { channelMountGate } from "./channel-mount-gate.js";
-import { setRegistryFilePathForTests } from "../workspace/workspace-registry.js";
+import { setRegistryFilePathForTests } from "../Workspace/workspace-registry.js";
 import { localStoreDirsForTests, setLocalStoreDirForTests } from "../shared/core/local-file.js";
 import { channelMountRoutes } from "../routes/channel-mounts.js";
 import { filesystemRoutes } from "../routes/filesystem.js";
@@ -377,7 +377,7 @@ describe("channelMountGate", () => {
 
   describe("panel/tool agreement", () => {
     it("scope().path equals resolveToolRoot() for the same (workspaceId, channelId)", async () => {
-      const { resolveToolRoot } = await import("../tools/tool-registry.js");
+      const { resolveToolRoot } = await import("../Tools/tool-registry.js");
       writeWorkspaces([workspaceRecord("ws-agree", { mountPath: REPO_DIR })]);
       writeJson("channels.json", [channelRow("ch-agree", { workspaceId: "ws-agree" })]);
       setRegistryFilePathForTests(TEST_REGISTRY);
@@ -393,7 +393,7 @@ describe("channelMountGate", () => {
     });
 
     it("agrees on the Zone A fallback too", async () => {
-      const { resolveToolRoot } = await import("../tools/tool-registry.js");
+      const { resolveToolRoot } = await import("../Tools/tool-registry.js");
       writeWorkspaces([workspaceRecord("ws-agree-local")]);
       setRegistryFilePathForTests(TEST_REGISTRY);
       const scope = await channelMountGate.scope({ workspaceId: "ws-agree-local" });
@@ -470,7 +470,7 @@ describe("channelMountGate", () => {
       const res = await channelMountGate.attachWorkspace("ws-attach", REPO_DIR);
       expect(res.ok).toBe(true);
 
-      const { getWorkspaceRecord } = await import("../workspace/workspace-registry.js");
+      const { getWorkspaceRecord } = await import("../Workspace/workspace-registry.js");
       const record = await getWorkspaceRecord("ws-attach");
       expect(record?.mountPath).toBeDefined();
       expect(samePath(record!.mountPath!, REPO_DIR)).toBe(true);
@@ -487,7 +487,7 @@ describe("channelMountGate", () => {
       const res = await channelMountGate.attachWorkspace("ws-clear", null);
       expect(res.ok).toBe(true);
 
-      const { getWorkspaceRecord } = await import("../workspace/workspace-registry.js");
+      const { getWorkspaceRecord } = await import("../Workspace/workspace-registry.js");
       const record = await getWorkspaceRecord("ws-clear");
       expect(record?.mountPath).toBeNull();
       expect(samePath(record!.rootPath, join(TEST_SANDBOX, "ws-clear"))).toBe(true);
@@ -795,6 +795,15 @@ describe("channelMountGate", () => {
       expect(anonRoots.statusCode).toBe(200);
       expect(anonRoots.json().roots).toContain(TEST_ROOT);
       await anon.close();
+    });
+
+    it("refuses deeply nested paths inside a workspace vfs sandbox", async () => {
+      const deepDir = join(TEST_ROOT, "ws-deep", "vfs", "a", "b", "c", "d", "e");
+      mkdirSync(join(TEST_ROOT, "ws-deep", "vfs", ".crowdos"), { recursive: true });
+      mkdirSync(deepDir, { recursive: true });
+      const res = await channelMountGate.validate(deepDir);
+      expect(res.valid).toBe(false);
+      expect(res.error).toContain("vfs/");
     });
   });
 });

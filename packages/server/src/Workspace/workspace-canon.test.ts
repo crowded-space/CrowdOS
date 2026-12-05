@@ -16,7 +16,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   DEFAULT_WORKSPACE_SCOPE,
@@ -27,13 +27,13 @@ import {
   resolveWorkspaceFolderSync,
   setLocalStoreDirForTests,
 } from "../shared/core/local-file.js";
-import { localSeedDefaultAgent, localGetAgent, localListAgents } from "../agents/agent-local-store.js";
+import { localSeedDefaultAgent, localGetAgent, localListAgents } from "../Agents/agent-local-store.js";
 import {
   localCreateCategory,
   localCreateChannel,
   localListCategories,
   localListChannels,
-} from "../channels/channel-local-store.js";
+} from "../Channels/channel-local-store.js";
 import {
   defaultWorkspaceRuntimeConfig,
   readWorkspaceRuntimeConfig,
@@ -64,13 +64,16 @@ function agentFileName(agentId: string): string {
 beforeEach(() => {
   base = mkdtempSync(join(tmpdir(), "crowdos-canon-"));
   setLocalStoreDirForTests(base);
+  vi.stubEnv("CROWDOS_WORKSPACE_REGISTRY_FILE", join(base, "workspaces.json"));
   return () => {
+    vi.unstubAllEnvs();
     setLocalStoreDirForTests(null);
     rmSync(base, { recursive: true, force: true });
   };
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   setLocalStoreDirForTests(null);
 });
 
@@ -247,5 +250,25 @@ describe("canon runtime object (vfs/.crowdos/workspace.json)", () => {
     expect(cfg.artifactDir).toBe("vfs/artifacts");
     expect(cfg.fsMounts.mode).toBe("default");
     expect(cfg.fsMounts.mounts).toEqual([]);
+  });
+
+  it("getWorkspaceRecord returns a clone so caller mutations do not corrupt the cache", async () => {
+    const { saveWorkspaceRecord, getWorkspaceRecord } = await import("./workspace-registry.js");
+    await saveWorkspaceRecord({
+      id: "ws-clone",
+      name: "Clone Test",
+      icon: "",
+      databaseUrl: "",
+      rootPath: join(base, "ws-clone"),
+      mountPath: null,
+      screenLockPinHash: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    const first = await getWorkspaceRecord("ws-clone");
+    expect(first).not.toBeNull();
+    first!.name = "Mutated";
+    const second = await getWorkspaceRecord("ws-clone");
+    expect(second?.name).toBe("Clone Test");
   });
 });

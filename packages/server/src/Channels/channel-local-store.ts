@@ -252,6 +252,7 @@ export async function localListChannels(opts?: {
   limit?: number;
   cursor?: string | null;
   workspaceId?: string | null;
+  includeArchived?: boolean;
 }): Promise<any[]> {
   const limit = Math.max(1, opts?.limit ?? 200);
   let offset = 0;
@@ -271,7 +272,7 @@ export async function localListChannels(opts?: {
   const rows = await readJsonArray<LocalChannelRow>(CHANNELS_FILE, workspaceId);
   return rows
     .filter((r) => !workspaceId || !r.workspaceId || r.workspaceId === workspaceId)
-    .filter((r) => r.archivedAt === null)
+    .filter((r) => opts?.includeArchived || r.archivedAt === null)
     .filter((r) => !keyset || r.position > keyset.position || (r.position === keyset.position && r.id > keyset.id))
     .sort((a, b) => a.position - b.position || (a.id < b.id ? -1 : 1))
     .slice(offset, offset + limit)
@@ -283,6 +284,7 @@ export async function localChannelListSnapshot(opts?: {
   limit?: number;
   cursor?: string | null;
   workspaceId?: string | null;
+  includeArchived?: boolean;
 }): Promise<{ rows: any[]; ids: Set<string> }> {
   const limit = Math.max(1, opts?.limit ?? 200);
   let offset = 0;
@@ -304,7 +306,7 @@ export async function localChannelListSnapshot(opts?: {
   return {
     ids: new Set(scopedRows.map((row) => row.id)),
     rows: scopedRows
-      .filter((r) => r.archivedAt === null)
+      .filter((r) => opts?.includeArchived || r.archivedAt === null)
       .filter((r) => !keyset || r.position > keyset.position || (r.position === keyset.position && r.id > keyset.id))
       .sort((a, b) => a.position - b.position || (a.id < b.id ? -1 : 1))
       .slice(offset, offset + limit)
@@ -494,6 +496,11 @@ export async function localDeleteChannel(
   );
   if (conflictGeneral) return { conflictGeneral: true };
   if (!deleted) return { notFound: true };
+  await mutateJsonArray<LocalChannelSettingsRow>(
+    CHANNEL_SETTINGS_FILE,
+    (rows) => rows.filter((r) => r.channelId !== id),
+    found.scope,
+  ).catch(() => {});
   return { deleted: true };
 }
 
@@ -564,7 +571,7 @@ export async function localListCategoriesWithChannels(opts?: {
   return cats.slice(offset, offset + limit).map((cat) => ({
     ...cat,
     channels: chans
-      .filter((c) => c.categoryId === cat.id)
+      .filter((c) => c.categoryId === cat.id && c.archivedAt == null && (!workspaceId || !c.workspaceId || c.workspaceId === workspaceId))
       .sort((a, b) => a.position - b.position)
       .slice(0, 100)
       .map(reviveChannel),

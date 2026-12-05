@@ -14,8 +14,8 @@ import type { CreateThreadInput, UpdateThreadInput, threadCallContext } from "./
 // THR-015: cross-domain reads go through the owning gates (AGENTS §2 gate-to-
 // gate), never domain internals: channel reads via channelGate, thread message
 // pages via the Messages-owned port messageGate.getThreadPage.
-import { channelGate } from "../channels/channel-gate.js";
-import { messageGate } from "../messages/message-gate.js";
+import { channelGate } from "../Channels/channel-gate.js";
+import { messageGate } from "../Messages/message-gate.js";
 
 // THR-004: drizzle 0.45 wraps driver errors (DrizzleQueryError) and puts the
 // postgres error on `.cause`, so a top-level `err.code === "23505"` check never
@@ -41,10 +41,16 @@ async function resolveThreadDb(ctx?: threadCallContext): Promise<any> {
   return getDb();
 }
 
+function channelMatchesWorkspace(channel: { workspaceId?: string | null } | null | undefined, workspaceId?: string | null): boolean {
+  if (!channel) return false;
+  if (!workspaceId) return true;
+  return channel.workspaceId == null || channel.workspaceId === workspaceId;
+}
+
 async function isLocalThreadTier(ctx?: threadCallContext): Promise<boolean> {
   if (ctx?.db) return false;
   if (ctx?.workspaceId) {
-    const { tierContextFor } = await import("../workspace/workspace-gate.js");
+    const { tierContextFor } = await import("../Workspace/workspace-gate.js");
     return resolveTier(await tierContextFor(ctx.workspaceId)).tier === "local";
   }
   // Context-free legacy callers operate on the process-wide pool. Tenant
@@ -70,7 +76,7 @@ export async function createThread(input: CreateThreadInput, ctx?: threadCallCon
       }),
       db.query.threads.findFirst({ where: eq(threads.parentMessageId, input.parentMessageId) }),
     ]);
-    if (!channel) return { error: "channel_not_found" as const };
+    if (!channelMatchesWorkspace(channel, ctx?.workspaceId)) return { error: "channel_not_found" as const };
     if (!parentExists) return { error: "parent_not_found" as const };
     // If the parent already anchors a thread, that thread IS the thread for
     // this message: return it idempotently instead of minting a second thread
@@ -82,7 +88,7 @@ export async function createThread(input: CreateThreadInput, ctx?: threadCallCon
     rootId = input.parentMessageId;
   } else {
     const channel = await db.query.channels.findFirst({ where: eq(channels.id, input.channelId) });
-    if (!channel) return { error: "channel_not_found" as const };
+    if (!channelMatchesWorkspace(channel, ctx?.workspaceId)) return { error: "channel_not_found" as const };
   }
 
   const id = `thr_${randomUUID().slice(0, 8)}`;
@@ -140,7 +146,13 @@ export async function getThread(id: string, ctx?: threadCallContext) {
     return found ? found.thread : undefined;
   }
   const db = await resolveThreadDb(ctx);
-  return db.query.threads.findFirst({ where: eq(threads.id, id) });
+  const row = await db.query.threads.findFirst({ where: eq(threads.id, id) });
+  if (!row) return undefined;
+  if (ctx?.workspaceId && db.query?.channels?.findFirst) {
+    const ch = await db.query.channels.findFirst({ where: eq(channels.id, row.channelId) });
+    if (!channelMatchesWorkspace(ch, ctx.workspaceId)) return undefined;
+  }
+  return row;
 }
 
 export async function listThreads(channelId: string, opts?: { includeArchived?: boolean; limit?: number; cursor?: string | null }, ctx?: threadCallContext) {
@@ -173,6 +185,10 @@ export async function listThreads(channelId: string, opts?: { includeArchived?: 
     return filteredRows.slice(offset, offset + limit);
   }
   const db = await resolveThreadDb(ctx);
+  if (ctx?.workspaceId && db.query?.channels?.findFirst) {
+    const ch = await db.query.channels.findFirst({ where: eq(channels.id, channelId) });
+    if (!channelMatchesWorkspace(ch, ctx.workspaceId)) return [];
+  }
   const limit = Math.min(200, Math.max(1, opts?.limit ?? 50));
   const base = opts?.includeArchived ? eq(threads.channelId, channelId) : and(eq(threads.channelId, channelId), eq(threads.status, "active"));
   // Keyset on (lastActivityAt,id) "ISO;id"; old numeric offset cursors still accepted via offset fallback.
@@ -218,20 +234,22 @@ export async function updateThread(id: string, input: UpdateThreadInput, ctx?: t
   };
   const updateData: Record<string, unknown> = { updatedAt: new Date() };
   if (input.title !== undefined) updateData.title = input.title;
-  if (input.status !== undefined) {
+  if (input.status !== undefined || ctx?.workspaceId) {
     const existing = await getThread(id, ctx);
     if (!existing) return { notFound: true as const };
-    const from = (existing as unknown as Record<string, unknown>).status as string;
-    if (!(ALLOWED[from] ?? []).includes(input.status)) {
-      return { error: "illegal_transition", from, to: input.status } as const;
+    if (input.status !== undefined) {
+      const from = (existing as unknown as Record<string, unknown>).status as string;
+      if (!(ALLOWED[from] ?? []).includes(input.status)) {
+        return { error: "illegal_transition", from, to: input.status } as const;
+      }
+      updateData.status = input.status;
+      // THR-014: stamp leave-active time on every non-active move, never
+      // overwrite the first stamp.
+      if (input.status !== "active" && !(existing as unknown as Record<string, unknown>).archivedAt) {
+        updateData.archivedAt = new Date();
+      }
+      if (input.status === "active") updateData.expiresAt = null;
     }
-    updateData.status = input.status;
-    // THR-014: stamp leave-active time on every non-active move, never
-    // overwrite the first stamp.
-    if (input.status !== "active" && !(existing as unknown as Record<string, unknown>).archivedAt) {
-      updateData.archivedAt = new Date();
-    }
-    if (input.status === "active") updateData.expiresAt = null;
   }
   const [updated] = await db.update(threads).set(updateData as any).where(eq(threads.id, id)).returning();
   if (!updated) return { notFound: true as const };
@@ -290,10 +308,13 @@ export async function deleteThread(id: string, ctx?: threadCallContext) {
   if (!existing) return { notFound: true as const };
   // THR-005: SET NULL rule. Replies survive as channel messages (their
   // thread_id clears) instead of dangling on a deleted thread.
+  const ch = db.query?.channels?.findFirst
+    ? await db.query.channels.findFirst({ where: eq(channels.id, existing.channelId) })
+    : null;
   await db.transaction(async (tx: any) => {
     await messageGate.detachThreadReplies(id, {
       channelId: existing.channelId,
-      workspaceId: ctx?.workspaceId,
+      workspaceId: ch?.workspaceId ?? ctx?.workspaceId,
       db: tx,
       allowLegacyNullWorkspace: true,
     });
@@ -398,7 +419,8 @@ async function forEachLocalChannel(
       limit: LOCAL_CHANNEL_PAGE_SIZE,
       cursor,
       workspaceId,
-    });
+      includeArchived: true,
+    } as any);
     if (rows.length === 0) return false;
     for (const channel of rows) {
       if (await visit(channel)) return true;

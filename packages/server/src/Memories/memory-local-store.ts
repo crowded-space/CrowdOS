@@ -53,6 +53,9 @@ export interface LocalMemoryNote {
   // degraded path cannot honor suppression parity (TS2559 fix).
   suppressUntil?: string | null;
   suppressReason?: string | null;
+  archivedAt?: string | null;
+  archiveReason?: string | null;
+  suppressedAt?: string | null;
 }
 
 function toLocal(agentId: string, note: Record<string, unknown>): LocalMemoryNote {
@@ -87,6 +90,11 @@ function toLocal(agentId: string, note: Record<string, unknown>): LocalMemoryNot
     detailed: String(g("detailed", "")),
     createdAt: iso(g("createdAt")),
     updatedAt: iso(g("updatedAt")),
+    suppressUntil: g("suppressUntil", null) ? iso(g("suppressUntil")) : null,
+    suppressReason: (g("suppressReason", null) as string | null) ?? null,
+    archivedAt: g("archivedAt", null) ? iso(g("archivedAt")) : null,
+    archiveReason: (g("archiveReason", null) as string | null) ?? null,
+    suppressedAt: g("suppressedAt", null) ? iso(g("suppressedAt")) : null,
   };
 }
 

@@ -22,7 +22,7 @@ afterAll(() => {
 
 import { agentGate } from "./agent-gate.js";
 import { localUpsertAgent } from "./agent-local-store.js";
-import { moduleGate } from "../modules/module-gate.js";
+import { moduleGate } from "../Modules/module-gate.js";
 
 let dir: string;
 

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lt, or } from "drizzle-orm";
 
 import { getDb, dbScopeKey, withTransaction, runWithDb, dualWrite, resolveTier, isConnectionError, isSchemaMismatchError } from "../shared/config/database.js";
-import { tierContextFor } from "../workspace/workspace-gate.js";
+import { tierContextFor } from "../Workspace/workspace-gate.js";
 import {
   localDeleteAgent,
   localGetAgent,
@@ -12,13 +12,15 @@ import {
   localUpsertAgent,
 } from "./agent-local-store.js";
 import {
+  localDeleteInstructionStack,
   localListInstructionStackLinks,
   localReplaceInstructionStack,
 } from "./agent-instruction-stack-local-store.js";
-import { skillsGate } from "../skills/skills-gate.js";
-import { forEachWorkspaceDb } from "../workspace/workspace-gate.js";
+import { localDeleteAgentRuntimeOverrides } from "./agent-runtime-override-local-store.js";
+import { skillsGate } from "../Skills/skills-gate.js";
+import { forEachWorkspaceDb } from "../Workspace/workspace-gate.js";
 import { markAgentWorking, markAgentIdle } from "../shared/core/agent-heartbeat.js";
-import type { EventBroker } from "../event-broker/event-broker-gate.js";
+import type { EventBroker } from "../EventBroker/event-broker-gate.js";
 import type { RuntimeStatus } from "../types/runtime.types.js";
 import { getCachedRoster, invalidateRosterCache } from "./agent-roster-cache.js";
 import {
@@ -90,7 +92,7 @@ function mergeRoster(pgRows: AgentProfile[], localRows: AgentProfile[]): AgentPr
   const byId = new Map<string, AgentProfile>();
   for (const r of pgRows) byId.set(r.id, r);
   for (const r of localRows) byId.set(r.id, r);
-  return [...byId.values()].sort((a, b) => a.authorityLevel - b.authorityLevel || (a.name < b.name ? -1 : 1));
+  return [...byId.values()].sort((a, b) => a.authorityLevel - b.authorityLevel || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 function limitOf(filters: AgentRegistryFilters): number {
@@ -251,7 +253,9 @@ export class AgentRegistry {
       // workspaces must not resolve to the first row. Unscoped (undefined)
       // keeps legacy exact behavior for tests/seeds.
       const clauses = [eq(agents.id, id)];
-      if (workspaceId !== undefined && workspaceId !== null) clauses.push(eq(agents.workspaceId, workspaceId));
+      if (workspaceId !== undefined && workspaceId !== null) {
+        clauses.push(or(eq(agents.workspaceId, workspaceId), isNull(agents.workspaceId))!);
+      }
       const record = await dbOverride.query.agents.findFirst({
         where: and(...clauses),
       });
@@ -302,7 +306,7 @@ export class AgentRegistry {
     // local tier then only re-resolves UNKNOWN ids (ensureDefaults seeds the
     // default); PG tiers validate the reference like any other id. The
     // explicit property keeps `input.instructionModuleId` typed `string`.
-    const { DEFAULT_INSTRUCTION_MODULE_ID } = await import("../modules/module-gate.js");
+    const { DEFAULT_INSTRUCTION_MODULE_ID } = await import("../Modules/module-gate.js");
     let input = {
       ...rawInput,
       instructionModuleId: rawInput.instructionModuleId ?? DEFAULT_INSTRUCTION_MODULE_ID,
@@ -395,7 +399,7 @@ export class AgentRegistry {
       // module ids against the local store, seeding the canon instruction
       // default when missing (no model default is seeded: zero providers by
       // contract), so "Launch Assembly" works before any module is created.
-      const { moduleGate, DEFAULT_INSTRUCTION_MODULE_ID } = await import("../modules/module-gate.js");
+      const { moduleGate, DEFAULT_INSTRUCTION_MODULE_ID } = await import("../Modules/module-gate.js");
       await moduleGate.ensureDefaults(input.workspaceId ?? null);
       // create() normalizes null/undefined ("No instructions") to the canon
       // default id before this runs, so only UNKNOWN ids need the fallback —
@@ -415,9 +419,10 @@ export class AgentRegistry {
         input = { ...input, modelModuleId: null };
       }
     }
+    const pgHandle = await this.pgHandleFor(input.workspaceId ?? null);
     if (tier === "dual") {
       // Best-effort PG validation — skips itself when the database is gone.
-      await this.ensureValidReferences(input, undefined).catch((err) => {
+      await this.ensureValidReferences(input, undefined, pgHandle ?? undefined).catch((err) => {
         if (!isConnectionError(err)) throw err;
         console.warn("[agents] PG unreachable during create validation; local write proceeds:", err.message);
       });
@@ -429,16 +434,18 @@ export class AgentRegistry {
       id: agentId,
       row: { ...row, createdAt: now.toISOString(), updatedAt: now.toISOString() },
       pgWrite: async () => {
-        await withTransaction(async (tx) => {
-          await tx.insert(agents).values(row);
-          await tx.insert(runtimeStates).values({
-            sessionId: `session-${agentId}`,
-            agentId,
-            status: input.status === "offline" ? "offline" : "idle",
-            lastHeartbeat: now,
-            createdAt: now,
+        const writeTx = () =>
+          withTransaction(async (tx) => {
+            await tx.insert(agents).values(row);
+            await tx.insert(runtimeStates).values({
+              sessionId: `session-${agentId}`,
+              agentId,
+              status: input.status === "offline" ? "offline" : "idle",
+              lastHeartbeat: now,
+              createdAt: now,
+            });
           });
-        });
+        await (pgHandle ? runWithDb(pgHandle, writeTx) : writeTx());
       },
       localWrite: localCreate,
     });
@@ -549,7 +556,9 @@ export class AgentRegistry {
     if (dbOverride) {
       await this.ensureValidReferences(merged, id, dbOverride);
       const clauses = [eq(agents.id, id)];
-      if (workspaceId !== undefined && workspaceId !== null) clauses.push(eq(agents.workspaceId, workspaceId));
+      if (workspaceId !== undefined && workspaceId !== null) {
+        clauses.push(or(eq(agents.workspaceId, workspaceId), isNull(agents.workspaceId))!);
+      }
       await runWithDb(dbOverride, () =>
         withTransaction(async (tx) => {
           await tx.update(agents).set(pgSet).where(and(...clauses));
@@ -626,7 +635,9 @@ export class AgentRegistry {
   async delete(id: string, dbOverride?: any, workspaceId?: string | null): Promise<boolean> {
     if (dbOverride) {
       const clauses = [eq(agents.id, id)];
-      if (workspaceId !== undefined && workspaceId !== null) clauses.push(eq(agents.workspaceId, workspaceId));
+      if (workspaceId !== undefined && workspaceId !== null) {
+        clauses.push(or(eq(agents.workspaceId, workspaceId), isNull(agents.workspaceId))!);
+      }
       const result = await runWithDb(dbOverride, () =>
         withTransaction(async (tx) => {
           const deleted = await tx.delete(agents).where(and(...clauses)).returning({ id: agents.id });
@@ -649,23 +660,27 @@ export class AgentRegistry {
     // the delete/outbox must be attributed to that workspace — not the
     // global scope (which left outbox entries a drain could never route).
     const ctx = await tierContextFor(existing.workspaceId ?? null);
+    const pgHandle = await this.pgHandleFor(existing.workspaceId ?? null);
     const removed = await dualWrite({
       ctx,
       entity: "agent",
       op: "delete",
       id,
       row: null,
-      pgWrite: () =>
-        withTransaction(async (tx) => {
-          await tx.delete(agents).where(eq(agents.id, id));
-          // AGT-005: propagate (see explicit-handle leg above).
-          await tx
-            .delete(runtimeStates)
-            .where(eq(runtimeStates.agentId, id));
-        }),
-      // Scope the local delete to the owning workspace folder: duplicate ids
-      // across workspaces must not delete the first file that matches.
-      localWrite: () => localDeleteAgent(id, existing.workspaceId ?? null),
+      pgWrite: () => {
+        const writeTx = () =>
+          withTransaction(async (tx) => {
+            await tx.delete(agents).where(eq(agents.id, id));
+            await tx.delete(runtimeStates).where(eq(runtimeStates.agentId, id));
+          });
+        return pgHandle ? runWithDb(pgHandle, writeTx) : writeTx();
+      },
+      localWrite: async () => {
+        const ok = await localDeleteAgent(id, existing.workspaceId ?? null);
+        await localDeleteInstructionStack(id, existing.workspaceId ?? null).catch(() => {});
+        await localDeleteAgentRuntimeOverrides(id, existing.workspaceId ?? null).catch(() => {});
+        return ok;
+      },
     });
     invalidateRosterCache();
     return removed;
@@ -698,7 +713,7 @@ export class AgentRegistry {
     const ctx = await tierContextFor(scope);
     if (resolveTier(ctx).tier === "local") {
       const links = await localListInstructionStackLinks(agentId, scope);
-      const { moduleGate } = await import("../modules/module-gate.js");
+      const { moduleGate } = await import("../Modules/module-gate.js");
       return Promise.all(
         links.map(async (l) => ({
           ...l,
@@ -766,7 +781,7 @@ export class AgentRegistry {
     if (resolveTier(ctx).tier === "local") {
       // Validate before any write: the PG leg enforces existence via FK, so
       // the local leg must refuse unknown ids up front to stay all-or-nothing.
-      const { moduleGate } = await import("../modules/module-gate.js");
+      const { moduleGate } = await import("../Modules/module-gate.js");
       for (const mid of instructionModuleIds) {
         if (!(await moduleGate.instruction.get(mid, scope))) {
           throw new Error(`Instruction module not found: ${mid}`);
@@ -780,21 +795,24 @@ export class AgentRegistry {
       invalidateRosterCache();
       return;
     }
-    await withTransaction(async (tx: any) => {
-      await tx.delete(agentInstructionStacks).where(eq(agentInstructionStacks.agentId, agentId));
-      if (instructionModuleIds.length > 0) {
-        const now = Date.now().toString(36);
-        await tx.insert(agentInstructionStacks).values(
-          instructionModuleIds.map((mid, i) => ({
-            id: `ais_${agentId}_${i + 1}_${now}`,
-            agentId,
-            instructionModuleId: mid,
-            priorityOrder: (i + 1) * 10,
-            isEnabled: true,
-          }))
-        );
-      }
-    });
+    const pgHandle = await this.pgHandleFor(scope);
+    const writeTx = () =>
+      withTransaction(async (tx: any) => {
+        await tx.delete(agentInstructionStacks).where(eq(agentInstructionStacks.agentId, agentId));
+        if (instructionModuleIds.length > 0) {
+          const now = Date.now().toString(36);
+          await tx.insert(agentInstructionStacks).values(
+            instructionModuleIds.map((mid, i) => ({
+              id: `ais_${agentId}_${i + 1}_${now}`,
+              agentId,
+              instructionModuleId: mid,
+              priorityOrder: (i + 1) * 10,
+              isEnabled: true,
+            })),
+          );
+        }
+      });
+    await (pgHandle ? runWithDb(pgHandle, writeTx) : writeTx());
     invalidateRosterCache();
   }
 
@@ -961,7 +979,7 @@ export class AgentRegistry {
     // Workspace threads through so local-tier references validate against the
     // local store instead of throwing DATABASE_URL (see module-service).
     // Undefined (never null) preserves the legacy PG path for tests/seeds.
-    const { moduleGate } = await import("../modules/module-gate.js");
+    const { moduleGate } = await import("../Modules/module-gate.js");
     await moduleGate.validateReferences(
       {
         modelModuleId: input.modelModuleId,
@@ -975,7 +993,12 @@ export class AgentRegistry {
     );
 
     if (input.fallbackAgentId) {
-      const fallbackAgent = await db.query.agents.findFirst({ where: eq(agents.id, input.fallbackAgentId) });
+      const ws = workspaceId ?? input.workspaceId;
+      const whereClause =
+        ws !== undefined && ws !== null
+          ? and(eq(agents.id, input.fallbackAgentId), or(eq(agents.workspaceId, ws), isNull(agents.workspaceId)))
+          : eq(agents.id, input.fallbackAgentId);
+      const fallbackAgent = await db.query.agents.findFirst({ where: whereClause });
       if (!fallbackAgent) {
         throw new Error(`Fallback agent not found: ${input.fallbackAgentId}`);
       }

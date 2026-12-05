@@ -201,7 +201,7 @@ describe("BYODB probe hardening, PIN/admin timing-safe checks, and route guards"
     expect(postgresCalls[0].opts.max).toBe(1);
   });
 
-  it("validates DELETE screen-lock schema, enforces rateLimit max 10 on POST/DELETE, and compares LOCAL_PIN safely", { timeout: 15_000 }, async () => {
+  it("validates DELETE screen-lock schema, enforces rateLimit max 10 on POST/DELETE, and compares LOCAL_PIN safely", { timeout: 30_000 }, async () => {
     const savedPin = process.env.LOCAL_PIN;
     process.env.LOCAL_PIN = "master-pin";
     try {

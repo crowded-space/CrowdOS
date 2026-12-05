@@ -45,13 +45,13 @@ describe("THR-016 thread_sequences single-owner (Threads)", () => {
     const files = walkTs(SRC);
     const importers = files.filter((f) => readFileSync(f, "utf8").includes("thread-sequence-allocator.js")).map(rel);
     // Exactly one importer outside the allocator itself: the Threads gate.
-    expect(importers).toEqual(["threads/thread-gate.ts"]);
+    expect(importers).toEqual(["Threads/thread-gate.ts"]);
 
     const tableNamers = files.filter((f) => readFileSync(f, "utf8").includes("threadSequences")).map(rel).sort();
     expect(tableNamers).toEqual([
+      "Threads/thread-sequence-allocator.ts",
+      "Threads/thread-service.ts",
       "db/schema.ts",
-      "threads/thread-sequence-allocator.ts",
-      "threads/thread-service.ts",
     ]);
 
     // Gate-to-gate: the Messages append path calls the Threads gate port.

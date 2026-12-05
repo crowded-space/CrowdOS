@@ -1,21 +1,4 @@
-// ─── Workspace Runtime Config (canon: vfs/.crowdos/workspace.json) ─────
-// The per-workspace runtime object, exactly as mock-structure-polished defines
-// it. This file holds ONLY runtime policy:
-//
-//   {
-//     "workspace": {
-//       "id", "name", "createdAt",
-//       "permissions": { network, shell, maxAgents },
-//       "constraints": { networkAccess, shellExecution, memoryLimitMb, cpuLimit },
-//       "artifactDir": "vfs/artifacts",
-//       "fsMounts": { scope, mode, mounts: [...] }
-//     }
-//   }
-//
-// Categories and channels are NOT embedded here (they own their own files next
-// to this one). The registry record stays the portal/hub truth; this object is
-// the workspace's own runtime view, and artifact generation reads artifactDir
-// from it so the default path lives with the workspace that owns it.
+// Per-workspace runtime policy (`vfs/.crowdos/workspace.json`). Categories and channels own separate files.
 
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
@@ -23,7 +6,7 @@ import { DEFAULT_ARTIFACT_DIR, normalizeArtifactDir, resolveCrowdosDir } from ".
 // Folder resolution goes through the shared local-file resolver so this module
 // agrees with every other local store (registry rootPath, else the display-name
 // folder under the sandbox base, and the test override when one is set).
-import { resolveWorkspaceFolderSync } from "../shared/core/local-file.js";
+import { resolveWorkspaceFolderSync, withStoreLock, writeFileAtomic } from "../shared/core/local-file.js";
 
 export interface WorkspacePermissions {
   network: boolean;
@@ -160,8 +143,11 @@ export async function readWorkspaceRuntimeConfig(
     const raw = await fs.readFile(runtimeConfigPath(folder), "utf8");
     const parsed = normalize(JSON.parse(raw), workspaceId);
     return fallbackName && parsed.name === workspaceId ? { ...parsed, name: fallbackName } : parsed;
-  } catch {
-    return defaultWorkspaceRuntimeConfig({ id: workspaceId, name: fallbackName });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return defaultWorkspaceRuntimeConfig({ id: workspaceId, name: fallbackName });
+    }
+    throw err;
   }
 }
 
@@ -171,19 +157,21 @@ export async function writeWorkspaceRuntimeConfig(
   patch: Partial<Omit<WorkspaceRuntimeConfig, "id">>,
   fallbackName?: string,
 ): Promise<WorkspaceRuntimeConfig> {
-  const current = await readWorkspaceRuntimeConfig(workspaceId, fallbackName);
-  const next: WorkspaceRuntimeConfig = {
-    ...current,
-    ...patch,
-    id: current.id,
-    permissions: { ...current.permissions, ...(patch.permissions ?? {}) },
-    constraints: { ...current.constraints, ...(patch.constraints ?? {}) },
-    fsMounts: patch.fsMounts ?? current.fsMounts,
-    artifactDir: normalizeArtifactDir(patch.artifactDir ?? current.artifactDir),
-  };
   const folder = resolveWorkspaceFolderSync(workspaceId);
   const file = runtimeConfigPath(folder);
-  await fs.mkdir(join(folder, "vfs", ".crowdos"), { recursive: true });
-  await fs.writeFile(file, JSON.stringify({ workspace: next }, null, 2), "utf8");
-  return next;
+  return withStoreLock(`workspace-runtime:${workspaceId}`, async () => {
+    const current = await readWorkspaceRuntimeConfig(workspaceId, fallbackName);
+    const next: WorkspaceRuntimeConfig = {
+      ...current,
+      ...patch,
+      id: current.id,
+      permissions: { ...current.permissions, ...(patch.permissions ?? {}) },
+      constraints: { ...current.constraints, ...(patch.constraints ?? {}) },
+      fsMounts: patch.fsMounts ?? current.fsMounts,
+      artifactDir: normalizeArtifactDir(patch.artifactDir ?? current.artifactDir),
+    };
+    await fs.mkdir(join(folder, "vfs", ".crowdos"), { recursive: true });
+    await writeFileAtomic(file, JSON.stringify({ workspace: next }, null, 2));
+    return next;
+  });
 }

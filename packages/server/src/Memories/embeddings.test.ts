@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { mockEmbed, cosineSimilarity, hybridScore } from "./embeddings.js";
-import { observabilityGate } from "../observability/observability-gate.js";
+import { observabilityGate } from "../Observability/observability-gate.js";
 
 describe("SCL-2 semantic memory — embeddings", () => {
   beforeEach(() => {

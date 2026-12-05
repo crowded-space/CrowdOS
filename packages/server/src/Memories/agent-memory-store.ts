@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gte, ilike, or, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, isNull, or, type SQL } from "drizzle-orm";
 import { getDb, dbScopeKey, isConnectionError } from "../shared/config/database.js";
 import { mirrorMemoryNote, readLocalMemoryNotes } from "./memory-local-store.js";
 import {
@@ -226,10 +226,16 @@ export async function resolveAgentId(agentId: string, opts?: MemoryWorkspaceOpts
   if (!db) return cleanId;
   const rawName = cleanId.replace(/^@+/, "");
 
+  const wsFilter = opts?.workspaceId
+    ? or(eq(agents.workspaceId, opts.workspaceId), isNull(agents.workspaceId))
+    : undefined;
+
   // 1. Direct ID match
   let byId: { id: string } | undefined;
   try {
-    byId = await db.query.agents.findFirst({ where: eq(agents.id, cleanId) });
+    byId = await db.query.agents.findFirst({
+      where: wsFilter ? and(eq(agents.id, cleanId), wsFilter) : eq(agents.id, cleanId),
+    });
   } catch (err) {
     if (isConnectionError(err)) return cleanId;
     throw err;
@@ -239,24 +245,22 @@ export async function resolveAgentId(agentId: string, opts?: MemoryWorkspaceOpts
     return byId.id;
   }
 
-  // 2. Bounded, case-insensitive match on id/name/title (MEM-009). This used
-  // to be a full findMany() scan of the agents table on every uncached alias
-  // miss; the WHERE clause + single-row fetch keeps cost independent of table
-  // size. `@handle` input forms are preserved via the prefixed pattern.
+  // 2. Bounded, case-insensitive match on id/name/title (MEM-009).
   const escapeLike = (value: string): string => value.replace(/([\\%_])/g, "\\$1");
   const patternRaw = escapeLike(rawName);
   const patternClean = escapeLike(cleanId);
+  const aliasMatch = or(
+    ilike(agents.id, patternClean),
+    ilike(agents.name, patternRaw),
+    ilike(agents.name, patternClean),
+    ilike(agents.name, escapeLike(`@${rawName}`)),
+    ilike(agents.title, patternRaw),
+    ilike(agents.title, patternClean),
+  );
   let matched: { id: string } | undefined;
   try {
     matched = await db.query.agents.findFirst({
-      where: or(
-        ilike(agents.id, patternClean),
-        ilike(agents.name, patternRaw),
-        ilike(agents.name, patternClean),
-        ilike(agents.name, escapeLike(`@${rawName}`)),
-        ilike(agents.title, patternRaw),
-        ilike(agents.title, patternClean),
-      ),
+      where: wsFilter ? and(aliasMatch, wsFilter) : aliasMatch,
     });
   } catch (err) {
     if (isConnectionError(err)) return cleanId;
@@ -484,7 +488,7 @@ export async function listMemoryPreviews(
     if (filter.channelId) rows = rows.filter((r) => r.channelId === filter.channelId);
     if (filter.minImportance != null) rows = rows.filter((r) => r.importanceScore >= filter.minImportance!);
     rows = rows.slice().sort((a, b) => b.importanceScore - a.importanceScore || (a.noteTimestamp < b.noteTimestamp ? 1 : -1));
-    const limit = filter.limit ?? 50;
+    const limit = Math.min(Math.max(filter.limit ?? 50, 1), 200);
     return { ok: true, value: rows.slice(0, limit).map((r) => localToPreview(r as Parameters<typeof localToPreview>[0])) };
   };
   const db = await resolveMemoryDb(opts);

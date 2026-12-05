@@ -21,8 +21,8 @@ afterAll(() => {
   (env as any).DATABASE_URL = prevDatabaseUrl;
 });
 
-import { channelGate } from "../channels/channel-gate.js";
-import { messageGate } from "../messages/message-gate.js";
+import { channelGate } from "../Channels/channel-gate.js";
+import { messageGate } from "../Messages/message-gate.js";
 import { threadGate } from "./thread-gate.js";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url)); // packages/server/src

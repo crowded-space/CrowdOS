@@ -21,14 +21,14 @@ import {
 } from "./message-service.js";
 import { messages } from "../db/schema.js";
 import { messageGate } from "./message-gate.js";
-import { channelGate } from "../channels/channel-gate.js";
-import { threadGate } from "../threads/thread-gate.js";
+import { channelGate } from "../Channels/channel-gate.js";
+import { threadGate } from "../Threads/thread-gate.js";
 import { localStoreDirsForTests, mutateJsonArray, setLocalStoreDirForTests } from "../shared/core/local-file.js";
-import { setRegistryFilePathForTests } from "../workspace/workspace-registry.js";
+import { setRegistryFilePathForTests } from "../Workspace/workspace-registry.js";
 import { env } from "../shared/config/env.js";
 import { threadRoutes } from "../routes/threads.js";
 import { validatorCompiler } from "../shared/core/validation.js";
-import { EventBroker } from "../event-broker/event-broker-gate.js";
+import { EventBroker } from "../EventBroker/event-broker-gate.js";
 import { registerSocketServer } from "../shared/sockets/register-socket-server.js";
 import { appendOutbox, readOutbox } from "../shared/core/outbox.js";
 import { drainOutbox } from "../shared/core/workspace-sync.js";
@@ -52,8 +52,8 @@ const msg010Seam = vi.hoisted(() => ({
   workspaceDb: null as { workspaceId: string; db: any } | null,
 }));
 
-vi.mock("../workspace/workspace-gate.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../workspace/workspace-gate.js")>();
+vi.mock("../Workspace/workspace-gate.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../Workspace/workspace-gate.js")>();
   return {
     ...actual,
     getWorkspaceDb: (async (workspaceId?: string | null) => {
@@ -76,8 +76,8 @@ const msg011Seam = vi.hoisted(() => ({
   getOverride: null as null | ((id: string) => Promise<any>),
 }));
 
-vi.mock("../channels/channel-gate.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../channels/channel-gate.js")>();
+vi.mock("../Channels/channel-gate.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../Channels/channel-gate.js")>();
   return {
     ...actual,
     channelGate: {
@@ -992,4 +992,61 @@ describe("MSG-018 · replica failure still emits exactly one message:new", () =>
       rmSync(regDir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("appendMessage PG replica leg updates thread_sequences when threadId is set", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "msg-thread-seq-"));
+    const regDir = mkdtempSync(join(tmpdir(), "msg-thread-seq-reg-"));
+    const prevUrl = env.DATABASE_URL;
+    setLocalStoreDirForTests(dir);
+    const wsId = "ws-thread-seq";
+    writeFileSync(
+      join(regDir, "workspaces.json"),
+      JSON.stringify({
+        workspaces: [{ id: wsId, name: "Thread Seq WS", icon: "", databaseUrl: "postgresql://u:p@ws-thread-seq/db", rootPath: ".", screenLockPinHash: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }],
+      }),
+      "utf8",
+    );
+    setRegistryFilePathForTests(join(regDir, "workspaces.json"));
+    (env as any).DATABASE_URL = undefined;
+
+    const channelId = `ch-thr-${randomUUID().slice(0, 8)}`;
+    const executedSql: string[] = [];
+    msg011Seam.getOverride = async (id: string) =>
+      id === channelId ? { id: channelId, workspaceId: wsId, name: "general", type: "standard" } : null;
+    const fakeTx = {
+      insert: () => ({ values: () => ({ onConflictDoNothing: async () => {} }) }),
+      execute: async (query: any) => {
+        const chunks = Array.isArray(query?.queryChunks) ? query.queryChunks : [];
+        executedSql.push(chunks.map((c: any) => (Array.isArray(c?.value) ? c.value.join("") : String(c ?? ""))).join(""));
+      },
+    };
+    const fakeReplicaDb = {
+      select: () => ({ from: () => ({ where: async () => [{ max: 0 }] }) }),
+      transaction: async (fn: (tx: any) => Promise<void>) => fn(fakeTx),
+    };
+    msg010Seam.workspaceDb = { workspaceId: wsId, db: fakeReplicaDb };
+
+    try {
+      await messageGate.append({
+        channelId,
+        threadId: "thr-123",
+        authorId: "u1",
+        authorName: "User",
+        authorLevel: "1",
+        authorType: "user",
+        content: "thread reply",
+      });
+      const seqSql = executedSql.join("\n");
+      expect(seqSql).toContain("thread_sequences");
+      expect(seqSql).not.toContain("channel_sequences");
+    } finally {
+      msg010Seam.workspaceDb = null;
+      msg011Seam.getOverride = null;
+      (env as any).DATABASE_URL = prevUrl;
+      setRegistryFilePathForTests(null);
+      setLocalStoreDirForTests(null);
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(regDir, { recursive: true, force: true });
+    }
+  });
 });

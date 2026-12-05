@@ -1,23 +1,5 @@
-// ─── Agent Runtime Override Local Store (local tier runtime patches) ─────
-// File truth for runtime overrides (live patches of an agent's operating
-// instructions) when the workspace tier is local. The PG `runtime_overrides`
-// table has no local tier, so a local-first workspace could not patch an
-// agent's instructions at runtime at all.
-//
-// Canon: one JSON array file per workspace inside the runtime store:
-//
-//   <workspaceFolder>/vfs/.crowdos/runtime-overrides.json
-//
-// Rows mirror the PG columns (id/targetAgentId/overrideType/instructionPatch/
-// permissionPatch/createdBy/expiresAt/createdAt) so the two tiers stay
-// comparable. Dates are ISO strings — the same shape the PG timestamp columns
-// serialize to over JSON.
-//
-// Scope hygiene (mirrors the instruction-stack store): production callers must
-// name the workspace — an unscoped write would silently file the row under the
-// "default" folder. Unit tests are exempt: their explicit per-test store dir
-// (setLocalStoreDirForTests) makes unscoped writes a documented fixture
-// mechanism, not production traffic.
+// File truth for per-agent runtime overrides (`<workspace>/vfs/.crowdos/runtime-overrides.json`).
+// Production writes require a workspaceId; unit tests may use the test-dir default scope.
 
 import {
   DEFAULT_WORKSPACE_SCOPE,
@@ -210,4 +192,18 @@ export async function localSweepExpiredRuntimeOverrides(
     scope,
   );
   return removed;
+}
+
+/** Best-effort removal of all local runtime overrides for a deleted agent. */
+export async function localDeleteAgentRuntimeOverrides(
+  agentId: string,
+  workspaceId?: string | null,
+): Promise<void> {
+  const scope = writeScope(workspaceId);
+  if (!scope) return;
+  await mutateJsonArray<LocalRuntimeOverride>(
+    OVERRIDE_FILE,
+    (rows) => rows.filter((r) => r.targetAgentId !== agentId),
+    scope,
+  );
 }

@@ -273,5 +273,13 @@ describe("discovery diagnostics", () => {
     );
     warn.mockRestore();
   });
+
+  it("handles empty front-matter without scanning across a body horizontal rule", async () => {
+    const { parseMarkdownSkill } = await import("./markdown-skill-parser.js");
+    const md = ["---", "---", "## Body", "", "---", "more text"].join("\n");
+    const res = parseMarkdownSkill(md, "/tmp/empty-fm.md");
+    expect(res.skill).toBeNull();
+    expect(res.error).toContain("category must be one of");
+  });
 });
 

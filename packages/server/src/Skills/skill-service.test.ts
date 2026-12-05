@@ -103,7 +103,7 @@ const h = vi.hoisted(() => {
     },
     insert(table: any) {
       return {
-        values(values: Row) {
+        values(values: Row | Row[]) {
           const commit = () => {
             const name = tableName(table);
             if (name === "agent_skills" && state.insertAgentSkillError) {
@@ -111,12 +111,13 @@ const h = vi.hoisted(() => {
               state.insertAgentSkillError = null;
               throw err;
             }
-            const rec = { ...values };
-            (name === "skills" ? state.skills : state.agentSkills).push(rec);
-            return rec;
+            const list = Array.isArray(values) ? values : [values];
+            const recs = list.map((v) => ({ ...v }));
+            (name === "skills" ? state.skills : state.agentSkills).push(...recs);
+            return recs;
           };
           return {
-            returning: async () => [commit()],
+            returning: async () => commit(),
             then: (res: any, rej: any) => {
               try { return Promise.resolve(commit()).then(res, rej); }
               catch (err) { return Promise.reject(err).then(res, rej); }
@@ -194,6 +195,7 @@ const h = vi.hoisted(() => {
 vi.mock("../shared/config/database.js", () => ({
   getDb: () => h.state.activeDb ?? h.db,
   dbScopeKey: () => h.state.dbScope,
+  withTransaction: async (fn: any) => fn(h.state.activeDb ?? h.db),
   // SK-002: mirrors the real ALS binding — ToolExecutor calls
   // runWithDb(agentDb, () => skillsGate.getResolvedToolsForAgent(id)) so the
   // gate reads the tenant handle, and the scope key follows it.
@@ -211,7 +213,7 @@ vi.mock("../shared/config/database.js", () => ({
   },
 }));
 
-vi.mock("../tools/tools-gate.js", () => ({
+vi.mock("../Tools/tools-gate.js", () => ({
   toolsGate: {
     has: (id: string) => {
       if (h.state.registryThrowFor.includes(id)) throw new Error("registry offline");
@@ -569,5 +571,12 @@ describe("SK-002/SK-003: split-DB resolution and cross-scope invalidation", () =
     h.state.dbScope = "wsB";
     expect(await skillService.getResolvedToolsForAgent("agent-x")).toContain("req_b");
     expect((await skillService.getAgentSkills("agent-x")).map((s) => s.id).sort()).toEqual(["skill_a", "skill_b"]);
+  });
+
+  it("replaceAgentSkills deduplicates duplicate skillIds before inserting", async () => {
+    h.state.skills.push(row({ id: "skill_dup_1" }), row({ id: "skill_dup_2" }));
+    await skillService.replaceAgentSkills("agent-dup", ["skill_dup_1", "skill_dup_2", "skill_dup_1"]);
+    const assigned = h.state.agentSkills.filter((r) => r.agentId === "agent-dup");
+    expect(assigned.map((r) => r.skillId)).toEqual(["skill_dup_1", "skill_dup_2"]);
   });
 });

@@ -2,11 +2,11 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
-import { getDb, isDatabaseConfigured, isConnectionError } from "../shared/config/database.js";
+import { getDb, isConnectionError, resolveTier } from "../shared/config/database.js";
 import { channels, categories, workspaces } from "../db/schema.js";
-import { channelGate } from "../channels/channel-gate.js";
-import { getWorkspaceRecord, resolveSandboxBase, resolveWorkspaceLocalRoot } from "../workspace/workspace-gate.js";
-import { readWorkspaceRuntimeConfig, writeWorkspaceRuntimeConfig } from "../workspace/workspace-gate.js";
+import { channelGate } from "../Channels/channel-gate.js";
+import { getWorkspaceDb, getWorkspaceRecord, resolveSandboxBase, resolveWorkspaceLocalRoot, tierContextFor } from "../Workspace/workspace-gate.js";
+import { readWorkspaceRuntimeConfig, writeWorkspaceRuntimeConfig } from "../Workspace/workspace-gate.js";
 import { isVisibleEntryName } from "../Filesystem/filesystem-gate.js";
 import { TtlCache } from "../shared/core/ttl-cache.js";
 import type {
@@ -17,7 +17,7 @@ import type {
   MountInfo,
   MountScope,
 } from "./channel-mount-types.js";
-import type { UpdateChannelBody } from "../channels/channel-gate.js";
+import type { UpdateChannelBody } from "../Channels/channel-gate.js";
 
 // ponytail: mount realpath cached 60s — validate/browse hit the same roots repeatedly.
 const mountRealCache = new TtlCache<string>(60_000, 200);
@@ -188,7 +188,7 @@ export async function validateMountPath(
  */
 async function refuseWorkspaceVfs(candidate: string): Promise<string | null> {
   let current = path.resolve(candidate);
-  for (let depth = 0; depth < 4; depth += 1) {
+  while (true) {
     if (path.basename(current).toLowerCase() === "vfs") {
       const parent = path.dirname(current);
       // Only a workspace folder (it carries our own layout) is off limits.
@@ -203,7 +203,6 @@ async function refuseWorkspaceVfs(candidate: string): Promise<string | null> {
     if (next === current) return null;
     current = next;
   }
-  return null;
 }
 
 async function resolveWorkspaceMountFromRecord(workspaceId: string): Promise<MountInfo | null> {
@@ -228,14 +227,13 @@ async function resolveWorkspaceMountFromRecord(workspaceId: string): Promise<Mou
 }
 
 export async function resolveWorkspaceMount(workspaceId: string): Promise<MountInfo> {
-  // Dual-boot: registry record when no DATABASE_URL (or forced-local), with
-  // record fallback when the PG path dies mid-outage.
-  if (!isDatabaseConfigured()) {
+  const ctx = await tierContextFor(workspaceId);
+  if (resolveTier(ctx).tier === "local") {
     return (await resolveWorkspaceMountFromRecord(workspaceId)) ??
       { workspaceId: null, mountedPath: null, source: "none" };
   }
   try {
-    const db = getDb();
+    const db = (await getWorkspaceDb(workspaceId).catch(() => null))?.db ?? getDb();
     const ws = await db.query.workspaces.findFirst({ where: eq(workspaces.id, workspaceId) });
     if (!ws) return { workspaceId: null, mountedPath: null, source: "none" };
 
@@ -248,7 +246,7 @@ export async function resolveWorkspaceMount(workspaceId: string): Promise<MountI
         try {
           const rec = await getWorkspaceRecord(workspaceId).catch(() => null);
           if (rec && rec.mountPath !== customPath) {
-            const { saveWorkspaceRecord } = await import("../workspace/workspace-gate.js");
+            const { saveWorkspaceRecord } = await import("../Workspace/workspace-gate.js");
             rec.mountPath = customPath;
             await (saveWorkspaceRecord as (r: typeof rec) => Promise<unknown>)(rec);
           }
@@ -367,9 +365,9 @@ export async function resolveMountScope(input: {
 }
 
 export async function attachWorkspaceMount(workspaceId: string, folderPath: string | null): Promise<{ ok: true } | { ok: false; error: string }> {
-  // C3 local-first: the registry is truth when no DATABASE_URL.
-  if (!isDatabaseConfigured()) {
-    const { saveWorkspaceRecord } = await import("../workspace/workspace-gate.js");
+  const ctx = await tierContextFor(workspaceId);
+  if (resolveTier(ctx).tier === "local") {
+    const { saveWorkspaceRecord } = await import("../Workspace/workspace-gate.js");
     const record = await getWorkspaceRecord(workspaceId).catch(() => null);
     if (!record) return { ok: false, error: "Workspace not found" };
     if (folderPath === null || folderPath.trim() === "") {
@@ -387,7 +385,7 @@ export async function attachWorkspaceMount(workspaceId: string, folderPath: stri
     await saveWorkspaceRecord(record);
     return { ok: true };
   }
-  const db = getDb();
+  const db = (await getWorkspaceDb(workspaceId).catch(() => null))?.db ?? getDb();
   const ws = await db.query.workspaces.findFirst({ where: eq(workspaces.id, workspaceId) });
   if (!ws) return { ok: false, error: "Workspace not found" };
 
@@ -404,7 +402,7 @@ export async function attachWorkspaceMount(workspaceId: string, folderPath: stri
     try {
       const rec = await getWorkspaceRecord(workspaceId).catch(() => null);
       if (rec?.mountPath) {
-        const { saveWorkspaceRecord } = await import("../workspace/workspace-gate.js");
+        const { saveWorkspaceRecord } = await import("../Workspace/workspace-gate.js");
         rec.mountPath = null;
         await (saveWorkspaceRecord as (r: typeof rec) => Promise<unknown>)(rec);
       }
@@ -424,7 +422,7 @@ export async function attachWorkspaceMount(workspaceId: string, folderPath: stri
   try {
     const rec = await getWorkspaceRecord(workspaceId).catch(() => null);
     if (rec && rec.mountPath !== v.resolved!) {
-      const { saveWorkspaceRecord } = await import("../workspace/workspace-gate.js");
+      const { saveWorkspaceRecord } = await import("../Workspace/workspace-gate.js");
       rec.mountPath = v.resolved!;
       await (saveWorkspaceRecord as (r: typeof rec) => Promise<unknown>)(rec);
     }
@@ -727,8 +725,14 @@ export async function setEffectiveMounts(input: {
   mode?: "default" | "inherit" | "override";
 }): Promise<{ ok: true; mounts: FsMounts } | { ok: false; error: string }> {
   const channel = input.channelId ? await channelGate.get(input.channelId).catch(() => null) : null;
+  if (input.channelId && !channel) {
+    return { ok: false, error: "Channel not found" };
+  }
   const categoryId = input.categoryId ?? channel?.categoryId ?? null;
   const category = categoryId ? await channelGate.getCategory(categoryId).catch(() => null) : null;
+  if (input.categoryId && !category) {
+    return { ok: false, error: "Category not found" };
+  }
   const workspaceId = input.workspaceId ?? channel?.workspaceId ?? category?.workspaceId ?? null;
   const scope: FsMounts["scope"] = channel ? "channel" : category ? "category" : "workspace";
   const mode = input.mode ?? "override";

@@ -12,9 +12,9 @@ import {
   dbForWorkspace,
   isDatabaseConfigured,
 } from "../shared/config/database.js";
-import { channelGate } from "../channels/channel-gate.js";
-import { threadGate } from "../threads/thread-gate.js";
-import { tierContextFor } from "../workspace/workspace-gate.js";
+import { channelGate } from "../Channels/channel-gate.js";
+import { threadGate } from "../Threads/thread-gate.js";
+import { tierContextFor } from "../Workspace/workspace-gate.js";
 import { messages } from "../db/schema.js";
 import { stripToolCalls, parseToolCalls } from "@crowdspace/shared";
 import { allocateSequence } from "../shared/core/sequence-number.js";
@@ -25,7 +25,7 @@ import { resolveWorkspaceIdForChannel, findWorkspaceIdForChannelLog } from "../s
 import { MAX_PAGE_LIMIT, appendMessageInputSchema } from "./message-validators.js";
 import { appendOutbox } from "../shared/core/outbox.js";
 import type { StructuredToolCall, MessagePageCursor, ChannelMessagesPage, ThreadMessagesPage, MessageAuthorType } from "./message-types.js";
-import type { EventBroker } from "../event-broker/event-broker-gate.js";
+import type { EventBroker } from "../EventBroker/event-broker-gate.js";
 
 // Owning-workspace lookup for tier decisions (workspaceId is immutable after
 // channel create, so a bounded memo of POSITIVE hits is safe; worst case one
@@ -66,7 +66,7 @@ export async function workspaceOfChannel(channelId: string): Promise<string | nu
 async function resolveWorkspaceHandle(workspaceId: string | null): Promise<any | null> {
   if (!workspaceId) return null;
   try {
-    const { getWorkspaceDb } = await import("../workspace/workspace-gate.js");
+    const { getWorkspaceDb } = await import("../Workspace/workspace-gate.js");
     const resolved = await (getWorkspaceDb as (id: string) => Promise<any>)(workspaceId);
     return resolved?.db ?? null;
   } catch {
@@ -103,7 +103,7 @@ async function floorLocalSequenceFromReplica(
     const handle = (await resolveWorkspaceHandle(workspaceId)) ?? getDb();
     const head = input.threadId
       ? await handle.select({ max: sql<number>`coalesce(max(${messages.sequenceNumber}), 0)` }).from(messages).where(eq(messages.threadId, input.threadId))
-      : await handle.select({ max: sql<number>`coalesce(max(${messages.sequenceNumber}), 0)` }).from(messages).where(eq(messages.channelId, input.channelId));
+      : await handle.select({ max: sql<number>`coalesce(max(${messages.sequenceNumber}), 0)` }).from(messages).where(and(eq(messages.channelId, input.channelId), isNull(messages.threadId)));
     const max = Number((head[0] as any)?.max ?? 0);
     if (max > 0) await localFloorSequence(seqKey, max, workspaceId);
   } catch {
@@ -412,7 +412,7 @@ export async function listRecentMessages(channelId: string, limit: number, dbOve
   if (dbOverride) {
     return dbOverride.query.messages.findMany({
       where: eq(messages.channelId, channelId),
-      orderBy: (table: any, { desc }: any) => [desc(table.timestamp)],
+      orderBy: (table: any, { desc }: any) => [desc(table.timestamp), desc(table.sequenceNumber)],
       limit,
     });
   }
@@ -904,7 +904,7 @@ export async function appendMessage(input: AppendMessageInput, opts: AppendMessa
     let replicaDb: any = null;
     try {
       if (workspaceId) {
-        const { getWorkspaceDb } = await import("../workspace/workspace-gate.js");
+        const { getWorkspaceDb } = await import("../Workspace/workspace-gate.js");
         replicaDb = (await getWorkspaceDb(workspaceId)).db ?? null;
       }
     } catch {
@@ -914,13 +914,23 @@ export async function appendMessage(input: AppendMessageInput, opts: AppendMessa
       const row = { ...baseRow, workspaceId, sequenceNumber };
       // MSG-001: targeted conflict clause (see buildReplicaInsert).
       await buildReplicaInsert(tx, row);
-      await tx.execute(sql`
-        insert into "channel_sequences" ("channel_id", "last_seq")
-        values (${input.channelId}, ${sequenceNumber})
-        on conflict ("channel_id") do update
-          set "last_seq" = greatest("channel_sequences"."last_seq", ${sequenceNumber}),
-              "updated_at" = now()
-      `);
+      if (input.threadId) {
+        await tx.execute(sql`
+          insert into "thread_sequences" ("thread_id", "last_seq")
+          values (${input.threadId}, ${sequenceNumber})
+          on conflict ("thread_id") do update
+            set "last_seq" = greatest("thread_sequences"."last_seq", ${sequenceNumber}),
+                "updated_at" = now()
+        `);
+      } else {
+        await tx.execute(sql`
+          insert into "channel_sequences" ("channel_id", "last_seq")
+          values (${input.channelId}, ${sequenceNumber})
+          on conflict ("channel_id") do update
+            set "last_seq" = greatest("channel_sequences"."last_seq", ${sequenceNumber}),
+                "updated_at" = now()
+        `);
+      }
     };
     if (replicaDb) {
       await runWithDb(replicaDb, () => withTransaction(replicate));

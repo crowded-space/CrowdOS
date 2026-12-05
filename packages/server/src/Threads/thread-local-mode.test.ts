@@ -14,8 +14,8 @@ afterAll(() => {
   (env as any).DATABASE_URL = prevDatabaseUrl;
 });
 
-import { channelGate } from "../channels/channel-gate.js";
-import { messageGate } from "../messages/message-gate.js";
+import { channelGate } from "../Channels/channel-gate.js";
+import { messageGate } from "../Messages/message-gate.js";
 import * as threadLocalStore from "./thread-local-store.js";
 import { localUpsertThread } from "./thread-local-store.js";
 import { threadGate } from "./thread-gate.js";
@@ -409,5 +409,23 @@ describe("THR-003 thread local tier (no DATABASE_URL)", () => {
     expect((page as any).error).toBeUndefined();
     expect((page as any).messages).toHaveLength(1);
     expect((page as any).messages[0].content).toBe("local reply");
+  });
+
+  it("reaches threads in archived channels in local mode", async () => {
+    const context = { workspaceId: "ws-archived-ch" };
+    const cat = await channelGate.createCategory({ name: "General", workspaceId: "ws-archived-ch", createdBy: "test" });
+    const ch = await channelGate.create(
+      { name: "to-archive", createdBy: "test", categoryId: (cat as any).id ?? (cat as any).category?.id } as any,
+      undefined,
+      "ws-archived-ch",
+    );
+    const channelId = (ch as any).channel?.id ?? (ch as any).id;
+    const created = await threadGate.create({ channelId, createdBy: "test" }, context);
+    const threadId = (created as any).thread.id as string;
+
+    await channelGate.update(channelId, { type: "archived" } as any, undefined, "ws-archived-ch");
+    const got = await threadGate.get(threadId, context);
+    expect((got as any)?.id).toBe(threadId);
+    expect((got as any)?.channelId).toBe(channelId);
   });
 });

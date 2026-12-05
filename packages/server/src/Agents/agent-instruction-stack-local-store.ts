@@ -1,24 +1,5 @@
-// ─── Agent Instruction Stack Local Store (studio manifest local/db decoupling) ─
-// File truth for per-agent instruction stacks when the workspace tier is
-// local (no database record). The PG `agent_instruction_stacks` table has no
-// local tier, so the manifest read/write path 500'd every local-only
-// workspace with a bare getDb() throw.
-//
-// Canon: one JSON array file per workspace inside the runtime store (same
-// layout as the module catalogs):
-//
-//   <workspaceFolder>/vfs/.crowdos/instruction-stacks.json
-//
-// Rows mirror the PG columns (id/agentId/instructionModuleId/priorityOrder/
-// isEnabled) so service results keep one shape across tiers. A workspace id
-// scopes every read and write; without one, reads fan out (the stack lookup
-// by agent id has no other way to know which folder owns the agent).
-//
-// Scope hygiene (mirrors the module store): production callers must name the
-// workspace — an unscoped replace would silently file the stack under the
-// "default" folder. Unit tests are exempt: their explicit per-test store dir
-// (setLocalStoreDirForTests) makes unscoped writes a documented fixture
-// mechanism, not production traffic.
+// File truth for per-agent instruction stacks (`<workspace>/vfs/.crowdos/instruction-stacks.json`).
+// Production writes require a workspaceId; unit tests may use the test-dir default scope.
 
 import {
   DEFAULT_WORKSPACE_SCOPE,
@@ -110,4 +91,18 @@ export async function localReplaceInstructionStack(
     scope,
   );
   return next;
+}
+
+/** Best-effort removal of all local stack links for a deleted agent. */
+export async function localDeleteInstructionStack(
+  agentId: string,
+  workspaceId?: string | null,
+): Promise<void> {
+  const scope = replaceScope(workspaceId);
+  if (!scope) return;
+  await mutateJsonArray<LocalInstructionStackLink>(
+    STACK_FILE,
+    (rows) => rows.filter((r) => r.agentId !== agentId),
+    scope,
+  );
 }

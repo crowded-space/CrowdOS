@@ -173,7 +173,7 @@ export async function localListAgents(filters?: {
   if (filters?.authorityLevel !== undefined) list = list.filter((r) => r.authorityLevel === filters.authorityLevel);
   if (filters?.status !== undefined) list = list.filter((r) => r.status === filters.status);
   if (filters?.isTemplate !== undefined) list = list.filter((r) => r.isTemplate === filters.isTemplate);
-  list = list.slice().sort((a, b) => a.authorityLevel - b.authorityLevel || (a.name < b.name ? -1 : 1));
+  list = list.slice().sort((a, b) => a.authorityLevel - b.authorityLevel || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const limit = filters?.limit != null ? Math.min(200, Math.max(1, filters.limit)) : 200;
   let offset = 0;
   if (filters?.cursor) {

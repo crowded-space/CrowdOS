@@ -1,7 +1,7 @@
 import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { getDb, dualWrite, isSchemaMismatchError, isNoDatabaseError } from "../shared/config/database.js";
-import { tierContextFor } from "../workspace/workspace-gate.js";
+import { tierContextFor } from "../Workspace/workspace-gate.js";
 import { categories, channels, channelSettings } from "../db/schema.js";
 import type { CreateChannelBody, UpdateChannelBody } from "./channel-validators.js";
 import { fsMountsSchema } from "./channel-validators.js";
@@ -107,11 +107,20 @@ export async function getCategoryById(id: string, dbOverride?: any): Promise<any
 export async function listCategories(opts?: { limit?: number; offset?: number; workspaceId?: string | null; db?: any }) {
   const limit = Math.min(200, Math.max(1, opts?.limit ?? 200));
   const offset = Math.max(0, opts?.offset ?? 0);
+  const ws = opts?.workspaceId;
+  const catWhere =
+    ws !== undefined && ws !== null
+      ? (table: any, { or, eq, isNull }: any) => or(eq(table.workspaceId, ws), isNull(table.workspaceId))
+      : ws === null
+        ? (table: any, { isNull }: any) => isNull(table.workspaceId)
+        : undefined;
   if (opts?.db) {
   try {
     return await opts.db.query.categories.findMany({
+      where: catWhere,
       with: {
         channels: {
+          where: (table: any, { isNull }: any) => isNull(table.archivedAt),
           orderBy: (table: any, { asc }: any) => [asc(table.position)],
           limit: 100,
         },
@@ -126,9 +135,12 @@ export async function listCategories(opts?: { limit?: number; offset?: number; w
   }
   }
   const [pgCats, localCats] = await Promise.all([
-    pgCatchNull(() =>      getDb().query.categories.findMany({
+    pgCatchNull(() =>
+      getDb().query.categories.findMany({
+        where: catWhere,
         with: {
           channels: {
+            where: (table: any, { isNull }: any) => isNull(table.archivedAt),
             orderBy: (table: any, { asc }: any) => [asc(table.position)],
             limit: 100,
           },
@@ -263,8 +275,7 @@ export async function updateCategory(
 export async function removeCategory(id: string, dbOverride?: any): Promise<boolean> {
   if (dbOverride) {
   try {
-    const { withTransaction } = await import("../shared/config/database.js");
-    const deleted = await withTransaction(async (tx: any) => {
+    const deleted = await dbOverride.transaction(async (tx: any) => {
       await tx.delete(channels).where(eq(channels.categoryId, id));
       return tx.delete(categories).where(eq(categories.id, id)).returning();
     });
@@ -347,11 +358,12 @@ function channelNumericOffset(cursor?: string | null): number | null {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : null;
 }
 
-export async function listChannels(opts?: { limit?: number; cursor?: string | null; workspaceId?: string | null; db?: any }) {
+export async function listChannels(opts?: { limit?: number; cursor?: string | null; workspaceId?: string | null; includeArchived?: boolean; db?: any }) {
   const limit = Math.min(200, Math.max(1, opts?.limit ?? 200));
   const cursor = opts?.cursor ?? null;
   const keysetCursor = channelKeysetCursor(cursor);
   const numericOffset = channelNumericOffset(cursor);
+  const includeArchived = Boolean(opts?.includeArchived);
   if (opts?.db) {
     const db = opts.db;
     // §30 tenant scope: a named workspace serves scoped + legacy-global rows;
@@ -362,21 +374,18 @@ export async function listChannels(opts?: { limit?: number; cursor?: string | nu
         : undefined;
     let keyset: ReturnType<typeof and> | undefined;
     if (keysetCursor) {
-      keyset = and(
-        isNull(channels.archivedAt),
-        sql`(${channels.position}, ${channels.id}) > (${keysetCursor.position}, ${keysetCursor.id})`,
-      ) as any;
+      const keysetExpr = sql`(${channels.position}, ${channels.id}) > (${keysetCursor.position}, ${keysetCursor.id})`;
+      keyset = includeArchived ? (keysetExpr as any) : (and(isNull(channels.archivedAt), keysetExpr) as any);
     }
     // Unprovisioned tenant schema (stale BYODB): the replica cannot
     // answer, so fall through to the local-first union below instead of 500.
     try {
+      const clauses = [
+        ...(keyset ? [keyset] : includeArchived ? [] : [isNull(channels.archivedAt)]),
+        ...(wsFilter ? [wsFilter] : []),
+      ] as any[];
       return await db.query.channels.findMany({
-      where: and(
-        ...[
-          keyset ?? isNull(channels.archivedAt),
-          ...(wsFilter ? [wsFilter] : []),
-        ] as any[],
-      ) as any,
+      where: clauses.length > 0 ? (and(...clauses) as any) : undefined,
       orderBy: (table: any, { asc }: any) => [asc(table.position), asc(table.id)],
       limit,
       ...(numericOffset ? { offset: numericOffset } : {}),
@@ -398,6 +407,7 @@ export async function listChannels(opts?: { limit?: number; cursor?: string | nu
     limit: targetCount,
     cursor: keysetCursor ? cursor : null,
     workspaceId: opts?.workspaceId ?? null,
+    includeArchived,
   });
   // One Local file read supplies both the visible page and shadow IDs. Check
   // only this bounded PG candidate batch; no IDs become SQL bind parameters.
@@ -569,7 +579,7 @@ export async function createChannel(body: CreateChannelBody, dbOverride?: any, w
     entity: "channel",
     op: "upsert",
     id,
-    row: { ...pgValues, folderPath: null, createdAt: new Date().toISOString(), archivedAt: null, archivedReason: null },
+    row: { ...pgValues, folderPath: null, fsMounts: (body as any).fsMounts ?? null, createdAt: new Date().toISOString(), archivedAt: null, archivedReason: null },
     pgWrite: async () => {
       const db = getDb();
       await db.insert(channels).values(pgValues);
@@ -579,7 +589,7 @@ export async function createChannel(body: CreateChannelBody, dbOverride?: any, w
   });
 }
 
-export async function getChannel(id: string, dbOverride?: any) {
+export async function getChannel(id: string, dbOverride?: any, workspaceId?: string | null) {
   if (dbOverride) {
     try {
       return await dbOverride.query.channels.findFirst({
@@ -590,6 +600,10 @@ export async function getChannel(id: string, dbOverride?: any) {
       if (!isSchemaMismatchError(err)) throw err;
       console.warn(`[channels] tenant PG schema missing; getChannel ${id} served locally`);
     }
+  }
+  if (workspaceId) {
+    const scoped = await localGetChannel(id, workspaceId);
+    if (scoped) return scoped;
   }
   return (await localGetChannel(id)) ?? (await pgCatchNull(() => getDb().query.channels.findFirst({ where: eq(channels.id, id) })));
 }
@@ -609,7 +623,7 @@ export async function updateChannel(
   try {
     const db = dbOverride;
     const [existing, categoryOk] = await Promise.all([
-      getChannel(id, db),
+      getChannel(id, db, scopedWorkspaceId),
       (body as any).categoryId ? categoryExists((body as any).categoryId, db) : Promise.resolve(true),
     ]);
     if (!existing) return { notFound: true } as const;
@@ -626,6 +640,23 @@ export async function updateChannel(
     }
     if ((body as any).categoryId && !categoryOk) {
       return { error: "category", categoryId: (body as any).categoryId } as const;
+    }
+    const patchDb = body as any;
+    const willBeArchivedDb = patchDb.type === "archived" || (patchDb.type === undefined && existing.archivedAt != null && patchDb.archivedAt !== null);
+    if (!willBeArchivedDb && (patchDb.name !== undefined || patchDb.categoryId !== undefined || patchDb.archivedAt === null || (patchDb.type !== undefined && existing.archivedAt != null))) {
+      const targetName = String(patchDb.name ?? existing.name).trim();
+      const targetCat = patchDb.categoryId !== undefined ? patchDb.categoryId : existing.categoryId ?? null;
+      const ws = existing.workspaceId ?? scopedWorkspaceId ?? null;
+      const clash = await db.query.channels.findFirst({
+        where: (table: any, { and, eq, isNull, ne, sql }: any) => and(
+          sql`lower(${table.name}) = ${targetName.toLowerCase()}`,
+          targetCat ? eq(table.categoryId, targetCat) : isNull(table.categoryId),
+          ws ? eq(table.workspaceId, ws) : isNull(table.workspaceId),
+          isNull(table.archivedAt),
+          ne(table.id, id),
+        ),
+      });
+      if (clash) return { error: "duplicate_name", name: targetName } as const;
     }
     const updateData: Partial<typeof channels.$inferInsert> = {};
     if ((body as any).categoryId !== undefined) updateData.categoryId = (body as any).categoryId;
@@ -650,7 +681,7 @@ export async function updateChannel(
   }
   }
 
-  const existing = await getChannel(id);
+  const existing = await getChannel(id, undefined, scopedWorkspaceId);
   if (!existing) return { notFound: true } as const;
   if (scopedWorkspaceId && existing.workspaceId !== scopedWorkspaceId) {
     return { forbidden: true } as const;
@@ -667,20 +698,18 @@ export async function updateChannel(
   if (patch.categoryId && !(await categoryExists(patch.categoryId, undefined, existing.workspaceId ?? scopedWorkspaceId))) {
     return { error: "category", categoryId: patch.categoryId } as const;
   }
-  // CHN-001: renames need the same duplicate-name guard as creates.
-  // Without it a rename silently collides into an existing (name, category).
-  if (typeof patch.name === "string" && patch.name.trim() && patch.name.trim() !== (existing as any).name) {
+  if (patch.name !== undefined || patch.categoryId !== undefined || patch.archivedAt === null || (patch.type !== undefined && patch.type !== "archived" && (existing as any).archivedAt != null)) {
+    const targetName = String(patch.name ?? (existing as any).name).trim();
     const targetCat = patch.categoryId !== undefined ? patch.categoryId : (existing as any).categoryId ?? null;
     const ws = (existing as any).workspaceId ?? null;
     const [localRows, pgClash] = await Promise.all([
       localListChannels({ limit: 200, workspaceId: ws }),
-      // Tier parity: the local scan only sees local rows, so a PG-only
-      // (legacy) duplicate would let the rename through in dual mode.
       pgCatchNull(() =>
         getDb().query.channels.findFirst({
           where: (table: any, { and, eq, isNull, ne, sql }: any) => and(
-            sql`lower(${table.name}) = ${patch.name.trim().toLowerCase()}`,
+            sql`lower(${table.name}) = ${targetName.toLowerCase()}`,
             targetCat ? eq(table.categoryId, targetCat) : isNull(table.categoryId),
+            ws ? eq(table.workspaceId, ws) : isNull(table.workspaceId),
             isNull(table.archivedAt),
             ne(table.id, id),
           ),
@@ -688,20 +717,21 @@ export async function updateChannel(
       ).then((r) => Boolean(r)),
     ]);
     const localClash = localRows.some(
-      (r: any) => r.id !== id && String(r.name).trim().toLowerCase() === patch.name.trim().toLowerCase() && (r.categoryId ?? null) === targetCat,
+      (r: any) => r.id !== id && String(r.name).trim().toLowerCase() === targetName.toLowerCase() && (r.categoryId ?? null) === targetCat,
     );
-    if (localClash || pgClash) return { error: "duplicate_name", name: patch.name } as const;
+    if (localClash || pgClash) return { error: "duplicate_name", name: targetName } as const;
   }
   const ctx = await tierContextFor(existing.workspaceId ?? null);
   // EVT-04: channel mutation may change ownership — drop the memoized
   // events workspace so the next record re-resolves.
   try {
-    const { eventsGate } = await import("../events/events-gate.js");
+    const { eventsGate } = await import("../Events/events-gate.js");
     (eventsGate as unknown as { invalidateChannelWorkspace?: (id: string) => void }).invalidateChannelWorkspace?.(id);
   } catch {}
   const full = { ...existing };
   if (patch.categoryId !== undefined) full.categoryId = patch.categoryId;
   if (patch.folderPath !== undefined) full.folderPath = patch.folderPath;
+  if (patch.fsMounts !== undefined) full.fsMounts = patch.fsMounts;
   if (patch.name !== undefined) full.name = patch.name;
   if (patch.description !== undefined) full.description = patch.description;
   if (patch.position !== undefined) full.position = patch.position;
@@ -888,7 +918,7 @@ export async function deleteChannel(id: string, dbOverride?: any, workspaceId?: 
       console.warn(`[channels] tenant PG schema missing; deleteChannel ${id} served locally`);
     }
   }
-  const existing = await getChannel(id);
+  const existing = await getChannel(id, undefined, scopedWorkspaceId);
   if (!existing) return { notFound: true } as const;
   if (scopedWorkspaceId && existing.workspaceId !== scopedWorkspaceId) {
     return { forbidden: true } as const;

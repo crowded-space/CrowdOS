@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { messageGate } from "./message-gate.js";
 import { env } from "../shared/config/env.js";
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
-import { EventBroker } from "../event-broker/event-broker-gate.js";
+import { EventBroker } from "../EventBroker/event-broker-gate.js";
 
 const previousDatabaseUrl = env.DATABASE_URL;
 const storeDirs: string[] = [];

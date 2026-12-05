@@ -34,7 +34,7 @@ const h = vi.hoisted(() => ({
   mode: "changed" as "changed" | "noop" | "reject",
 }));
 
-vi.mock("../runs/runs-gate.js", () => ({
+vi.mock("../Runs/runs-gate.js", () => ({
   runsGate: {
     transition: async (
       runId: string,
@@ -67,7 +67,7 @@ vi.mock("../runs/runs-gate.js", () => ({
   },
 }));
 
-vi.mock("../messages/message-gate.js", () => ({
+vi.mock("../Messages/message-gate.js", () => ({
   messageGate: { append: async () => ({}) },
 }));
 
@@ -75,7 +75,7 @@ import {
   EventBroker,
   resetSharedBrokerForTests,
   setSharedBroker,
-} from "../event-broker/event-broker-gate.js";
+} from "../EventBroker/event-broker-gate.js";
 import { resetPendingStatusEventsForTests, stateGate } from "./state-gate.js";
 
 function captureStatusEvents(
@@ -192,9 +192,9 @@ describe("STATE-002: gate-side emission contract", () => {
     // Ledger STATE-002: the gate itself plus the two documented direct writers
     // that consolidation must remove (XD-028 tool-executor waits; research child hops).
     expect(direct).toEqual([
-      "runtime/runtimes/research-runtime.ts",
-      "state/state-gate.ts",
-      "tools/tool-executor.ts",
+      "Runtime/runtimes/research-runtime.ts",
+      "State/state-gate.ts",
+      "Tools/tool-executor.ts",
     ]);
     // Approval decide paths funnel through stateGate since XD-009; a direct
     // call here is a regression back to the no-emit bypass.

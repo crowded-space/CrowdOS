@@ -17,9 +17,9 @@ import { env } from "../shared/config/env.js";
 const prevDatabaseUrl = env.DATABASE_URL;
 (env as any).DATABASE_URL = undefined;
 
-import { channelGate } from "../channels/channel-gate.js";
-import { REPEATABLES } from "../queue/repeatables.js";
-import { maintenanceProcessor } from "../queue/maintenance-worker.js";
+import { channelGate } from "../Channels/channel-gate.js";
+import { REPEATABLES } from "../Queue/repeatables.js";
+import { maintenanceProcessor } from "../Queue/maintenance-worker.js";
 import { threadGate } from "./thread-gate.js";
 
 let storeDir: string;

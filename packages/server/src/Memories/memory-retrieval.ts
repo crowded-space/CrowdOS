@@ -96,7 +96,7 @@ export async function retrieveMemoryCandidates(input: RetrievalInput): Promise<M
       .filter((note) => !isSuppressionActive(note))
       .filter((note) => !discarded.has(note.id));
   } catch (err) {
-    if (isConnectionError(err)) return retrieveLocalCandidates(input, discarded);
+    if (isConnectionError(err)) return retrieveLocalCandidates({ ...input, agentId: resolvedAgentId }, discarded);
     throw err;
   }
 

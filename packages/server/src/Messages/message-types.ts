@@ -1,4 +1,4 @@
-import type { AuthorityLevel } from "../agents/agent-gate.js";
+import type { AuthorityLevel } from "../Agents/agent-gate.js";
 import type { MentionMetadata } from "../types/mention.types.js";
 
 export type MessageAuthorType = "user" | "agent" | "system";

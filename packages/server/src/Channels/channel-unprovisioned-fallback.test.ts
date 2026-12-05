@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
 import { isSchemaMismatchError, withStoreFallback, resolveTier, isUrlReachable } from "../shared/config/database.js";
 import { channelGate } from "./channel-gate.js";
-import { messageGate } from "../messages/message-gate.js";
+import { messageGate } from "../Messages/message-gate.js";
 
 const missingTable = (rel: string) =>
   Object.assign(new Error(`relation "${rel}" does not exist`), { code: "42P01" });
