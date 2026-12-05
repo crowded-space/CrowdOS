@@ -19,6 +19,8 @@ export interface HistoryMessage {
   toolCalls?: RawToolCall[]
   toolCallId?: string
   toolName?: string
+  thinkingBlocks?: Array<{ type: 'thinking' | 'redacted_thinking'; thinking?: string; signature?: string; data?: string }>
+  reasoningItems?: unknown[]
 }
 
 export interface ToolCallIR {
@@ -186,6 +188,8 @@ export interface LLMResponse {
   content: string
   thoughts?: string
   toolCalls?: RawToolCall[]
+  thinkingBlocks?: Array<{ type: 'thinking' | 'redacted_thinking'; thinking?: string; signature?: string; data?: string }>
+  reasoningItems?: unknown[]
   usage: TokenUsage
   finishReason: 'stop' | 'tool_use' | 'max_tokens' | 'error'
 }
@@ -194,6 +198,9 @@ export interface RawToolCall {
   id: string
   name: string
   input: Record<string, unknown>
+  thoughtSignature?: string
+  parseError?: string
+  rawArguments?: string
 }
 
 export interface LLMToolDefinition {

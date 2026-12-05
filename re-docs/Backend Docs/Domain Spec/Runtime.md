@@ -54,7 +54,7 @@ Non-goals (other domains):
 12. LLM call: `RuntimeKernel.callLLM` resolves the adapter from `packet.metadata.provider`, streams chunks through the `STREAM_BATCH_MS` coalescer (`message:stream`), falls back to `ReActStreamParser` when no native tool calls exist, and records `llm.call` timings (`runtime-kernel.ts:75`, `runtime-kernel.ts:112`, `runtime-kernel.ts:257`).
 13. Persist/status: `messageGate.append` reserves the channel sequence and inserts atomically in one transaction, then emits `message:new` (`message-service.ts:387-406`); the insert carries nullable `workspace_id` from the packet (migration `0016`; absent on older writers → NULL); `agentGate.setStatus` flips `agents` + `runtimeStates` atomically, refreshes the heartbeat and lease, and emits `agent:status` (`agent-service.ts:250-273`). The kernel keeps only tracing/metrics/streaming around both calls (`runtime-kernel.ts:154-206`).
 14. Close + accounting: `closeRun` walks `completing → verifying → completed`, `cancelling → cancelled`, or direct `failed` (`runtime-executor.ts:206-229`); usage is handed to `TokenTracker.trackUsage` in a detached async block (`runtime-executor.ts:174`).
-15. Provider resilience: pre-stream connect/network failures retry twice with 1s/2s backoff; post-stream-start failures and caller aborts never retry (`base-runtime.ts:124`); provider HTTP layers enforce connect/idle timeouts around every fetch (`provider-http.ts:20`).
+15. Provider resilience & multi-turn wire protocol: pre-stream retry via `callWithProviderRetry` retries `ProviderTimeoutError`, transient network errors, and `ProviderHttpError` (`408/429/500/502/503/504/529`, honoring `Retry-After`) across `RuntimeKernel`, `BaseRuntime`, and `ResearchRuntime`; post-stream failures and caller aborts never retry (`provider-retry.ts`, `provider-errors.ts`); provider HTTP layers enforce connect/idle timeouts (`provider-http.ts:20`). Multi-turn loops avoid re-appending `userPrompt` after `role: 'tool'` turns (`shouldAppendUserPrompt`), coalesce consecutive tool results into one `user` turn for Anthropic/Gemini, preserve `thinkingBlocks` / `thoughtSignature` / `reasoningItems`, surface malformed tool JSON via `parseToolArguments` (`parseError`), and map token-limit stops to `finishReason: 'max_tokens'`.
 
 ## Current Implementation
 | File | Role |
@@ -74,7 +74,7 @@ Non-goals (other domains):
 | `runtime/runtimes/coding-runtime.ts` | pi-core session runtime with patch/diff + sandbox emits |
 | `runtime/runtimes/research-runtime.ts` | Decompose → isolated search → evidence bundle → synthesis → artifacts |
 | `runtime/runtimes/swarm-runtime.ts` | Swarm delegation: plan → tasks → leaf workers → aggregate |
-| `runtime/providers/` | Registry + google/anthropic/openai/ollama/custom adapters + HTTP timeout guard + error types |
+| `runtime/providers/` | Registry + google/anthropic/openai/ollama/custom adapters + `provider-retry.ts` + `message-normalizer.ts` + HTTP timeout guard + error types |
 | `runtime/agent-control-tools.ts` | `AGENT_COMPLETE` name, `isLifecycleTool`, completion tool definition |
 | `runtime/bridges/` | pi-core tool/event bridges (coding stream + tool parity) |
 

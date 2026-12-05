@@ -1,7 +1,8 @@
 import type { ContextPacket, RuntimeResult, IRuntime, LLMResponse, RuntimeType } from '../types.js'
 import type { EventBroker } from '../../EventBroker/event-broker-gate.js'
 import { RuntimeKernel } from '../kernel/runtime-kernel.js'
-import { ProviderAbortError, ProviderTimeoutError, isProviderError } from '../providers/provider-errors.js'
+import { ProviderAbortError } from '../providers/provider-errors.js'
+import { callWithProviderRetry } from '../providers/provider-retry.js'
 import type { AgentAbortError } from '@crowdspace/pi-core'
 
 export interface BaseRuntimeOptions {
@@ -136,29 +137,15 @@ export abstract class BaseRuntime implements IRuntime {
 
   /** Pre-stream failure retry: up to 2 retries (1s, 2s) before first stream chunk. */
   protected async invokeProviderWithPreStreamRetry(
-    attempt: (markStreamStarted: () => void) => Promise<LLMResponse>
+    attempt: (markStreamStarted: () => void) => Promise<LLMResponse>,
+    signal?: AbortSignal
   ): Promise<LLMResponse> {
-    const maxRetries = 2
-    let streamStarted = false
-
-    for (let retry = 0; ; retry++) {
-      try {
-        return await attempt(() => {
-          streamStarted = true
-        })
-      } catch (err) {
-        if (streamStarted || !this.isPreStreamRetryableFailure(err) || retry >= maxRetries) throw err
-        console.warn(`[${this.constructor.name}] Pre-stream provider failure (${retry + 1}/${maxRetries}), retrying in ${1000 * 2 ** retry}ms:`, err instanceof Error ? err.message : err)
-        await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** retry))
-      }
-    }
-  }
-
-  private isPreStreamRetryableFailure(err: unknown): boolean {
-    if (err instanceof ProviderAbortError) return false
-    if (err instanceof ProviderTimeoutError) return true
-    if (isProviderError(err)) return false
-    const shape = err instanceof Error ? `${err.name}: ${err.message}` : String(err)
-    return /network error|fetch failed|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN/i.test(shape)
+    return callWithProviderRetry(attempt, {
+      maxRetries: 2,
+      baseDelayMs: 1000,
+      jitter: false,
+      signal,
+      label: this.constructor.name,
+    })
   }
 }

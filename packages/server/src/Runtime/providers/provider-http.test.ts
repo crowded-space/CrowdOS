@@ -415,3 +415,128 @@ describe("CAN-1 · pre-stream retry policy (×2 exponential backoff)", () => {
     expect(probe.attempts).toBe(1);
   });
 });
+
+describe("Stage 1 · Universal HTTP 429/5xx retry & RuntimeKernel coverage", () => {
+  it("retries HTTP 429 honoring Retry-After header and succeeds on attempt 2", async () => {
+    const { RuntimeKernel } = await import("../kernel/runtime-kernel.js");
+    const { ProviderRegistry } = await import("./provider-registry.js");
+    await import("../../Observability/observability-gate.js");
+    _setUndiciDispatcherForTesting(undefined);
+
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          calls++;
+          if (calls === 1) {
+            return {
+              ok: false,
+              status: 429,
+              headers: new Headers({ "retry-after": "2" }),
+              text: async () => "rate limited",
+            } as unknown as Response;
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              choices: [{ message: { content: "ok-after-429" }, finish_reason: "stop" }],
+              usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+            }),
+          } as unknown as Response;
+        }),
+      );
+
+      ProviderRegistry.register(new OpenAIAdapter());
+
+      const kernel = new RuntimeKernel({ persistMessages: false });
+      const pending = kernel.callLLM({
+        requestId: "r-429",
+        agentId: "a1",
+        agentName: "Agent",
+        authorityLevel: 1,
+        channelId: "c1",
+        workspaceId: "w1",
+        userInput: "hello",
+        systemPrompt: "sys",
+        history: [],
+        policies: {
+          maxTokenBudget: 4000,
+          maxIterations: 3,
+          allowToolCalls: true,
+          allowSpawn: false,
+          allowDelegation: false,
+          loopDetection: true,
+          streamOutput: false,
+        },
+        metadata: {
+          runtimeType: "agentic",
+          provider: "openai",
+          modelName: "gpt-4o",
+          modelModuleId: "m1",
+          startedAt: new Date(),
+        },
+        _modelConfig: { provider: "openai", modelName: "gpt-4o", apiKey: "k" },
+      } as any);
+
+      await vi.advanceTimersByTimeAsync(10);
+      expect(calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1989);
+      expect(calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const res = await pending;
+      expect(calls).toBe(2);
+      expect(res.content).toBe("ok-after-429");
+    } finally {
+      _resetUndiciDispatcherForTesting();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries HTTP 503/529 but does NOT retry HTTP 400 or abort during backoff", async () => {
+    vi.useFakeTimers();
+    try {
+      const { callWithProviderRetry } = await import("./provider-retry.js");
+      const { createProviderHttpError } = await import("./provider-errors.js");
+
+      let attempts529 = 0;
+      const p529 = callWithProviderRetry(
+        async () => {
+          attempts529++;
+          if (attempts529 < 3) throw createProviderHttpError("AnthropicAdapter", "anthropic", 529, "overloaded");
+          return "recovered";
+        },
+        { maxRetries: 2, baseDelayMs: 100 },
+      );
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await p529).toBe("recovered");
+      expect(attempts529).toBe(3);
+
+      let attempts400 = 0;
+      await expect(
+        callWithProviderRetry(async () => {
+          attempts400++;
+          throw createProviderHttpError("OpenAIAdapter", "openai", 400, "bad request");
+        }),
+      ).rejects.toThrow(/API error 400/);
+      expect(attempts400).toBe(1);
+
+      const ac = new AbortController();
+      const abortPending = callWithProviderRetry(
+        async () => {
+          throw createProviderHttpError("OpenAIAdapter", "openai", 503, "unavailable");
+        },
+        { maxRetries: 2, baseDelayMs: 5000, signal: ac.signal },
+      );
+      void abortPending.catch(() => {});
+      await vi.advanceTimersByTimeAsync(50);
+      ac.abort();
+      await expect(abortPending).rejects.toBeInstanceOf(ProviderAbortError);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

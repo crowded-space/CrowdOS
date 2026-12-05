@@ -45,6 +45,7 @@ export class AgenticRuntime extends BaseRuntime {
 
       // Keep a local copy of message history to append tool execution outcomes
       const localHistory: HistoryMessage[] = [...packet.history]
+      let pushedInitialUserTurn = false
 
       while (iteration < packet.policies.maxIterations) {
         iteration++
@@ -75,7 +76,11 @@ export class AgenticRuntime extends BaseRuntime {
           })
         }
 
-        const llmResponse = await this.kernel.callLLM(tempPacket, broker)
+        const llmResponse = await this.kernel.callLLM(
+          tempPacket,
+          broker,
+          iteration > 1 && perIterationBudgetEnabled ? '' : undefined
+        )
 
         totalUsage.promptTokens += llmResponse.usage.promptTokens
         totalUsage.completionTokens += llmResponse.usage.completionTokens
@@ -128,6 +133,19 @@ export class AgenticRuntime extends BaseRuntime {
           break
         }
 
+        // Ensure the triggering user turn sits once before the first assistant tool call
+        if (!pushedInitialUserTurn) {
+          const lastMsg = localHistory[localHistory.length - 1]
+          if (!lastMsg || lastMsg.role !== 'user' || lastMsg.content !== packet.userInput) {
+            localHistory.push({
+              role: 'user',
+              content: packet.userInput,
+              timestamp: new Date(),
+            })
+          }
+          pushedInitialUserTurn = true
+        }
+
         // Push assistant turn with native tool calls attached.
         // isSelf marks this monologue for the budget trim policy: the newest
         // self turn is always preserved when trimming history (PERF-3).
@@ -138,6 +156,8 @@ export class AgenticRuntime extends BaseRuntime {
           isSelf: true,
           timestamp: new Date(),
           toolCalls: llmResponse.toolCalls,
+          ...(llmResponse.thinkingBlocks ? { thinkingBlocks: llmResponse.thinkingBlocks } : {}),
+          ...(llmResponse.reasoningItems ? { reasoningItems: llmResponse.reasoningItems } : {}),
         })
 
         // Execute tool calls parsed from the response.
@@ -171,10 +191,13 @@ export class AgenticRuntime extends BaseRuntime {
 
         const toExecuteIndexes: number[] = []
         const skippedIndexes: Set<number> = new Set()
+        const parseErrorIndexes: Set<number> = new Set()
         for (let idx = 0; idx < executableCalls.length; idx++) {
           const tc = executableCalls[idx]
           const cid = tc.id
-          if (cid && completedIds.has(cid)) {
+          if (tc.parseError) {
+            parseErrorIndexes.add(idx)
+          } else if (cid && completedIds.has(cid)) {
             skippedIndexes.add(idx)
           } else {
             toExecuteIndexes.push(idx)
@@ -200,7 +223,15 @@ export class AgenticRuntime extends BaseRuntime {
         const results: Array<{ success: boolean; output: string; error?: string; durationMs?: number }> = new Array(executableCalls.length)
         let batchCursor = 0
         for (let i = 0; i < executableCalls.length; i++) {
-          if (skippedIndexes.has(i)) {
+          if (parseErrorIndexes.has(i)) {
+            const tc = executableCalls[i]
+            results[i] = {
+              success: false,
+              output: '',
+              error: `Malformed JSON arguments for tool "${tc.name}": ${tc.parseError}. Re-emit valid JSON matching the tool schema.`,
+              durationMs: 0,
+            }
+          } else if (skippedIndexes.has(i)) {
             results[i] = { success: true, output: `[resumed] tool call ${executableCalls[i].id} previously completed — skipped re-execution`, durationMs: 0 }
           } else {
             results[i] = batchResults[batchCursor++]

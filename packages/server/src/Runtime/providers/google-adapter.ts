@@ -1,7 +1,8 @@
 import type { IProviderAdapter, ModelModuleConfig, LLMRequest, LLMResponse, RawToolCall } from '../types.js'
-import { isProviderError } from './provider-errors.js'
+import { createProviderHttpError, isProviderError } from './provider-errors.js'
 import { providerFetch, type GuardedProviderCall } from './provider-http.js'
 import { parseGemmaThoughts } from '../../shared/core/google-model-helpers.js'
+import { estimateFallbackPromptTokens, shouldAppendUserPrompt } from './message-normalizer.js'
 
 export class GoogleAdapter implements IProviderAdapter {
   readonly provider = 'google'
@@ -46,7 +47,7 @@ export class GoogleAdapter implements IProviderAdapter {
 
       if (!response.ok) {
         const errorText = await guarded.text()
-        throw new Error(`[GoogleAdapter] API error ${response.status}: ${errorText}`)
+        throw createProviderHttpError('GoogleAdapter', 'google', response.status, errorText, response.headers?.get?.('retry-after'))
       }
 
       const reader = response.body
@@ -60,6 +61,7 @@ export class GoogleAdapter implements IProviderAdapter {
       const streamToolCalls: RawToolCall[] = []
       const decoder = new TextDecoder()
       let sseBuffer = ''
+      let streamFinishReason: string | undefined
       let streamUsage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined
 
       const processLine = (line: string) => {
@@ -77,6 +79,9 @@ export class GoogleAdapter implements IProviderAdapter {
               totalTokens: typeof um.totalTokenCount === 'number' ? um.totalTokenCount : (um.promptTokenCount + (um.candidatesTokenCount || 0)),
             }
           }
+          if (json.candidates?.[0]?.finishReason) {
+            streamFinishReason = json.candidates[0].finishReason
+          }
           const parts = json.candidates?.[0]?.content?.parts
           if (parts && Array.isArray(parts)) {
             for (const part of parts) {
@@ -91,6 +96,7 @@ export class GoogleAdapter implements IProviderAdapter {
                   id: `call_${Date.now()}_${streamToolCalls.length}`,
                   name: part.functionCall.name,
                   input: part.functionCall.args || {},
+                  ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
                 })
               }
             }
@@ -109,7 +115,9 @@ export class GoogleAdapter implements IProviderAdapter {
       sseBuffer += decoder.decode()
       if (sseBuffer.trim()) processLine(sseBuffer)
 
-      return this.finalize(fullContent, fullThoughts, streamToolCalls.length > 0 ? streamToolCalls : undefined, streamToolCalls.length > 0 ? 'tool_use' : 'stop', streamUsage, request)
+      const mappedFinish: LLMResponse['finishReason'] =
+        streamToolCalls.length > 0 ? 'tool_use' : streamFinishReason === 'MAX_TOKENS' ? 'max_tokens' : 'stop'
+      return this.finalize(fullContent, fullThoughts, streamToolCalls.length > 0 ? streamToolCalls : undefined, mappedFinish, streamUsage, request)
     }
 
     let guarded: GuardedProviderCall
@@ -126,35 +134,41 @@ export class GoogleAdapter implements IProviderAdapter {
 
     if (!guarded.response.ok) {
       const errorText = await guarded.text()
-      throw new Error(`[GoogleAdapter] API error ${guarded.response.status}: ${errorText}`)
+      throw createProviderHttpError('GoogleAdapter', 'google', guarded.response.status, errorText, guarded.response.headers?.get?.('retry-after'))
     }
 
     const json = await guarded.json() as any
     const parts = json.candidates?.[0]?.content?.parts || []
     let rawText = ''
+    let partThoughts = ''
     const toolCalls: RawToolCall[] = []
 
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i]
-      if (part.text) rawText += part.text
+      if (part.thought && typeof part.text === 'string') {
+        partThoughts += part.text
+      } else if (part.text) {
+        rawText += part.text
+      }
       if (part.functionCall) {
         toolCalls.push({
           id: `call_${Date.now()}_${i}`,
           name: part.functionCall.name,
           input: part.functionCall.args || {},
+          ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
         })
       }
     }
 
-    if (!rawText && toolCalls.length === 0) {
+    if (!rawText && !partThoughts && toolCalls.length === 0) {
       throw new Error('[GoogleAdapter] Empty response from API')
     }
 
     const isGemma = modelName.toLowerCase().includes('gemma')
     let contentStr = rawText
-    let thoughts: string | undefined
+    let thoughts: string | undefined = partThoughts || undefined
 
-    if (isGemma && rawText) {
+    if (isGemma && rawText && !thoughts) {
       const parsed = parseGemmaThoughts(rawText)
       contentStr = parsed.answer
       thoughts = parsed.thoughts || undefined
@@ -169,7 +183,9 @@ export class GoogleAdapter implements IProviderAdapter {
         }
       : undefined
 
-    return this.finalize(contentStr, thoughts, toolCalls.length > 0 ? toolCalls : undefined, toolCalls.length > 0 ? 'tool_use' : 'stop', usage, request, rawText)
+    const nonStreamFinish: LLMResponse['finishReason'] =
+      toolCalls.length > 0 ? 'tool_use' : json.candidates?.[0]?.finishReason === 'MAX_TOKENS' ? 'max_tokens' : 'stop'
+    return this.finalize(contentStr, thoughts, toolCalls.length > 0 ? toolCalls : undefined, nonStreamFinish, usage, request, rawText)
   }
 
   /** Prefer provider-reported usage; fall back to the char/4 estimate. */
@@ -189,7 +205,9 @@ export class GoogleAdapter implements IProviderAdapter {
       promptTokens = realUsage.promptTokens
       completionTokens = realUsage.completionTokens
     } else {
-      promptTokens = Math.ceil(((request?.systemPrompt || '') + (request?.userPrompt || '')).length / 4)
+      promptTokens = request
+        ? estimateFallbackPromptTokens(request)
+        : 0
       completionTokens = Math.ceil(((thoughts || '') + (rawText !== undefined ? rawText : content)).length / 4)
     }
 
@@ -241,6 +259,15 @@ export class GoogleAdapter implements IProviderAdapter {
   private buildBody(config: ModelModuleConfig, request: LLMRequest): unknown {
     const contents: Array<{ role: 'user' | 'model'; parts: any[] }> = []
 
+    const pushTurn = (role: 'user' | 'model', parts: any[]) => {
+      const prev = contents[contents.length - 1]
+      if (prev && prev.role === role) {
+        prev.parts.push(...parts)
+      } else {
+        contents.push({ role, parts })
+      }
+    }
+
     // 1. Serialize conversational history into multi-turn Gemini turns
     if (request.history && request.history.length > 0) {
       for (const msg of request.history) {
@@ -248,28 +275,29 @@ export class GoogleAdapter implements IProviderAdapter {
           const parts: any[] = []
           if (msg.content) parts.push({ text: msg.content })
           for (const tc of msg.toolCalls) {
-            parts.push({ functionCall: { name: tc.name, args: tc.input } })
+            parts.push({
+              functionCall: { name: tc.name, args: tc.input },
+              ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
+            })
           }
-          contents.push({ role: 'model', parts })
+          pushTurn('model', parts)
         } else if (msg.role === 'tool') {
-          contents.push({
-            role: 'user',
-            parts: [{ functionResponse: { name: msg.toolName || "tool", response: { result: typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content) } } }],
-          })
+          pushTurn('user', [{
+            functionResponse: {
+              name: msg.toolName || "tool",
+              response: { result: typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content) },
+            },
+          }])
         } else {
-          contents.push({
-            role: msg.role === 'assistant' ? 'model' : 'user',
-            parts: [{ text: msg.content }],
-          })
+          pushTurn(msg.role === 'assistant' ? 'model' : 'user', [{ text: msg.content }])
         }
       }
     }
 
-    // 2. Append current user prompt
-    contents.push({
-      role: 'user',
-      parts: [{ text: request.userPrompt }],
-    })
+    // 2. Append current user prompt only when not already in a tool-response turn
+    if (shouldAppendUserPrompt(request)) {
+      pushTurn('user', [{ text: request.userPrompt }])
+    }
 
     const body: Record<string, unknown> = {
       contents,
@@ -284,7 +312,9 @@ export class GoogleAdapter implements IProviderAdapter {
     // pass-through as thinkingLevel (Gemini 3 vocabulary) — the API validates
     // which levels its model supports.
     if (config.thinkingLevel && config.thinkingLevel !== 'none') {
-      (body.generationConfig as Record<string, unknown>).thinkingConfig = { thinkingLevel: config.thinkingLevel }
+      (body.generationConfig as Record<string, unknown>).thinkingConfig = {
+        thinkingLevel: config.thinkingLevel,
+      }
     }
 
     if (request.systemPrompt) {

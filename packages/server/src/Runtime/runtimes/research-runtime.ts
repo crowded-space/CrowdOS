@@ -9,6 +9,7 @@ import { estimateTokens } from "../kernel/context-budget.js"
 import { logMetric } from "../../shared/core/structured-log.js"
 import { ProviderRegistry } from "../providers/provider-registry.js"
 import { ProviderAbortError } from "../providers/provider-errors.js"
+import { callWithProviderRetry } from "../providers/provider-retry.js"
 
 // ---------------------------------------------------------------------------
 // Helpers: fetch
@@ -121,7 +122,10 @@ async function decomposeQuery(
       temperature: 0.3,
       maxOutputTokens: 400,
     }
-    const response = await adapter.call(callConfig, llmRequest, undefined, { signal: packet.abortSignal })
+    const response = await callWithProviderRetry(
+      () => adapter.call(callConfig, llmRequest, undefined, { signal: packet.abortSignal }),
+      { signal: packet.abortSignal, label: "ResearchRuntime.decompose" }
+    )
     // Track routing metric for decompose attempt
     logMetric({
       stage: "model.route",
@@ -230,16 +234,20 @@ async function synthesizeReport(
       temperature: 0.2,
       maxOutputTokens: 1200,
     }
-    const response = await adapter.call(
-      callConfig,
-      {
-        systemPrompt,
-        userPrompt,
-        temperature: 0.2,
-        maxTokens: 1200,
-      },
-      undefined,
-      { signal: packet.abortSignal }
+    const response = await callWithProviderRetry(
+      () =>
+        adapter.call(
+          callConfig,
+          {
+            systemPrompt,
+            userPrompt,
+            temperature: 0.2,
+            maxTokens: 1200,
+          },
+          undefined,
+          { signal: packet.abortSignal }
+        ),
+      { signal: packet.abortSignal, label: "ResearchRuntime.synthesize" }
     )
     llmUsage = {
       promptTokens: response.usage.promptTokens,

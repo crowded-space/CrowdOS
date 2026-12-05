@@ -1,7 +1,8 @@
 import type { IProviderAdapter, ModelModuleConfig, LLMRequest, LLMResponse , RawToolCall} from '../types.js'
-import { isProviderError } from './provider-errors.js'
+import { createProviderHttpError, isProviderError } from './provider-errors.js'
 import { providerFetch, type GuardedProviderCall } from './provider-http.js'
 import { callOpenAIResponses, usesResponsesProtocol } from './openai-responses.js'
+import { estimateFallbackPromptTokens, parseToolArguments, shouldAppendUserPrompt } from './message-normalizer.js'
 
 export class CustomAdapter implements IProviderAdapter {
   readonly provider = 'custom'
@@ -58,7 +59,9 @@ export class CustomAdapter implements IProviderAdapter {
       }
     }
 
-    messages.push({ role: 'user', content: request.userPrompt })
+    if (shouldAppendUserPrompt(request)) {
+      messages.push({ role: 'user', content: request.userPrompt })
+    }
 
     const body: Record<string, unknown> = {
       model: modelName,
@@ -111,7 +114,7 @@ export class CustomAdapter implements IProviderAdapter {
 
       if (!response.ok) {
         const errorText = await guarded.text()
-        throw new Error(`[CustomAdapter] API error ${response.status}: ${errorText}`)
+        throw createProviderHttpError('CustomAdapter', 'custom', response.status, errorText, response.headers?.get?.('retry-after'))
       }
 
       const reader = response.body
@@ -185,14 +188,16 @@ export class CustomAdapter implements IProviderAdapter {
 
       const streamToolCalls: RawToolCall[] = []
       for (const entry of toolCallAccumulator.values()) {
-        try {
-          streamToolCalls.push({ id: entry.id, name: entry.name, input: JSON.parse(entry.argsJson || '{}') })
-        } catch {
-          streamToolCalls.push({ id: entry.id, name: entry.name, input: {} })
-        }
+        const parsedArgs = parseToolArguments(entry.argsJson)
+        streamToolCalls.push({
+          id: entry.id,
+          name: entry.name,
+          input: parsedArgs.input,
+          ...(parsedArgs.parseError ? { parseError: parsedArgs.parseError, rawArguments: parsedArgs.rawArguments } : {}),
+        })
       }
 
-      const promptTokens: number = streamUsage?.prompt_tokens ?? Math.ceil(request.userPrompt.length / 4)
+      const promptTokens: number = streamUsage?.prompt_tokens ?? estimateFallbackPromptTokens(request)
       const completionTokens: number = streamUsage?.completion_tokens ?? Math.ceil((fullThoughts.length + fullContent.length) / 4)
 
       return {
@@ -204,7 +209,7 @@ export class CustomAdapter implements IProviderAdapter {
           completionTokens,
           totalTokens: streamUsage?.total_tokens ?? (promptTokens + completionTokens),
         },
-        finishReason: streamFinishReason === 'tool_calls' ? 'tool_use' : 'stop',
+        finishReason: streamFinishReason === 'tool_calls' ? 'tool_use' : streamFinishReason === 'length' ? 'max_tokens' : 'stop',
       }
     }
 
@@ -223,25 +228,28 @@ export class CustomAdapter implements IProviderAdapter {
 
     if (!guarded.response.ok) {
       const errorText = await guarded.text()
-      throw new Error(`[CustomAdapter] API error ${guarded.response.status}: ${errorText}`)
+      throw createProviderHttpError('CustomAdapter', 'custom', guarded.response.status, errorText, guarded.response.headers?.get?.('retry-after'))
     }
 
     const json = await guarded.json() as any
     const message = json.choices?.[0]?.message
     const content: string = message?.content || ''
     const rawToolCalls = message?.tool_calls as any[] | undefined
-    const toolCalls: RawToolCall[] = (rawToolCalls || []).map((tc: any) => ({
-      id: tc.id,
-      name: tc.function.name,
-      // ponytail: IIFE not helper, one malformed args must not kill the turn
-      input: (() => { try { return JSON.parse(tc.function.arguments || '{}') } catch { return {} } })(),
-    }))
+    const toolCalls: RawToolCall[] = (rawToolCalls || []).map((tc: any) => {
+      const parsedArgs = parseToolArguments(tc.function.arguments)
+      return {
+        id: tc.id,
+        name: tc.function.name,
+        input: parsedArgs.input,
+        ...(parsedArgs.parseError ? { parseError: parsedArgs.parseError, rawArguments: parsedArgs.rawArguments } : {}),
+      }
+    })
 
     if (!content && toolCalls.length === 0) {
       throw new Error('[CustomAdapter] Empty response from API')
     }
 
-    const promptTokens: number = json.usage?.prompt_tokens ?? Math.ceil(request.userPrompt.length / 4)
+    const promptTokens: number = json.usage?.prompt_tokens ?? estimateFallbackPromptTokens(request)
     const completionTokens: number = json.usage?.completion_tokens ?? Math.ceil(content.length / 4)
 
     return {
@@ -252,7 +260,7 @@ export class CustomAdapter implements IProviderAdapter {
         completionTokens,
         totalTokens: promptTokens + completionTokens,
       },
-      finishReason: json.choices?.[0]?.finish_reason === 'tool_calls' ? 'tool_use' : 'stop',
+      finishReason: json.choices?.[0]?.finish_reason === 'tool_calls' ? 'tool_use' : json.choices?.[0]?.finish_reason === 'length' ? 'max_tokens' : 'stop',
     }
   }
 }

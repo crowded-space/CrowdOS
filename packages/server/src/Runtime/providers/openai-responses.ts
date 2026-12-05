@@ -1,6 +1,7 @@
 import type { IProviderAdapter, ModelModuleConfig, LLMRequest, LLMResponse, RawToolCall } from '../types.js'
-import { isProviderError } from './provider-errors.js'
+import { createProviderHttpError, isProviderError } from './provider-errors.js'
 import { providerFetch, type GuardedProviderCall } from './provider-http.js'
+import { estimateFallbackPromptTokens, parseToolArguments, shouldAppendUserPrompt } from './message-normalizer.js'
 
 /**
  * OpenAI Responses wire protocol (POST {base}/responses), used when a model
@@ -38,9 +39,12 @@ export async function callOpenAIResponses(
   const input: any[] = []
   if (request.history) {
     for (const msg of request.history) {
-      if (msg.role === 'assistant' && msg.toolCalls?.length) {
+      if (msg.role === 'assistant' && (msg.toolCalls?.length || msg.reasoningItems?.length)) {
+        if (msg.reasoningItems?.length) {
+          for (const ri of msg.reasoningItems) input.push(ri)
+        }
         if (msg.content) input.push({ role: 'assistant', content: msg.content })
-        for (const tc of msg.toolCalls) {
+        for (const tc of msg.toolCalls || []) {
           input.push({ type: 'function_call', call_id: tc.id, name: tc.name, arguments: JSON.stringify(tc.input) })
         }
       } else if (msg.role === 'tool') {
@@ -50,7 +54,9 @@ export async function callOpenAIResponses(
       }
     }
   }
-  input.push({ role: 'user', content: request.userPrompt })
+  if (shouldAppendUserPrompt(request)) {
+    input.push({ role: 'user', content: request.userPrompt })
+  }
 
   const effort = reasoningEffort(config)
   const body: Record<string, unknown> = {
@@ -103,7 +109,7 @@ export async function callOpenAIResponses(
 
   if (!guarded.response.ok) {
     const errorText = await guarded.text()
-    throw new Error(`[ResponsesAdapter] API error ${guarded.response.status}: ${errorText}`)
+    throw createProviderHttpError('ResponsesAdapter', 'openai-responses', guarded.response.status, errorText, guarded.response.headers?.get?.('retry-after'))
   }
 
   if (!onChunk) {
@@ -123,6 +129,7 @@ export async function callOpenAIResponses(
   let sseBuffer = ''
   const callItems = new Map<string, { callId: string; name: string; argsJson: string }>()
   const toolCallAccumulator: RawToolCall[] = []
+  const reasoningItems: unknown[] = []
   let streamUsage: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | undefined
   let streamFinish = ''
 
@@ -151,6 +158,11 @@ export async function callOpenAIResponses(
             name: json.item.name || '',
             argsJson: json.item.arguments || '',
           })
+        }
+        break
+      case 'response.output_item.done':
+        if (json.item?.type === 'reasoning') {
+          reasoningItems.push(json.item)
         }
         break
       case 'response.output_text.delta':
@@ -198,14 +210,16 @@ export async function callOpenAIResponses(
 
   for (const entry of callItems.values()) {
     const id = entry.callId || ('call_' + toolCallAccumulator.length)
-    try {
-      toolCallAccumulator.push({ id, name: entry.name, input: JSON.parse(entry.argsJson || '{}') })
-    } catch {
-      toolCallAccumulator.push({ id, name: entry.name, input: {} })
-    }
+    const parsedArgs = parseToolArguments(entry.argsJson)
+    toolCallAccumulator.push({
+      id,
+      name: entry.name,
+      input: parsedArgs.input,
+      ...(parsedArgs.parseError ? { parseError: parsedArgs.parseError, rawArguments: parsedArgs.rawArguments } : {}),
+    })
   }
 
-  const promptTokens: number = streamUsage?.inputTokens ?? estimateTokens(request.systemPrompt + request.userPrompt)
+  const promptTokens: number = streamUsage?.inputTokens ?? estimateFallbackPromptTokens(request)
   const completionTokens: number = streamUsage?.outputTokens
     ?? estimateTokens(fullThoughts + fullContent)
 
@@ -213,6 +227,7 @@ export async function callOpenAIResponses(
     content: fullContent,
     thoughts: fullThoughts || undefined,
     toolCalls: toolCallAccumulator.length > 0 ? toolCallAccumulator : undefined,
+    reasoningItems: reasoningItems.length > 0 ? reasoningItems : undefined,
     usage: {
       promptTokens,
       completionTokens,
@@ -227,6 +242,7 @@ export function parseResponsesResponse(json: any, request: LLMRequest): LLMRespo
   let content = ''
   let thoughts = ''
   const toolCalls: RawToolCall[] = []
+  const reasoningItems: unknown[] = []
 
   for (const item of output) {
     if (item.type === 'message' && Array.isArray(item.content)) {
@@ -234,15 +250,20 @@ export function parseResponsesResponse(json: any, request: LLMRequest): LLMRespo
         if (part.type === 'output_text' && part.text) content += part.text
         else if (part.type === 'refusal' && part.refusal) content += part.refusal
       }
-    } else if (item.type === 'reasoning' && Array.isArray(item.summary)) {
-      for (const s of item.summary) {
-        if (s?.text) thoughts += s.text
+    } else if (item.type === 'reasoning') {
+      reasoningItems.push(item)
+      if (Array.isArray(item.summary)) {
+        for (const s of item.summary) {
+          if (s?.text) thoughts += s.text
+        }
       }
     } else if (item.type === 'function_call') {
+      const parsedArgs = parseToolArguments(item.arguments)
       toolCalls.push({
         id: item.call_id || item.id || 'call_' + toolCalls.length,
         name: item.name,
-        input: (() => { try { return JSON.parse(item.arguments || '{}') } catch { return {} } })(),
+        input: parsedArgs.input,
+        ...(parsedArgs.parseError ? { parseError: parsedArgs.parseError, rawArguments: parsedArgs.rawArguments } : {}),
       })
     }
   }
@@ -251,13 +272,14 @@ export function parseResponsesResponse(json: any, request: LLMRequest): LLMRespo
     throw new Error('[ResponsesAdapter] Empty response from API')
   }
 
-  const promptTokens: number = json.usage?.input_tokens ?? estimateTokens(request.systemPrompt + request.userPrompt)
+  const promptTokens: number = json.usage?.input_tokens ?? estimateFallbackPromptTokens(request)
   const completionTokens: number = json.usage?.output_tokens ?? estimateTokens(thoughts + content)
 
   return {
     content,
     thoughts: thoughts || undefined,
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+    reasoningItems: reasoningItems.length > 0 ? reasoningItems : undefined,
     usage: {
       promptTokens,
       completionTokens,

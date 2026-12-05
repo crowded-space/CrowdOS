@@ -11,6 +11,7 @@ import type {
   LLMResponse,
 } from '../types.js'
 import { ProviderRegistry } from '../providers/provider-registry.js'
+import { callWithProviderRetry } from '../providers/provider-retry.js'
 import { ReActStreamParser } from './re-act-stream-parser.js'
 import { logMetric } from '../../shared/core/structured-log.js'
 import { recordTiming } from '../../shared/core/perf-metrics.js'
@@ -96,16 +97,23 @@ export class RuntimeKernel {
         }
       }
 
-      const rawResponse = await adapter.call(
-        modelConfig,
-        {
-          systemPrompt: packet.systemPrompt,
-          userPrompt: buildUserPrompt(packet, userPromptOverride),
-          history: packet.history,
-          tools: packet.tools,
-        },
-        onChunk,
-        { signal: packet.abortSignal }
+      const rawResponse = await callWithProviderRetry(
+        (markStreamStarted) =>
+          adapter.call(
+            modelConfig,
+            {
+              systemPrompt: packet.systemPrompt,
+              userPrompt: buildUserPrompt(packet, userPromptOverride),
+              history: packet.history,
+              tools: packet.tools,
+            },
+            (chunk) => {
+              markStreamStarted()
+              onChunk(chunk)
+            },
+            { signal: packet.abortSignal }
+          ),
+        { signal: packet.abortSignal, label: 'RuntimeKernel' }
       )
 
       let resolvedContent = rawResponse.content || contentBuffer
@@ -127,12 +135,21 @@ export class RuntimeKernel {
       }
     }
 
-    const rawResponse = await adapter.call(modelConfig, {
-      systemPrompt: packet.systemPrompt,
-      userPrompt: buildUserPrompt(packet, userPromptOverride),
-      history: packet.history,
-      tools: packet.tools,
-    }, undefined, { signal: packet.abortSignal })
+    const rawResponse = await callWithProviderRetry(
+      () =>
+        adapter.call(
+          modelConfig,
+          {
+            systemPrompt: packet.systemPrompt,
+            userPrompt: buildUserPrompt(packet, userPromptOverride),
+            history: packet.history,
+            tools: packet.tools,
+          },
+          undefined,
+          { signal: packet.abortSignal }
+        ),
+      { signal: packet.abortSignal, label: 'RuntimeKernel' }
+    )
 
     const hasNativeToolCalls = rawResponse.toolCalls && rawResponse.toolCalls.length > 0
     const parsed = hasNativeToolCalls

@@ -106,16 +106,12 @@ export class CodingRuntime extends BaseRuntime {
       const piAdapter: PiModelAdapter = async (config, messages, tools, onChunk, signal) => {
         const history: any[] = [];
         let systemPrompt = '';
-        let userPrompt = '';
 
         for (const msg of messages) {
           if (msg.role === 'system') {
             systemPrompt += (systemPrompt ? '\n\n' : '') + msg.content;
           } else if (msg.role === 'user') {
-            if (userPrompt) {
-              history.push({ role: 'user', content: userPrompt, timestamp: new Date() });
-            }
-            userPrompt = msg.content;
+            history.push({ role: 'user', content: msg.content, timestamp: new Date() });
           } else if (msg.role === 'assistant') {
             const rawCalls = (msg as any).toolCalls?.map((tc: any) => ({
               id: tc.id,
@@ -141,7 +137,7 @@ export class CodingRuntime extends BaseRuntime {
 
         const llmRequest: LLMRequest = {
           systemPrompt: systemPrompt || packet.systemPrompt,
-          userPrompt: userPrompt || packet.userInput,
+          userPrompt: history.length === 0 ? packet.userInput : '',
           history,
           temperature: config.temperature ?? modelConfig.temperature ?? 0.2,
           maxTokens: config.maxOutputTokens ?? modelConfig.maxOutputTokens ?? 4096,
@@ -171,7 +167,8 @@ export class CodingRuntime extends BaseRuntime {
               }
             },
             { signal: signal ?? packet.abortSignal }
-          )
+          ),
+          signal ?? packet.abortSignal
         );
         if (response.usage) {
           totalUsage.promptTokens += response.usage.promptTokens ?? 0;

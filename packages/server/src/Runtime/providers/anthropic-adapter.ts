@@ -1,6 +1,7 @@
 import type { IProviderAdapter, ModelModuleConfig, LLMRequest, LLMResponse, RawToolCall } from '../types.js'
-import { isProviderError } from './provider-errors.js'
+import { createProviderHttpError, isProviderError } from './provider-errors.js'
 import { providerFetch, type GuardedProviderCall } from './provider-http.js'
+import { estimateFallbackPromptTokens, parseToolArguments, shouldAppendUserPrompt } from './message-normalizer.js'
 
 export class AnthropicAdapter implements IProviderAdapter {
   readonly provider = 'anthropic'
@@ -25,29 +26,62 @@ export class AnthropicAdapter implements IProviderAdapter {
 
     const messages: Array<{ role: string; content: any }> = []
 
+    const pushUserPart = (part: any) => {
+      const prev = messages[messages.length - 1]
+      if (prev && prev.role === 'user') {
+        if (typeof prev.content === 'string') {
+          prev.content = prev.content ? [{ type: 'text', text: prev.content }, part] : [part]
+        } else if (Array.isArray(prev.content)) {
+          prev.content.push(part)
+        }
+      } else {
+        messages.push({ role: 'user', content: [part] })
+      }
+    }
+
     if (request.history) {
       for (const msg of request.history) {
-        if (msg.role === 'assistant' && msg.toolCalls?.length) {
-          // Assistant turn with tool calls: multi-block content
+        if (msg.role === 'assistant' && (msg.toolCalls?.length || msg.thinkingBlocks?.length)) {
+          // Assistant turn with thinking / tool calls: thinking blocks must precede tool_use
           const contentBlocks: any[] = []
+          if (msg.thinkingBlocks?.length) {
+            for (const tb of msg.thinkingBlocks) {
+              contentBlocks.push(tb)
+            }
+          }
           if (msg.content) contentBlocks.push({ type: 'text', text: msg.content })
-          for (const tc of msg.toolCalls) {
+          for (const tc of msg.toolCalls || []) {
             contentBlocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.input })
           }
           messages.push({ role: 'assistant', content: contentBlocks })
         } else if (msg.role === 'tool') {
-          // Tool result: Anthropic expects this as user turn with tool_result content block
-          messages.push({
-            role: 'user',
-            content: [{ type: 'tool_result', tool_use_id: msg.toolCallId || "call_0", content: typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content) }]
+          // Tool result: Anthropic expects consecutive tool_results coalesced into one user turn
+          pushUserPart({
+            type: 'tool_result',
+            tool_use_id: msg.toolCallId || "call_0",
+            content: typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content),
           })
-        } else if (msg.role === 'user' || msg.role === 'assistant') {
-          messages.push({ role: msg.role, content: msg.content })
+        } else if (msg.role === 'user') {
+          const prev = messages[messages.length - 1]
+          if (prev && prev.role === 'user') {
+            pushUserPart({ type: 'text', text: msg.content })
+          } else {
+            messages.push({ role: 'user', content: msg.content })
+          }
+        } else if (msg.role === 'assistant') {
+          messages.push({ role: 'assistant', content: msg.content })
         }
       }
     }
 
-    messages.push({ role: 'user', content: request.userPrompt })
+    if (shouldAppendUserPrompt(request)) {
+      const prev = messages[messages.length - 1]
+      if (prev && prev.role === 'user') {
+        pushUserPart({ type: 'text', text: request.userPrompt })
+      } else {
+        messages.push({ role: 'user', content: request.userPrompt })
+      }
+    }
 
     const body: Record<string, unknown> = {
       model: modelName,
@@ -119,7 +153,7 @@ export class AnthropicAdapter implements IProviderAdapter {
 
       if (!response.ok) {
         const errorText = await guarded.text()
-        throw new Error(`[AnthropicAdapter] API error ${response.status}: ${errorText}`)
+        throw createProviderHttpError('AnthropicAdapter', 'anthropic', response.status, errorText, response.headers?.get?.('retry-after'))
       }
 
       const reader = response.body
@@ -133,6 +167,7 @@ export class AnthropicAdapter implements IProviderAdapter {
       const decoder = new TextDecoder()
       let sseBuffer = ''
       const toolBlockAccumulator = new Map<number, { id: string; name: string; argsJson: string }>()
+      const thinkingBlockAccumulator = new Map<number, { type: 'thinking' | 'redacted_thinking'; thinking: string; signature: string; data?: string }>()
       let streamFinishReason: string = 'stop'
       let streamUsage: { inputTokens?: number; outputTokens?: number } = {}
 
@@ -155,10 +190,22 @@ export class AnthropicAdapter implements IProviderAdapter {
               name: json.content_block.name,
               argsJson: ''
             })
+          } else if (json.type === 'content_block_start' && (json.content_block?.type === 'thinking' || json.content_block?.type === 'redacted_thinking')) {
+            thinkingBlockAccumulator.set(json.index, {
+              type: json.content_block.type,
+              thinking: json.content_block.thinking || '',
+              signature: json.content_block.signature || '',
+              data: json.content_block.data,
+            })
           } else if (json.type === 'content_block_delta') {
             if (json.delta?.thinking) {
               fullThoughts += json.delta.thinking
+              const tb = thinkingBlockAccumulator.get(json.index)
+              if (tb) tb.thinking += json.delta.thinking
               onChunk({ content: json.delta.thinking, isThoughts: true })
+            } else if (json.delta?.type === 'signature_delta' && json.delta?.signature) {
+              const tb = thinkingBlockAccumulator.get(json.index)
+              if (tb) tb.signature += json.delta.signature
             } else if (json.delta?.text) {
               fullContent += json.delta.text
               onChunk({ content: json.delta.text, isThoughts: false })
@@ -189,26 +236,35 @@ export class AnthropicAdapter implements IProviderAdapter {
 
       const streamToolCalls: RawToolCall[] = []
       for (const entry of toolBlockAccumulator.values()) {
-        try {
-          streamToolCalls.push({ id: entry.id, name: entry.name, input: JSON.parse(entry.argsJson || '{}') })
-        } catch {
-          streamToolCalls.push({ id: entry.id, name: entry.name, input: {} })
-        }
+        const parsedArgs = parseToolArguments(entry.argsJson)
+        streamToolCalls.push({
+          id: entry.id,
+          name: entry.name,
+          input: parsedArgs.input,
+          ...(parsedArgs.parseError ? { parseError: parsedArgs.parseError, rawArguments: parsedArgs.rawArguments } : {}),
+        })
       }
 
-      const promptTokens: number = streamUsage.inputTokens ?? Math.ceil(request.userPrompt.length / 4)
+      const thinkingBlocks = Array.from(thinkingBlockAccumulator.values()).map((tb) =>
+        tb.type === 'redacted_thinking'
+          ? { type: 'redacted_thinking' as const, data: tb.data ?? '' }
+          : { type: 'thinking' as const, thinking: tb.thinking, ...(tb.signature ? { signature: tb.signature } : {}) }
+      )
+
+      const promptTokens: number = streamUsage.inputTokens ?? estimateFallbackPromptTokens(request)
       const completionTokens: number = streamUsage.outputTokens ?? Math.ceil((fullThoughts.length + fullContent.length) / 4)
 
       return {
         content: fullContent,
         thoughts: fullThoughts || undefined,
         toolCalls: streamToolCalls.length > 0 ? streamToolCalls : undefined,
+        thinkingBlocks: thinkingBlocks.length > 0 ? thinkingBlocks : undefined,
         usage: {
           promptTokens,
           completionTokens,
           totalTokens: promptTokens + completionTokens,
         },
-        finishReason: streamFinishReason === 'tool_use' ? 'tool_use' : 'stop',
+        finishReason: streamFinishReason === 'tool_use' ? 'tool_use' : streamFinishReason === 'max_tokens' ? 'max_tokens' : 'stop',
       }
     }
 
@@ -234,7 +290,7 @@ export class AnthropicAdapter implements IProviderAdapter {
 
     if (!guarded.response.ok) {
       const errorText = await guarded.text()
-      throw new Error(`[AnthropicAdapter] API error ${guarded.response.status}: ${errorText}`)
+      throw createProviderHttpError('AnthropicAdapter', 'anthropic', guarded.response.status, errorText, guarded.response.headers?.get?.('retry-after'))
     }
 
     const json = await guarded.json() as any
@@ -242,11 +298,19 @@ export class AnthropicAdapter implements IProviderAdapter {
     let content = ''
     let thoughts = ''
     const toolCalls: RawToolCall[] = []
+    const thinkingBlocks: Array<{ type: 'thinking' | 'redacted_thinking'; thinking?: string; signature?: string; data?: string }> = []
 
     if (json.content && Array.isArray(json.content)) {
       for (const block of json.content) {
         if (block.type === 'thinking' && block.thinking) {
           thoughts += block.thinking
+          thinkingBlocks.push({
+            type: 'thinking',
+            thinking: block.thinking,
+            ...(block.signature ? { signature: block.signature } : {}),
+          })
+        } else if (block.type === 'redacted_thinking') {
+          thinkingBlocks.push({ type: 'redacted_thinking', data: block.data ?? '' })
         } else if (block.type === 'text') {
           content += block.text
         } else if (block.type === 'tool_use') {
@@ -259,19 +323,20 @@ export class AnthropicAdapter implements IProviderAdapter {
       throw new Error('[AnthropicAdapter] Empty response from API')
     }
 
-    const promptTokens: number = json.usage?.input_tokens ?? Math.ceil(request.userPrompt.length / 4)
+    const promptTokens: number = json.usage?.input_tokens ?? estimateFallbackPromptTokens(request)
     const completionTokens: number = json.usage?.output_tokens ?? Math.ceil((thoughts.length + content.length) / 4)
 
     return {
       content,
       thoughts: thoughts || undefined,
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+      thinkingBlocks: thinkingBlocks.length > 0 ? thinkingBlocks : undefined,
       usage: {
         promptTokens,
         completionTokens,
         totalTokens: promptTokens + completionTokens,
       },
-      finishReason: json.stop_reason === 'tool_use' ? 'tool_use' : 'stop',
+      finishReason: json.stop_reason === 'tool_use' ? 'tool_use' : json.stop_reason === 'max_tokens' ? 'max_tokens' : 'stop',
     }
   }
 }
