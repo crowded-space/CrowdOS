@@ -135,30 +135,30 @@ export function TelemetryPanel(): React.JSX.Element {
   return (
     <>
       {/* Title — telemetry graduated from roster footer to its own view */}
-      <div className="px-4 py-3.5 border-b border-zinc-900 flex items-center justify-between shrink-0 select-none">
-        <h2 className="text-[13px] font-medium text-zinc-300 flex items-center gap-2">
-          <span className="w-7 h-7 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center" aria-hidden="true">
+      <div className="px-2.5 @[195px]:px-4 py-3 @[195px]:py-3.5 border-b border-zinc-900 flex items-center justify-between shrink-0 select-none">
+        <h2 className="min-w-0 text-[13px] font-medium text-zinc-300 flex items-center gap-2">
+          <span className="w-7 h-7 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center shrink-0" aria-hidden="true">
             <BarChart3 size={12} className="text-zinc-500" aria-hidden="true" />
           </span>
-          Telemetry
+          <span className="truncate">Telemetry</span>
         </h2>
       </div>
 
       {/* Graduated telemetry — Channel/Global tablist moved out of the roster footer; 30s ledger poll + offline honesty intact */}
-      <section aria-labelledby="telemetry-heading" className="bg-[#09090b] p-4 space-y-3.5 flex-1 overflow-y-auto scrollbar-thin overscroll-contain select-none">
-        <div className="flex items-center justify-between">
-          <h2 id="telemetry-heading" className="text-[13px] font-medium text-zinc-300 flex items-center gap-1.5">
-            <BarChart3 size={12} className="text-zinc-500" aria-hidden="true" />
-            <span>{telemetryTab === 'channel' ? 'Channel telemetry' : 'Global telemetry'}</span>
+      <section aria-labelledby="telemetry-heading" className="bg-[#09090b] p-2.5 @[195px]:p-4 space-y-3.5 flex-1 overflow-y-auto scrollbar-thin overscroll-contain select-none">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="telemetry-heading" className="min-w-0 text-[12px] @[195px]:text-[13px] font-medium text-zinc-300 flex items-center gap-1.5">
+            <BarChart3 size={12} className="text-zinc-500 shrink-0" aria-hidden="true" />
+            <span className="truncate">{telemetryTab === 'channel' ? 'Channel telemetry' : 'Global telemetry'}</span>
           </h2>
-          <div className="flex bg-zinc-900 rounded-lg p-1 border border-zinc-800" role="tablist" aria-label="Telemetry scope">
+          <div className="w-full @[195px]:w-auto flex bg-zinc-900 rounded-lg p-1 border border-zinc-800" role="tablist" aria-label="Telemetry scope">
             <button
               id="telemetry-tab-channel"
               onClick={() => setTelemetryTab('channel')}
               role="tab"
               aria-selected={telemetryTab === 'channel'}
               aria-controls="telemetry-panel"
-              className={`px-3 py-1 text-[11px] font-mono font-medium rounded-md transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 cursor-pointer ${telemetryTab === 'channel' ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700' : 'text-zinc-500 hover:text-zinc-300'}`}
+              className={`flex-1 @[195px]:flex-none px-1.5 @[195px]:px-3 py-1 text-[10px] @[195px]:text-[11px] font-mono font-medium rounded-md transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 cursor-pointer ${telemetryTab === 'channel' ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700' : 'text-zinc-500 hover:text-zinc-300'}`}
             >
               Channel
             </button>
@@ -168,14 +168,14 @@ export function TelemetryPanel(): React.JSX.Element {
               role="tab"
               aria-selected={telemetryTab === 'global'}
               aria-controls="telemetry-panel"
-              className={`px-3 py-1 text-[11px] font-mono font-medium rounded-md transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 cursor-pointer ${telemetryTab === 'global' ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700' : 'text-zinc-500 hover:text-zinc-300'}`}
+              className={`flex-1 @[195px]:flex-none px-1.5 @[195px]:px-3 py-1 text-[10px] @[195px]:text-[11px] font-mono font-medium rounded-md transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 cursor-pointer ${telemetryTab === 'global' ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700' : 'text-zinc-500 hover:text-zinc-300'}`}
             >
               Global
             </button>
           </div>
         </div>
 
-        <div id="telemetry-panel" role="tabpanel" aria-labelledby={telemetryTab === 'channel' ? 'telemetry-tab-channel' : 'telemetry-tab-global'} className="grid grid-cols-2 gap-2.5 text-left">
+        <div id="telemetry-panel" role="tabpanel" aria-labelledby={telemetryTab === 'channel' ? 'telemetry-tab-channel' : 'telemetry-tab-global'} className="grid grid-cols-1 @[195px]:grid-cols-2 gap-2.5 text-left">
           <div className="bg-zinc-900/70 p-3 rounded-xl border border-zinc-800 leading-tight">
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
               <Database size={11} className="text-zinc-500" aria-hidden="true" />

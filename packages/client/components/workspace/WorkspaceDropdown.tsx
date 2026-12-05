@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { ChevronDown, Settings, Plus, Copy, LogOut, Layers, Hash, Lock } from 'lucide-react';
 import { useCrowdOSStore } from '@/stores/crowd-os-store';
@@ -9,9 +10,10 @@ import { useToast } from '@/components/ui/ToastProvider';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import { useOverlayFocus } from '@/components/ui/use-overlay-focus';
 
-export default function WorkspaceDropdown() {
+export default function WorkspaceDropdown({ compact = false }: { compact?: boolean }) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -40,7 +42,10 @@ export default function WorkspaceDropdown() {
   // Close when clicking outside or pressing Escape
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      const inTrigger = dropdownRef.current?.contains(target) ?? false;
+      const inMenu = menuRef.current?.contains(target) ?? false;
+      if (!inTrigger && !inMenu) {
         setDropdownOpen(false);
       }
     }
@@ -55,43 +60,82 @@ export default function WorkspaceDropdown() {
     };
   }, []);
 
+  useLayoutEffect(() => {
+    if (!dropdownOpen) return;
+    const updatePos = () => {
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const left = Math.max(
+        8,
+        Math.min(Math.round(rect.left + (compact ? 0 : 8)), Math.max(8, window.innerWidth - 248)),
+      );
+      const top = Math.round(rect.bottom + 8);
+      setMenuPos({ top, left });
+    };
+    updatePos();
+    window.addEventListener('resize', updatePos);
+    window.addEventListener('scroll', updatePos, true);
+    return () => {
+      window.removeEventListener('resize', updatePos);
+      window.removeEventListener('scroll', updatePos, true);
+    };
+  }, [dropdownOpen, compact]);
+
   if (!activeWS) return null;
 
   return (
     <div className="relative" ref={dropdownRef} id="workspace-dropdown">
-      <button
-        ref={triggerRef}
-        onClick={() => setDropdownOpen(!dropdownOpen)}
-        aria-haspopup="menu"
-        aria-expanded={dropdownOpen}
-        aria-controls="workspace-dropdown-menu"
-        aria-label="Open workspace menu"
-        className="w-full flex items-center justify-between px-3.5 py-3.5 hover:bg-zinc-900/50 border-b border-zinc-900/80 transition text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 active:bg-zinc-900/70"
-      >
-        <div className="flex items-center gap-3 min-w-0">
-          <CrowIcon variant={activeWS.icon} className="w-8 h-8 shrink-0" iconSize={68} />
-          <span className="font-semibold text-zinc-100 text-[14px] truncate tracking-[-0.015em] font-sans">
-            {activeWS.name}
-          </span>
-        </div>
-        <span className={`w-7 h-7 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center transition ${dropdownOpen ? 'bg-zinc-800 border-zinc-700' : ''}`}>
-          <ChevronDown size={14} className={`text-zinc-400 shrink-0 transition-transform ${dropdownOpen ? 'rotate-180' : ''}`} />
-        </span>
-      </button>
-
-      {/* Accordion dropdown menu option */}
-      <AnimatePresence>
-      {dropdownOpen && (
-        <motion.div 
-          ref={menuRef}
-          id="workspace-dropdown-menu"
-          role="menu"
-          initial={{ opacity: 0, scale: 0.95, y: -10 }} 
-          animate={{ opacity: 1, scale: 1, y: 0 }} 
-          exit={{ opacity: 0, scale: 0.95, y: -10 }} 
-          transition={{ duration: 0.15, ease: "easeOut" }}
-          className="absolute top-full left-2 right-2 mt-2 bg-[#141416] border border-zinc-800 rounded-lg shadow-2xl z-50 p-2 space-y-1 origin-top"
+      {compact ? (
+        <button
+          ref={triggerRef}
+          onClick={() => setDropdownOpen(!dropdownOpen)}
+          aria-haspopup="menu"
+          aria-expanded={dropdownOpen}
+          aria-controls="workspace-dropdown-menu"
+          aria-label="Open workspace menu"
+          title={activeWS.name}
+          className="w-11 h-11 rounded-[22px] hover:rounded-[14px] bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-800/80 flex items-center justify-center transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 active:scale-95"
         >
+          <CrowIcon variant={activeWS.icon} className="w-7 h-7 shrink-0" iconSize={64} />
+        </button>
+      ) : (
+        <button
+          ref={triggerRef}
+          onClick={() => setDropdownOpen(!dropdownOpen)}
+          aria-haspopup="menu"
+          aria-expanded={dropdownOpen}
+          aria-controls="workspace-dropdown-menu"
+          aria-label="Open workspace menu"
+          className="w-full flex items-center justify-between px-3.5 py-3.5 hover:bg-zinc-900/50 border-b border-zinc-900/80 transition text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 active:bg-zinc-900/70"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <CrowIcon variant={activeWS.icon} className="w-8 h-8 shrink-0" iconSize={68} />
+            <span className="font-semibold text-zinc-100 text-[14px] truncate tracking-[-0.015em] font-sans">
+              {activeWS.name}
+            </span>
+          </div>
+          <span className={`w-7 h-7 shrink-0 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center transition ${dropdownOpen ? 'bg-zinc-800 border-zinc-700' : ''}`}>
+            <ChevronDown size={14} className={`text-zinc-400 shrink-0 transition-transform ${dropdownOpen ? 'rotate-180' : ''}`} />
+          </span>
+        </button>
+      )}
+
+      {/* Accordion dropdown menu option (portaled to document.body to avoid sidebar overflow clipping) */}
+      {typeof document !== 'undefined' && createPortal(
+        <AnimatePresence>
+        {dropdownOpen && (
+          <motion.div 
+            ref={menuRef}
+            id="workspace-dropdown-menu"
+            role="menu"
+            initial={{ opacity: 0, scale: 0.95, y: -10 }} 
+            animate={{ opacity: 1, scale: 1, y: 0 }} 
+            exit={{ opacity: 0, scale: 0.95, y: -10 }} 
+            transition={{ duration: 0.15, ease: "easeOut" }}
+            style={menuPos ? { top: menuPos.top, left: menuPos.left } : { top: 64, left: 8 }}
+            className="fixed w-[240px] max-w-[calc(100vw-16px)] bg-[#141416] border border-zinc-800 rounded-lg shadow-2xl z-[80] p-2 space-y-1 origin-top-left"
+          >
           <button
             role="menuitem"
             onClick={() => {
@@ -170,7 +214,9 @@ export default function WorkspaceDropdown() {
           </button>
         </motion.div>
       )}
-      </AnimatePresence>
+      </AnimatePresence>,
+      document.body,
+      )}
 
       <ConfirmDialog
         open={leaveConfirmOpen}

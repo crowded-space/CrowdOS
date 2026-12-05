@@ -101,15 +101,17 @@ export function RosterPanel(): React.JSX.Element {
   const renderTier = (
     tierAgents: typeof tierL0,
     label: string,
+    shortLabel: string,
     dotClass: string,
     countClass: string,
     id?: string,
   ) => (
     <div className="space-y-2" id={id}>
-      <h3 className="text-[12px] font-medium text-zinc-400 px-1 flex items-center gap-2">
-        <span className={dotClass} aria-hidden="true" />
-        <span>{label}</span>
-        <span className={`tnum ml-auto text-[11px] font-mono ${countClass}`}>{tierAgents.length}</span>
+      <h3 className="text-[12px] font-medium text-zinc-400 px-1 flex items-center gap-1.5 @[195px]:gap-2 min-w-0">
+        <span className={`${dotClass} shrink-0`} aria-hidden="true" />
+        <span className="truncate @[195px]:hidden" title={label}>{shortLabel}</span>
+        <span className="truncate hidden @[195px]:inline">{label}</span>
+        <span className={`tnum ml-auto shrink-0 text-[11px] font-mono ${countClass}`}>{tierAgents.length}</span>
       </h3>
       <div className="space-y-1">
         {tierAgents.map(ag => {
@@ -136,21 +138,22 @@ export function RosterPanel(): React.JSX.Element {
 
   return (
     <>
-      <div className="px-4 py-3.5 border-b border-zinc-900 flex items-center justify-between shrink-0 select-none">
-        <h2 id="roster-heading" className="text-[13px] font-medium text-zinc-200 flex items-center gap-2.5">
+      <div className="px-2.5 @[195px]:px-4 py-3 @[195px]:py-3.5 border-b border-zinc-900 flex items-center justify-between gap-2 shrink-0 select-none">
+        <h2 id="roster-heading" className="min-w-0 text-[13px] font-medium text-zinc-200 flex items-center gap-2 @[195px]:gap-2.5">
           <span className="w-7 h-7 rounded-lg bg-zinc-950 border border-zinc-800 flex items-center justify-center shrink-0" aria-hidden="true">
             <CrowSigil size={18} tone="auto" detail="compact" />
           </span>
-          <span>Operations roster</span>
+          <span className="truncate @[195px]:hidden">Roster</span>
+          <span className="truncate hidden @[195px]:inline">Operations roster</span>
         </h2>
-        <span className="tnum text-[11px] font-mono text-zinc-400">{visibleAgents.length}</span>
+        <span className="tnum shrink-0 text-[11px] font-mono text-zinc-400">{visibleAgents.length}</span>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6 scrollbar-thin overscroll-contain">
-        {tierL0.length > 0 && renderTier(tierL0, 'L0 · Surveillance', 'w-1.5 h-1.5 rounded-sm bg-cyan-400', 'text-cyan-400')}
-        {tierL1.length > 0 && renderTier(tierL1, 'L1 · Executive', 'w-1.5 h-1.5 rounded-sm bg-rose-400', 'text-rose-400', 'roster-tier-l1')}
-        {tierL2.length > 0 && renderTier(tierL2, 'L2 · Coordinators', 'w-1.5 h-1.5 rounded-sm bg-indigo-400', 'text-indigo-400')}
-        {tierL3.length > 0 && renderTier(tierL3, 'L3 · Workers', 'w-1.5 h-1.5 rounded-sm bg-emerald-400', 'text-emerald-400')}
+      <div className="flex-1 overflow-y-auto px-2 @[195px]:px-3 py-3 @[195px]:py-4 space-y-4 @[195px]:space-y-6 scrollbar-thin overscroll-contain">
+        {tierL0.length > 0 && renderTier(tierL0, 'L0 · Surveillance', 'L0', 'w-1.5 h-1.5 rounded-sm bg-cyan-400', 'text-cyan-400')}
+        {tierL1.length > 0 && renderTier(tierL1, 'L1 · Executive', 'L1', 'w-1.5 h-1.5 rounded-sm bg-rose-400', 'text-rose-400', 'roster-tier-l1')}
+        {tierL2.length > 0 && renderTier(tierL2, 'L2 · Coordinators', 'L2', 'w-1.5 h-1.5 rounded-sm bg-indigo-400', 'text-indigo-400')}
+        {tierL3.length > 0 && renderTier(tierL3, 'L3 · Workers', 'L3', 'w-1.5 h-1.5 rounded-sm bg-emerald-400', 'text-emerald-400')}
 
         {visibleAgents.length === 0 && (
           <div className="text-center py-12 px-4">

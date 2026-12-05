@@ -144,7 +144,7 @@ export function JobsView(): React.JSX.Element {
         </h2>
         <span className="tnum text-[11px] font-mono text-zinc-400 bg-zinc-900 border border-zinc-800 px-2 py-1 rounded-md">{filtered.length}</span>
       </div>
-      <div className="px-3 py-2 border-b border-zinc-900 space-y-1.5 shrink-0">
+      <div className="px-2 @[195px]:px-3 py-2 border-b border-zinc-900 space-y-1.5 shrink-0">
         <label className="block text-[10px] font-mono uppercase tracking-wide text-zinc-500">
           Status
           <select
@@ -193,7 +193,7 @@ export function JobsView(): React.JSX.Element {
           </p>
         )}
       </div>
-      <div className="flex-1 overflow-auto px-3 py-3 scrollbar-thin overscroll-contain">
+      <div className="flex-1 overflow-auto px-2 @[195px]:px-3 py-3 scrollbar-thin overscroll-contain">
         {jobs.length === 0 ? (
           <div className="text-center py-12 px-4">
             <div className="w-12 h-12 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center mx-auto mb-3 text-zinc-500" aria-hidden="true">
@@ -243,7 +243,7 @@ export function JobsView(): React.JSX.Element {
               const actionButtonClass = "w-7 h-7 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 flex items-center justify-center transition cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30";
               return (
                 <li key={job.runId} className="rounded-lg border border-zinc-900 bg-zinc-900/40 p-2.5">
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-start justify-between gap-1.5">
                     <span className="min-w-0 text-[11px] font-medium text-zinc-200 truncate" title={job.channelId}>{channelLabel}</span>
                     {/* Status alone: the old badge rendered "resumable · resumable" by appending a redundant suffix to a status already named resumable. */}
                     <span className={'shrink-0 inline-block px-1.5 py-0.5 rounded border ' + statusTone(job.status)}>{job.status}</span>
@@ -257,8 +257,8 @@ export function JobsView(): React.JSX.Element {
                     <span>{formatTokens(job.tokens)} tok</span>
                     <span>{formatCost(job.cost)}</span>
                   </div>
-                  <div className="mt-2 flex items-center gap-1">
-                    <span className="inline-flex items-center gap-1">
+                  <div className="mt-2 flex flex-wrap items-center gap-1">
+                    <span className="inline-flex flex-wrap items-center gap-1">
                       <button
                         onClick={() => stopRun(job.runId)}
                         disabled={!stoppable || stopping}

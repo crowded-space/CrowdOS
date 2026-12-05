@@ -87,12 +87,12 @@ function AgentRowInner({ id, name, species, status, level, avatar, isOmniscient,
   return (
     <div
       id={`agent-row-${id}`}
-      className="w-full flex items-center gap-2 px-2.5 py-2.5 min-h-[52px] hover:bg-zinc-900/60 rounded-xl transition-colors border border-transparent hover:border-zinc-800/60"
+      className="w-full flex flex-col @[195px]:flex-row items-center gap-1.5 @[195px]:gap-2 px-2 @[195px]:px-2.5 py-2.5 min-h-[52px] bg-zinc-900/35 @[195px]:bg-transparent border border-zinc-800/40 @[195px]:border-transparent hover:bg-zinc-900/60 hover:border-zinc-800/60 rounded-xl transition-colors"
     >
       <button
         onClick={handleClick}
         aria-label={`Open profile for ${name}`}
-        className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 rounded-lg active:scale-[0.99]"
+        className="w-full @[195px]:w-auto @[195px]:flex-1 min-w-0 flex flex-col @[195px]:flex-row items-center gap-1.5 @[195px]:gap-2 text-center @[195px]:text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 rounded-lg active:scale-[0.99]"
       >
         <div className="relative shrink-0">
           <AgentAvatar avatar={avatar} level={level} size="md" />
@@ -100,23 +100,25 @@ function AgentRowInner({ id, name, species, status, level, avatar, isOmniscient,
             <PresenceIndicator status={status as any} size="sm" />
           </div>
         </div>
-        <div className="min-w-0 leading-snug flex-1">
-          <div className="text-[13px] font-semibold text-zinc-100 truncate whitespace-nowrap flex items-center gap-2 font-sans tracking-[-0.01em]">
-            <span className={`${meta.text} whitespace-nowrap`}>{name}</span>
+        <div className="w-full @[195px]:w-auto min-w-0 leading-snug @[195px]:flex-1">
+          <div className="text-[12px] @[195px]:text-[13px] font-semibold text-zinc-100 flex items-center justify-center @[195px]:justify-start gap-1.5 min-w-0 font-sans tracking-[-0.01em]">
+            <span className={`${meta.text} truncate min-w-0`} title={name}>{name}</span>
             {isOmniscient && (
-              <span className="text-[10px] font-mono text-cyan-400">· Omni</span>
+              <span className="hidden @[195px]:inline shrink-0 text-[10px] font-mono text-cyan-400">· Omni</span>
             )}
           </div>
-          <div className="text-[11px] text-zinc-500 font-sans flex items-center gap-1.5">
-            <span className="truncate">{species}</span>
-            <span aria-hidden="true" className="text-zinc-700">·</span>
-            <span className="tnum font-mono text-[10.5px] text-zinc-400 shrink-0">L{level}</span>
+          <div className="text-[10.5px] @[195px]:text-[11px] text-zinc-500 font-sans flex items-center justify-center @[195px]:justify-start gap-1.5 min-w-0 mt-0.5 @[195px]:mt-0">
+            <span className="hidden @[195px]:inline truncate">{species}</span>
+            <span aria-hidden="true" className="hidden @[195px]:inline text-zinc-700">·</span>
+            <span className={`tnum font-mono text-[10px] @[195px]:text-[10.5px] shrink-0 px-1.5 py-px rounded border @[195px]:px-0 @[195px]:py-0 @[195px]:border-0 @[195px]:bg-transparent ${meta.bg} ${meta.border} ${meta.text} @[195px]:text-zinc-400`}>
+              L{level}
+            </span>
           </div>
         </div>
       </button>
-      <div className="flex flex-col items-end gap-1 shrink-0">
+      <div className="w-full @[195px]:w-auto flex flex-col items-center @[195px]:items-end gap-1 shrink-0 pt-0.5 @[195px]:pt-0 border-t border-zinc-800/40 @[195px]:border-t-0">
         <span
-          className={`tnum text-[10px] font-mono whitespace-nowrap ${hasRun ? 'text-zinc-400' : 'text-zinc-600'}`}
+          className={`tnum text-[10px] font-mono whitespace-nowrap truncate max-w-full ${hasRun ? 'text-zinc-400' : 'text-zinc-600'}`}
           title={hasRun ? `Run ${runId}` : 'No run observed for this agent yet'}
           aria-label={hasRun ? `Run time ${elapsedLabel}, cost ${costLabel}` : 'No run observed for this agent yet'}
         >
@@ -128,7 +130,7 @@ function AgentRowInner({ id, name, species, status, level, avatar, isOmniscient,
             onClick={handleStop}
             disabled={stopping}
             aria-label={`Stop run for ${name}`}
-            className={'shrink-0 inline-flex items-center gap-1 px-2 py-1 min-h-[28px] rounded-md border text-[10px] font-mono font-bold transition active:scale-[0.97] ' + stopCls}
+            className={'w-full @[195px]:w-auto justify-center shrink-0 inline-flex items-center gap-1 px-2 py-1 min-h-[28px] rounded-md border text-[10px] font-mono font-bold transition active:scale-[0.97] ' + stopCls}
           >
             <Square size={9} className="fill-white" aria-hidden="true" />
             {stopping ? 'Stopping...' : 'Stop'}

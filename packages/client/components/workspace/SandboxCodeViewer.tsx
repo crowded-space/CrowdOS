@@ -86,7 +86,7 @@ export default function SandboxCodeViewer({ path, workspaceId, channelId, root }
           </span>
         </div>
       )}
-      <div className="flex-1 overflow-hidden py-3 relative">
+      <div className="flex-1 min-h-0 overflow-hidden py-3 relative" style={{ contain: 'layout style' }}>
         {isLoading ? (
           <div className="text-zinc-500 text-xs p-4 font-mono">Loading content...</div>
         ) : loadError ? (

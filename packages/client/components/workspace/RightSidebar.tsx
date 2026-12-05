@@ -28,7 +28,7 @@ export default function RightSidebar() {
     // Reduced-motion: no AnimatePresence spring, plain divs preserve UX quality statically
     if (rightPanelView === 'repo') {
       return (
-        <div id="right-panel-repo" role="tabpanel" aria-labelledby="right-panel-tab-repo" className="w-[260px] flex flex-col h-full overflow-hidden shrink-0 border-l border-zinc-900 border-x-0">
+        <div id="right-panel-repo" role="tabpanel" aria-labelledby="right-panel-tab-repo" className="w-full min-w-0 flex flex-col h-full overflow-hidden border-l border-zinc-900 border-x-0">
           <Suspense fallback={<div className="p-4 text-xs text-zinc-500 animate-pulse">Loading repository…</div>}>
             <FileExplorer />
           </Suspense>
@@ -37,7 +37,7 @@ export default function RightSidebar() {
     }
     if (rightPanelView === 'jobs') {
       return (
-        <div id="right-panel-jobs" role="tabpanel" aria-labelledby="right-panel-tab-jobs" className="w-[260px] bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none shrink-0">
+        <div id="right-panel-jobs" role="tabpanel" aria-labelledby="right-panel-tab-jobs" className="w-full min-w-0 bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none">
           <OperationsInbox />
           <Suspense fallback={<div className="p-4 text-xs text-zinc-500 animate-pulse">Loading jobs...</div>}>
             <JobsView />
@@ -47,14 +47,14 @@ export default function RightSidebar() {
     }
     if (rightPanelView === 'telemetry') {
       return (
-        <div id="right-panel-telemetry" role="tabpanel" aria-labelledby="right-panel-tab-telemetry" className="w-[260px] bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none shrink-0">
+        <div id="right-panel-telemetry" role="tabpanel" aria-labelledby="right-panel-tab-telemetry" className="w-full min-w-0 bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none">
           <TelemetryPanel />
         </div>
       );
     }
     if (rightPanelView === 'browser') {
       return (
-        <div id="right-panel-browser" role="tabpanel" aria-labelledby="right-panel-tab-browser" className="w-[260px] bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none shrink-0">
+        <div id="right-panel-browser" role="tabpanel" aria-labelledby="right-panel-tab-browser" className="w-full min-w-0 bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none">
           <Suspense fallback={<div className="p-4 text-xs text-zinc-500 animate-pulse">Loading browser...</div>}>
             <BrowserPanel />
           </Suspense>
@@ -62,7 +62,7 @@ export default function RightSidebar() {
       );
     }
     return (
-      <div id="right-panel-roster" role="tabpanel" aria-labelledby="right-panel-tab-roster" className="w-[260px] bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none shrink-0">
+      <div id="right-panel-roster" role="tabpanel" aria-labelledby="right-panel-tab-roster" className="w-full min-w-0 bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none">
         <RosterPanel />
       </div>
     );
@@ -80,7 +80,7 @@ export default function RightSidebar() {
           id="right-panel-repo"
           role="tabpanel"
           aria-labelledby="right-panel-tab-repo"
-          className="w-[260px] flex flex-col h-full overflow-hidden shrink-0 border-l border-zinc-900 border-x-0"
+          className="w-full min-w-0 flex flex-col h-full overflow-hidden border-l border-zinc-900 border-x-0"
         >
           <Suspense fallback={<div className="p-4 text-xs text-zinc-500 animate-pulse">Loading repository…</div>}>
             <FileExplorer />
@@ -96,7 +96,7 @@ export default function RightSidebar() {
           id="right-panel-jobs"
           role="tabpanel"
           aria-labelledby="right-panel-tab-jobs"
-          className="w-[260px] bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none shrink-0"
+          className="w-full min-w-0 bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none"
         >
           <OperationsInbox />
           <Suspense fallback={<div className="p-4 text-xs text-zinc-500 animate-pulse">Loading jobs...</div>}>
@@ -113,7 +113,7 @@ export default function RightSidebar() {
           id="right-panel-telemetry"
           role="tabpanel"
           aria-labelledby="right-panel-tab-telemetry"
-          className="w-[260px] bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none shrink-0"
+          className="w-full min-w-0 bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none"
         >
           <TelemetryPanel />
         </motion.div>
@@ -127,7 +127,7 @@ export default function RightSidebar() {
           id="right-panel-browser"
           role="tabpanel"
           aria-labelledby="right-panel-tab-browser"
-          className="w-[260px] bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none shrink-0"
+          className="w-full min-w-0 bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none"
         >
           <Suspense fallback={<div className="p-4 text-xs text-zinc-500 animate-pulse">Loading browser...</div>}>
             <BrowserPanel />
@@ -143,7 +143,7 @@ export default function RightSidebar() {
           id="right-panel-roster"
           role="tabpanel"
           aria-labelledby="right-panel-tab-roster"
-          className="w-[260px] bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none shrink-0"
+          className="w-full min-w-0 bg-[#0c0c0e]/95 border-l border-zinc-900 flex flex-col h-full overflow-hidden select-none"
         >
           <RosterPanel />
         </motion.div>

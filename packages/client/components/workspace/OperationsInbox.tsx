@@ -89,7 +89,7 @@ export function OperationsInbox(): React.JSX.Element {
   };
   return (
     <section aria-label="Operations inbox" className="shrink-0 border-b border-zinc-900 max-h-[46%] overflow-auto overscroll-contain">
-      <div className="px-4 py-3 border-b border-zinc-900 flex items-center justify-between select-none">
+      <div className="px-2.5 @[195px]:px-4 py-3 border-b border-zinc-900 flex items-center justify-between select-none">
         <h2 className="text-[13px] font-medium text-zinc-300 flex items-center gap-2">
           <span className="w-7 h-7 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center" aria-hidden="true">
             <Inbox size={12} className="text-zinc-500" aria-hidden="true" />
@@ -109,7 +109,7 @@ export function OperationsInbox(): React.JSX.Element {
           <p className="text-xs text-zinc-500 mt-1">Approvals, failures, and mentions will appear here when they arrive.</p>
         </div>
       ) : (
-        <div className="px-3 py-2 space-y-3">
+        <div className="px-2 @[195px]:px-3 py-2 space-y-3">
           <div>
             <h3 className="text-[10px] font-mono uppercase tracking-wide text-zinc-500 px-1 pb-1">Pending approvals ({pending.length})</h3>
             {pending.length === 0 ? (
@@ -127,7 +127,7 @@ export function OperationsInbox(): React.JSX.Element {
                         <span className="text-[11px] font-mono text-zinc-200 truncate" title={req.tool}>{req.tool}</span>
                       </div>
                       {req.riskClass && <p className="text-[10px] font-mono text-zinc-500 mt-0.5 px-0.5 truncate">{req.riskClass}</p>}
-                      <span className="mt-1.5 inline-flex items-center gap-1">
+                      <span className="mt-1.5 flex flex-wrap items-center gap-1">
                         <button
                           onClick={function () { handleApprove(req.id); }}
                           disabled={busy}
@@ -201,7 +201,7 @@ export function OperationsInbox(): React.JSX.Element {
                         <span className="text-[11px] font-mono text-zinc-200 truncate" title={detail ?? item.title}>{item.title}</span>
                       </div>
                       {detail && <p className="text-[10px] font-mono text-zinc-500 mt-0.5 px-0.5 truncate" title={detail}>{detail}</p>}
-                      <span className="mt-1.5 inline-flex items-center gap-1">
+                      <span className="mt-1.5 flex flex-wrap items-center gap-1">
                         <button
                           onClick={function () { handleRetry(item.id, item.runId); }}
                           disabled={!item.runId || !canRetry || busy}
@@ -242,7 +242,7 @@ export function OperationsInbox(): React.JSX.Element {
                         </span>
                         <span className="text-[11px] font-mono text-zinc-200 truncate" title={item.channelId ?? item.title}>{item.title}</span>
                       </div>
-                      <span className="mt-1.5 inline-flex items-center gap-1">
+                      <span className="mt-1.5 flex flex-wrap items-center gap-1">
                         <button
                           onClick={function () { if (item.channelId && item.channelId !== activeChannelId) void setActiveChannel(item.channelId); }}
                           disabled={!item.channelId}
@@ -272,7 +272,7 @@ export function OperationsInbox(): React.JSX.Element {
                         </span>
                         <span className="text-[11px] font-mono text-zinc-200 truncate" title={req.tool}>{req.tool}</span>
                       </div>
-                      <span className="mt-1.5 inline-flex items-center gap-1">
+                      <span className="mt-1.5 flex flex-wrap items-center gap-1">
                         <button
                           onClick={function () { handleApprove(req.id); }}
                           disabled={approveBusy === req.id}

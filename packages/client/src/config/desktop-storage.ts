@@ -14,10 +14,16 @@ export const UI_PREF_KEYS: readonly string[] = [
   'crowdos_is_pinned',
   'crowdos_muted_channels',
   'crowdos_quick_access',
+  'crowdos_sandbox_editor_height',
+  'crowdos_left_panel_layout',
+  'crowdos_right_panel_width',
 ];
 
 /** Prefix for legacy per-channel mute flags; shares `ui-pref` classification. */
 export const MUTE_KEY_PREFIX = 'crowdos_mute_';
+
+/** Prefix for per-workspace sandbox editor height prefs; shares `ui-pref` classification. */
+export const SANDBOX_EDITOR_HEIGHT_KEY_PREFIX = 'crowdos_sandbox_editor_height_';
 
 /**
  * Restart-survival mirrors. Future home: main userData (cursors.json).
@@ -38,6 +44,7 @@ export function getStorageKind(key: string): StorageKind {
   if (!key) return 'unknown';
   if ((UI_PREF_KEYS as readonly string[]).indexOf(key) !== -1) return 'ui-pref';
   if (key === 'crowdos_muted_channels' || key.indexOf(MUTE_KEY_PREFIX) === 0) return 'ui-pref';
+  if (key.indexOf(SANDBOX_EDITOR_HEIGHT_KEY_PREFIX) === 0) return 'ui-pref';
   if ((CURSOR_KEYS as readonly string[]).indexOf(key) !== -1) return 'cursor';
   return 'unknown';
 }

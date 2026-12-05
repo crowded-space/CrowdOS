@@ -29,6 +29,18 @@ import ApprovalCard from './messages/ApprovalCard';
 import { RunCard } from './RunCard';
 import { RunHeader } from './RunHeader';
 import SandboxCodeViewer from './SandboxCodeViewer';
+import {
+  sandboxViewMode,
+  SANDBOX_MIN_H,
+  nextViewOnChevron,
+  nextViewOnMaximize,
+  resolveEditorHeight,
+  resolveDragHeight,
+  clampDockHeight,
+  loadCustomDockHeight,
+  saveCustomDockHeight,
+} from './sandbox-editor-layout';
+import { ResizeHandle } from './ResizeHandle';
 import ThreadDrawer from './ThreadDrawer';
 import NotificationCenter, { useNotificationCenterBadge } from '@/components/ui/NotificationCenter';
 const DiffViewer = React.lazy(() => import('./DiffViewer'));
@@ -175,53 +187,57 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
   const [showMentions, setShowMentions] = useState(false);
   const [mentionFilter, setMentionFilter] = useState('');
   const [mentionIndex, setMentionIndex] = useState(0);
-  // Code viewer height: min (44px bar), dock (30% sheet), full (100% fill).
-  // One chevron toggles min ⇄ dock (never reaches full — that's the maximize
-  // button's job). Every step tweens an explicit px height (single driver).
-  const [sandboxView, setSandboxView] = useState<'min' | 'dock' | 'full'>('dock');
+  // Code viewer height: min (46px bar), dock (30% or user-resized sheet), full (100% fill).
+  // Chevron toggles min ⇄ dock (from full also collapses to min); maximize toggles full ⇄ min.
+  const [sandboxView, setSandboxView] = useState<sandboxViewMode>('dock');
   // A newly opened file always starts docked.
   useEffect(() => {
     if (selectedSandboxFile) setSandboxView('dock');
   }, [selectedSandboxFile]);
-  const [sandboxDockH, setSandboxDockH] = useState(240);
   const [sandboxFullH, setSandboxFullH] = useState(480);
-  // Collapsed bar = header (h-11) + panel border (2px), so the panel bottom
-  // edge lands exactly on the header edge instead of clipping it.
-  const SANDBOX_MIN_H = 46;
+  const [customDockH, setCustomDockH] = useState<number | null>(() => loadCustomDockHeight(activeWorkspaceId));
+  const latestCustomDockHRef = useRef<number | null>(customDockH);
+  useEffect(() => {
+    const loaded = loadCustomDockHeight(activeWorkspaceId);
+    latestCustomDockHRef.current = loaded;
+    setCustomDockH(loaded);
+  }, [activeWorkspaceId]);
+  const [isDraggingEditor, setIsDraggingEditor] = useState(false);
+  const dragStartHRef = useRef<number>(0);
+  const [dragHeight, setDragHeight] = useState<number | null>(null);
   // Full height = whatever space is left between the header and the composer.
   // Measured from the live DOM (siblings, not assumptions) so composer growth,
   // the mention popup, and viewport changes can never leave a gap. The panel
   // tweens to it like any other height — one driver, no snap.
   const chatRootRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const streamWrapperRef = useRef<HTMLDivElement | null>(null);
   const composerBoxRef = useRef<HTMLDivElement | null>(null);
   const computeFullH = () => {
     const root = chatRootRef.current;
     const panel = panelRef.current;
+    const streamWrap = streamWrapperRef.current;
     if (!root || !panel) return null;
-    // Skip the panel itself AND the stream: at full the stream collapses to
-    // zero (its padding is tweened out with the view), so everything else is
-    // what the panel has to leave behind. Margins count too — offsetHeight
-    // excludes them and an uncounted margin overflows the column.
-    const stream = scrollContainerRef.current;
-    let used = 8; // panel's own mb-2
+    // Skip the panel itself AND the stream wrapper: at full the stream collapses
+    // to zero, so everything else is what the panel has to leave behind.
+    // Margins count too — offsetHeight excludes them.
+    const panelStyle = getComputedStyle(panel);
+    let used = (parseFloat(panelStyle.marginTop) || 0) + (parseFloat(panelStyle.marginBottom) || 0);
     for (const child of Array.from(root.children)) {
-      if (child === panel || child === stream) continue;
+      if (child === panel || child === streamWrap) continue;
       const el = child as HTMLElement;
-      used += el.offsetHeight + (parseFloat(getComputedStyle(el).marginBottom) || 0);
+      const cs = getComputedStyle(el);
+      used += el.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
     }
-    return Math.max(240, Math.round(root.clientHeight - used));
+    return Math.max(SANDBOX_MIN_H, Math.round(root.clientHeight - used));
   };
-  // Measure the live space between header and composer: full = all of it,
-  // dock = 30% of it. Layout effect so the first paint already carries the
-  // measured heights (no 240px flash), kept fresh by observer + resizes,
-  // so composer growth or viewport changes can never leave a gap.
+  // Measure the live space between header and composer. Layout effect so the first
+  // paint already carries the measured height, kept fresh by observer + resizes.
   useLayoutEffect(() => {
     const compute = () => {
       const next = computeFullH();
       if (next === null) return;
-      setSandboxFullH(next);
-      setSandboxDockH(Math.max(160, Math.round(next * 0.3)));
+      setSandboxFullH((prev) => (prev === next ? prev : next));
     };
     compute();
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(compute);
@@ -234,7 +250,11 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
       ro?.disconnect();
       window.removeEventListener('resize', compute);
     };
-  }, [sandboxView, showMentions, selectedSandboxFile]);
+  }, [showMentions, selectedSandboxFile, activeWorkspaceId]);
+  const targetHeight =
+    isDraggingEditor && dragHeight !== null
+      ? dragHeight
+      : resolveEditorHeight(sandboxView, sandboxFullH, customDockH);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [confirmOverflowOpen, setConfirmOverflowOpen] = useState(false);
@@ -1135,7 +1155,12 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
       />
 
       {/* Message stream area + composer-anchored Jump to present control */}
-      <div className="relative flex-1 min-h-0 flex flex-col">
+      <div
+        ref={streamWrapperRef}
+        className={`relative flex-1 min-h-0 flex flex-col${
+          selectedSandboxFile && sandboxView === 'full' && !isDraggingEditor ? ' overflow-hidden' : ''
+        }`}
+      >
         <div
           ref={scrollContainerRef}
           onScroll={handleScroll}
@@ -1144,7 +1169,7 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
           style={{ overflowAnchor: 'auto' }}
           className={`flex-1 overflow-y-auto px-3 sm:px-4 lg:px-6 ${
             selectedSandboxFile && sandboxView === 'full' ? 'py-0' : 'pt-4 sm:pt-6 pb-12'
-          } transition-[padding] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] space-y-3 sm:space-y-4 scrollbar-thin scroll-auto overscroll-contain contain-paint select-text selection:bg-indigo-500/30 relative`}
+          } ${isDraggingEditor ? '' : 'transition-[padding] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]'} space-y-3 sm:space-y-4 scrollbar-thin scroll-auto overscroll-contain contain-paint select-text selection:bg-indigo-500/30 relative`}
         >
         {activeRunId && (
           <div className="sticky top-0 z-10">
@@ -1358,7 +1383,7 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
             animate={{
               opacity: 1,
               y: 0,
-              height: sandboxView === 'min' ? SANDBOX_MIN_H : sandboxView === 'dock' ? sandboxDockH : sandboxFullH,
+              height: targetHeight,
             }}
             exit={{
               opacity: 0,
@@ -1367,9 +1392,54 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
               marginBottom: 0,
               transition: shouldReduceMotion ? { duration: 0 } : { duration: 0.2, ease: [0.16, 1, 0.3, 1] },
             }}
-            transition={shouldReduceMotion ? { duration: 0 } : { duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+            transition={shouldReduceMotion || isDraggingEditor ? { duration: 0 } : { duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
             style={{ flex: 'none' }}
-            className="mx-3 sm:mx-4 mb-2 flex min-h-0 flex-col bg-[#0c0c0f] border border-zinc-800 rounded-[8px] shadow-[0_-12px_40px_rgba(10,14,32,0.6)] overflow-hidden shrink-0">
+            className="relative mx-3 sm:mx-4 mb-2 flex min-h-0 flex-col bg-[#0c0c0f] border border-zinc-800 rounded-[8px] shadow-[0_-12px_40px_rgba(10,14,32,0.6)] overflow-hidden shrink-0">
+            <ResizeHandle
+              orientation="vertical"
+              ariaLabel="Resize code editor height"
+              valueNow={targetHeight}
+              valueMin={SANDBOX_MIN_H}
+              valueMax={sandboxFullH}
+              className="absolute top-0 inset-x-0 h-1.5 z-20"
+              onDragStart={() => {
+                dragStartHRef.current = resolveEditorHeight(sandboxView, sandboxFullH, customDockH);
+                setDragHeight(dragStartHRef.current);
+                setIsDraggingEditor(true);
+              }}
+              onDragDelta={(deltaY) => {
+                const res = resolveDragHeight(
+                  dragStartHRef.current - deltaY,
+                  sandboxFullH,
+                  latestCustomDockHRef.current,
+                );
+                setSandboxView(res.view);
+                setDragHeight(res.height);
+                if (res.customDockH !== latestCustomDockHRef.current) {
+                  latestCustomDockHRef.current = res.customDockH;
+                  setCustomDockH(res.customDockH);
+                }
+              }}
+              onDragEnd={() => {
+                setIsDraggingEditor(false);
+                setDragHeight(null);
+                saveCustomDockHeight(activeWorkspaceId, latestCustomDockHRef.current);
+              }}
+              onStep={(stepPx) => {
+                const currentH = resolveEditorHeight(sandboxView, sandboxFullH, customDockH);
+                const nextH = clampDockHeight(currentH + stepPx, sandboxFullH);
+                latestCustomDockHRef.current = nextH;
+                setCustomDockH(nextH);
+                setSandboxView('dock');
+                saveCustomDockHeight(activeWorkspaceId, nextH);
+              }}
+              onReset={() => {
+                latestCustomDockHRef.current = null;
+                setCustomDockH(null);
+                saveCustomDockHeight(activeWorkspaceId, null);
+                setSandboxView('dock');
+              }}
+            />
             {/* Constant header height in every view (h-11) so collapsing never
                 pops the title bar; the divider only exists outside `min`. */}
             <div className={`flex items-center justify-between shrink-0 select-none px-3.5 h-11 bg-zinc-950/70 ${sandboxView === 'min' ? '' : 'border-b border-zinc-800'}`}>
@@ -1381,27 +1451,15 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
             </div>
             <div className="flex items-center gap-1">
               <button
-                onClick={() => {
-                  // min ⇄ dock only; full is entered/exited via maximize.
-                  if (sandboxView === 'min') setSandboxView('dock');
-                  else if (sandboxView === 'dock') setSandboxView('min');
-                  else setSandboxView('dock');
-                }}
+                onClick={() => setSandboxView((v) => nextViewOnChevron(v))}
                 aria-label={sandboxView === 'min' ? 'Expand code editor' : 'Collapse code editor'}
                 className="w-9 h-9 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 rounded-[4px] focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 transition-colors cursor-pointer flex items-center justify-center active:scale-95"
               >
                 {sandboxView === 'min' ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
               </button>
-              {/* Maximize jumps the extremes (min/dock ⇄ full), skipping the
-                  half sheet; from full the chevron collapses back through dock. */}
+              {/* Maximize jumps the extremes (min/dock ⇄ full). */}
               <button
-                onClick={() => {
-                  if (sandboxView === 'full') {
-                    setSandboxView('min');
-                  } else {
-                    setSandboxView('full');
-                  }
-                }}
+                onClick={() => setSandboxView((v) => nextViewOnMaximize(v))}
                 aria-label={sandboxView === 'full' ? 'Minimize code editor' : 'Maximize code editor'}
                 className="w-9 h-9 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 rounded-[4px] focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 transition-colors cursor-pointer flex items-center justify-center active:scale-95"
               >

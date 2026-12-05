@@ -210,7 +210,7 @@ export function OperationsSheet(): React.JSX.Element {
                 <X size={15} aria-hidden="true" />
               </button>
             </div>
-            <div id="ops-sheet-panel" role="tabpanel" aria-labelledby={`ops-sheet-tab-${view}`} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div id="ops-sheet-panel" role="tabpanel" aria-labelledby={`ops-sheet-tab-${view}`} className="@container flex min-h-0 flex-1 flex-col overflow-hidden">
               {view === 'jobs' && (
                 <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                   <JobsView />

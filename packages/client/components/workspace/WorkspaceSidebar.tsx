@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo } from 'react';
-import { Clock, Hash, ChevronRight, ChevronDown, Plus, Search, Settings2, Star, Database } from 'lucide-react';
+import { Clock, Hash, ChevronRight, ChevronDown, Plus, Search, Settings2, Star, Database, PanelLeftClose } from 'lucide-react';
 import type { Channel } from '@/types/crowd-os';
 import { safeGet, safeSet } from '@/src/config/desktop-storage';
 import { useCrowdOSStore } from '@/stores/crowd-os-store';
@@ -10,12 +10,15 @@ import ChannelButton from './ChannelButton';
 import OperatorProfileModal from './modals/OperatorProfileModal';
 import ThemeToggle from '@/components/ui/ThemeToggle';
 import { loadOperatorProfile } from './operator-profile-model';
+import WorkspaceSidebarRail from './WorkspaceSidebarRail';
 
 interface WorkspaceSidebarProps {
   onClose?: () => void;
+  isRail?: boolean;
+  onToggleRail?: () => void;
 }
 
-export default function WorkspaceSidebar({ onClose }: WorkspaceSidebarProps) {
+export default function WorkspaceSidebar({ onClose, isRail = false, onToggleRail }: WorkspaceSidebarProps) {
   const {
     workspaces,
     activeWorkspaceId,
@@ -188,13 +191,40 @@ export default function WorkspaceSidebar({ onClose }: WorkspaceSidebarProps) {
 
   const isLoading = !activeWS;
 
+  const handleCreateChannelInCategory = useCallback((categoryId: string) => {
+    setSelectedCatId(categoryId);
+    setCreateModalOpen(true);
+  }, []);
+
+  const handleOpenSettings = useCallback(() => {
+    setWorkspaceSettingsTab('overview');
+    setSettingsModalOpen(true);
+  }, [setSettingsModalOpen, setWorkspaceSettingsTab]);
+
   return (
     <div
       id="workspace-sidebar"
-      className="w-full bg-[#0c0c0f] flex flex-col h-full overflow-hidden select-none"
+      className="@container w-full bg-[#0c0c0f] flex flex-col h-full overflow-hidden select-none"
     >
-      {/* Server Header Dropdown */}
-      <WorkspaceDropdown />
+      {isRail ? (
+        <WorkspaceSidebarRail
+          activeWS={activeWS}
+          activeChannelId={activeChannelId}
+          onSelectChannel={handleSelectChannel}
+          onToggleCategory={toggleCategoryCollapse}
+          onCreateChannel={handleCreateChannelInCategory}
+          approvalCountByChannel={approvalCountByChannel}
+          liveByChannel={liveByChannel}
+          operatorInitials={operatorInitials}
+          operatorName={operatorProfile.name}
+          onOpenProfile={() => setProfileOpen(true)}
+          onOpenSettings={handleOpenSettings}
+          onToggleRail={onToggleRail}
+        />
+      ) : (
+        <>
+          {/* Server Header Dropdown */}
+          <WorkspaceDropdown />
 
       {/* Degraded State Banner */}
       {isDatabaseOffline && (
@@ -282,17 +312,17 @@ export default function WorkspaceSidebar({ onClose }: WorkspaceSidebarProps) {
             {activeWS?.categories.map(category => (
               <div key={category.id} className="space-y-1" id={`category-${category.id}`}>
                 {/* Category header block — larger touch target */}
-                <div className="flex items-center justify-between px-1 py-0.5">
+                <div className="flex items-center justify-between gap-1 px-1 py-0.5">
                   <button
                     onClick={() => toggleCategoryCollapse(category.id)}
                     aria-label={`${category.collapsed ? 'Expand' : 'Collapse'} category ${category.name}`}
                     aria-expanded={!category.collapsed}
-                    className="flex items-center gap-1.5 text-[13px] font-medium text-zinc-400 hover:text-zinc-200 transition-colors duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 rounded-lg text-left px-1.5 py-2 min-h-[36px] active:text-zinc-200"
+                    className="min-w-0 flex-1 flex items-center gap-1.5 text-[13px] font-medium text-zinc-400 hover:text-zinc-200 transition-colors duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 rounded-lg text-left px-1.5 py-2 min-h-[36px] active:text-zinc-200"
                   >
                     <span className="w-5 h-5 rounded-md bg-zinc-900/60 border border-zinc-800/60 flex items-center justify-center shrink-0">
                       {category.collapsed ? <ChevronRight size={11} aria-hidden="true" /> : <ChevronDown size={11} aria-hidden="true" />}
                     </span>
-                    <span className="truncate max-w-[140px]">{category.name}</span>
+                    <span className="min-w-0 flex-1 truncate">{category.name}</span>
                   </button>
 
                   <button
@@ -341,16 +371,6 @@ export default function WorkspaceSidebar({ onClose }: WorkspaceSidebarProps) {
         )}
       </div>
 
-      {/* Inline Channel Creation Modal */}
-      <InlineChannelModal
-        open={createModalOpen}
-        categoryId={selectedCatId}
-        onClose={() => {
-          setCreateModalOpen(false);
-          setSelectedCatId(null);
-        }}
-      />
-
       {/* Operator profile — sticky bottom, safe area */}
       <div className="bg-[#09090b] border-t border-zinc-900 p-2 flex items-center justify-between gap-1 select-none shrink-0" id="sidebar-user-section">
         <button
@@ -364,7 +384,7 @@ export default function WorkspaceSidebar({ onClose }: WorkspaceSidebarProps) {
             {operatorInitials}
             <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-zinc-500 border-2 border-[#09090b]" title="Local profile - presence unknown (no live source)" />
           </div>
-          <div className="min-w-0 leading-tight">
+          <div className="hidden @[190px]:block min-w-0 leading-tight">
             <div className="text-[13px] font-semibold text-zinc-100 truncate tracking-[-0.01em]">
               {operatorProfile.name}
             </div>
@@ -377,18 +397,38 @@ export default function WorkspaceSidebar({ onClose }: WorkspaceSidebarProps) {
         <div className="flex items-center gap-1 shrink-0 [&>button]:w-7 [&>button]:h-7">
           <ThemeToggle />
           <button
-            onClick={() => {
-              setWorkspaceSettingsTab('overview');
-              setSettingsModalOpen(true);
-            }}
+            onClick={handleOpenSettings}
             aria-label="Open settings"
-            className="w-11 h-11 rounded-xl bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800/60 hover:border-zinc-700 text-zinc-400 hover:text-zinc-100 transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 cursor-pointer flex items-center justify-center shrink-0 active:scale-95"
+            className="w-7 h-7 rounded-xl bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800/60 hover:border-zinc-700 text-zinc-400 hover:text-zinc-100 transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 cursor-pointer flex items-center justify-center shrink-0 active:scale-95"
             title="Open settings console"
           >
-            <Settings2 size={18} className="shrink-0" />
+            <Settings2 size={15} className="shrink-0" />
           </button>
+          {onToggleRail && (
+            <button
+              type="button"
+              onClick={onToggleRail}
+              aria-label="Collapse sidebar to icon rail"
+              title="Collapse sidebar to icon rail"
+              className="hidden xl:flex w-7 h-7 rounded-xl bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800/60 hover:border-zinc-700 text-zinc-400 hover:text-zinc-100 transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 cursor-pointer items-center justify-center shrink-0 active:scale-95"
+            >
+              <PanelLeftClose size={15} className="shrink-0" aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
+        </>
+      )}
+
+      {/* Inline Channel Creation Modal */}
+      <InlineChannelModal
+        open={createModalOpen}
+        categoryId={selectedCatId}
+        onClose={() => {
+          setCreateModalOpen(false);
+          setSelectedCatId(null);
+        }}
+      />
 
       <OperatorProfileModal
         open={profileOpen}

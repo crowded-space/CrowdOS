@@ -474,7 +474,7 @@ export default function FileExplorer({ hideCloseButton = false }: { hideCloseBut
 
         {/* OPEN FOLDER — the mount entry point. Native OS dialog first, with the
             in-app navigator as the fallback when there is no desktop bridge. */}
-        <div className="flex items-center gap-1.5 px-2.5 pb-2">
+        <div className="flex flex-wrap items-center gap-1.5 px-2.5 pb-2">
           <button
             onClick={() => { void openFolder(); }}
             disabled={!canMount || isPickingNative}
@@ -486,7 +486,7 @@ export default function FileExplorer({ hideCloseButton = false }: { hideCloseBut
                   ? 'Choose this channel\u2019s folder in the system dialog'
                   : 'Choose this channel\u2019s folder'
             }
-            className="flex items-center gap-1.5 rounded border border-zinc-700 bg-zinc-800/80 px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-700/80 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-400/60"
+            className="w-full @[195px]:w-auto justify-center flex items-center gap-1.5 rounded border border-zinc-700 bg-zinc-800/80 px-2 py-1 text-[10.5px] @[195px]:text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-700/80 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-400/60"
           >
             {isPickingNative ? <Loader2 size={12} className="animate-spin" /> : <FolderOpen size={12} />}
             OPEN FOLDER

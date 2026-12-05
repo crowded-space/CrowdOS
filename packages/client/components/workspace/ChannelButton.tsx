@@ -48,7 +48,8 @@ function ChannelButtonInner({ channel, isActive, onSelect, draftPreview, approva
             title={liveRuntime ? `Live run (${liveRuntime}) in #${channel.name}` : `Live run in #${channel.name}`}
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-500/15 text-indigo-300 border border-indigo-500/25 text-[10px] font-mono font-semibold leading-none"
           >
-            <Activity size={11} aria-hidden="true" />{liveText}
+            <Activity size={11} aria-hidden="true" />
+            <span className="hidden @[190px]:inline">{liveText}</span>
           </span>
         )}
         {showApproval && (
@@ -56,7 +57,8 @@ function ChannelButtonInner({ channel, isActive, onSelect, draftPreview, approva
             title={`${pendingApprovals} approval${pendingApprovals === 1 ? '' : 's'} waiting in #${channel.name}`}
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/25 text-[10px] font-mono font-semibold leading-none"
           >
-            <ShieldAlert size={11} aria-hidden="true" />{pendingApprovals > 1 ? `${pendingApprovals} approvals` : 'approval'}
+            <ShieldAlert size={11} aria-hidden="true" />
+            <span className="hidden @[190px]:inline">{pendingApprovals > 1 ? `${pendingApprovals} approvals` : 'approval'}</span>
           </span>
         )}
         {hasMention && (

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { lazy, Suspense, useEffect, useState, useCallback } from 'react';
+import { lazy, Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import { useShallow } from 'zustand/react/shallow';
 import WorkspacePortal from '@/components/portal/WorkspacePortal';
@@ -12,6 +12,25 @@ import ErrorBoundary from '@/components/ui/ErrorBoundary';
 import OfflineBanner from '@/components/ui/OfflineBanner';
 import { CrowSigil } from '@/components/ui/CrowSigil';
 import { useScreenLockStore, SCREENLOCK_IDLE_MS } from '@/stores/screen-lock-store';
+import {
+  type leftPanelLayout,
+  LEFT_DEFAULT_W,
+  LEFT_RAIL_W,
+  LEFT_MAX_W,
+  RIGHT_DEFAULT_W,
+  RIGHT_MIN_W,
+  RIGHT_MAX_W,
+  clampLeftExpandedWidth,
+  clampRightWidth,
+  resolveLeftDrag,
+  getEffectiveLeftWidth,
+  toggleLeftPanelMode,
+  loadLeftPanelLayout,
+  saveLeftPanelLayout,
+  loadRightPanelWidth,
+  saveRightPanelWidth,
+} from '@/components/workspace/panel-resize-model';
+import ResizeHandle from '@/components/workspace/ResizeHandle';
 
 // Route-level + overlay code splitting: keep heavy workspace shell modules
 // (syntax highlighting, diff viewer, file explorer, chat engine) out of the
@@ -60,6 +79,115 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [quickAskOpen, setQuickAskOpen] = useState(false);
   const locked = useScreenLockStore(s => s.locked);
+
+  const [leftLayout, setLeftLayout] = useState<leftPanelLayout>(() => loadLeftPanelLayout());
+  const [rightWidth, setRightWidth] = useState<number>(() => loadRightPanelWidth());
+  const [isDraggingLeft, setIsDraggingLeft] = useState(false);
+  const [isDraggingRight, setIsDraggingRight] = useState(false);
+  const [isDesktopXl, setIsDesktopXl] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true;
+    return window.matchMedia('(min-width: 1280px)').matches;
+  });
+
+  const latestLeftLayoutRef = useRef<leftPanelLayout>(leftLayout);
+  latestLeftLayoutRef.current = leftLayout;
+  const latestRightWidthRef = useRef<number>(rightWidth);
+  latestRightWidthRef.current = rightWidth;
+  const dragStartLeftWRef = useRef<number>(getEffectiveLeftWidth(leftLayout));
+  const dragStartRightWRef = useRef<number>(rightWidth);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(min-width: 1280px)');
+    setIsDesktopXl(mql.matches);
+    const onChange = (e: MediaQueryListEvent) => setIsDesktopXl(e.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
+
+  const handleToggleRail = useCallback(() => {
+    setLeftLayout(prev => {
+      const next = toggleLeftPanelMode(prev);
+      latestLeftLayoutRef.current = next;
+      saveLeftPanelLayout(next);
+      return next;
+    });
+  }, []);
+
+  const handleLeftDragStart = useCallback(() => {
+    dragStartLeftWRef.current = getEffectiveLeftWidth(latestLeftLayoutRef.current);
+    setIsDraggingLeft(true);
+  }, []);
+
+  const handleLeftDragDelta = useCallback((deltaX: number) => {
+    const next = resolveLeftDrag(dragStartLeftWRef.current + deltaX, latestLeftLayoutRef.current);
+    latestLeftLayoutRef.current = next;
+    setLeftLayout(next);
+  }, []);
+
+  const handleLeftDragEnd = useCallback(() => {
+    setIsDraggingLeft(false);
+    saveLeftPanelLayout(latestLeftLayoutRef.current);
+  }, []);
+
+  const handleLeftStep = useCallback((stepPx: number) => {
+    setLeftLayout(prev => {
+      let next: leftPanelLayout;
+      if (prev.mode === 'rail') {
+        if (stepPx > 0) {
+          const target = stepPx >= LEFT_MAX_W - LEFT_RAIL_W
+            ? LEFT_MAX_W
+            : clampLeftExpandedWidth(prev.width);
+          next = { mode: 'expanded', width: target };
+        } else {
+          next = prev;
+        }
+      } else {
+        next = resolveLeftDrag(prev.width + stepPx, prev);
+      }
+      latestLeftLayoutRef.current = next;
+      saveLeftPanelLayout(next);
+      return next;
+    });
+  }, []);
+
+  const handleLeftReset = useCallback(() => {
+    const next: leftPanelLayout = { mode: 'expanded', width: LEFT_DEFAULT_W };
+    latestLeftLayoutRef.current = next;
+    setLeftLayout(next);
+    saveLeftPanelLayout(next);
+  }, []);
+
+  const handleRightDragStart = useCallback(() => {
+    dragStartRightWRef.current = latestRightWidthRef.current;
+    setIsDraggingRight(true);
+  }, []);
+
+  const handleRightDragDelta = useCallback((deltaX: number) => {
+    const next = clampRightWidth(dragStartRightWRef.current - deltaX);
+    latestRightWidthRef.current = next;
+    setRightWidth(next);
+  }, []);
+
+  const handleRightDragEnd = useCallback(() => {
+    setIsDraggingRight(false);
+    saveRightPanelWidth(latestRightWidthRef.current);
+  }, []);
+
+  const handleRightStep = useCallback((stepPx: number) => {
+    setRightWidth(prev => {
+      const next = clampRightWidth(prev - stepPx);
+      latestRightWidthRef.current = next;
+      saveRightPanelWidth(next);
+      return next;
+    });
+  }, []);
+
+  const handleRightReset = useCallback(() => {
+    latestRightWidthRef.current = RIGHT_DEFAULT_W;
+    setRightWidth(RIGHT_DEFAULT_W);
+    saveRightPanelWidth(RIGHT_DEFAULT_W);
+  }, []);
 
   const stableFetchWorkspaces = useCallback(() => { void fetchWorkspaces(); }, [fetchWorkspaces]);
   const openDatabaseSettings = useCallback(() => {
@@ -228,16 +356,37 @@ export default function App() {
           {/* Left panel is off-canvas below xl so the chat keeps the full viewport. */}
           <nav
             aria-label="Workspace channels"
-            className={`absolute inset-y-0 left-0 z-40 flex h-full w-[min(86vw,300px)] border-r border-zinc-900/80 bg-[#0c0c0f] transition-transform duration-200 xl:static xl:z-auto xl:w-[clamp(240px,20vw,280px)] xl:translate-x-0 ${
+            style={{ '--left-panel-w': `${getEffectiveLeftWidth(leftLayout)}px` } as React.CSSProperties}
+            className={`absolute inset-y-0 left-0 z-40 flex h-full w-[min(86vw,300px)] border-r border-zinc-900/80 bg-[#0c0c0f] transition-transform duration-200 xl:static xl:z-auto xl:w-[var(--left-panel-w)] xl:shrink-0 xl:translate-x-0 ${
+              isDraggingLeft ? '' : 'xl:transition-[width] xl:duration-150 xl:ease-out'
+            } ${
               sidebarOpen ? 'translate-x-0 visible' : '-translate-x-full invisible xl:visible'
             }`}
           >
             <ErrorBoundary fallback={<div className="p-4 text-xs text-zinc-500">Sidebar failed to load</div>}>
               <Suspense fallback={<div className="w-full h-full bg-[#0c0c0f]" />}>
-                <WorkspaceSidebar onClose={() => setSidebarOpen(false)} />
+                <WorkspaceSidebar
+                  onClose={() => setSidebarOpen(false)}
+                  isRail={isDesktopXl && leftLayout.mode === 'rail'}
+                  onToggleRail={handleToggleRail}
+                />
               </Suspense>
             </ErrorBoundary>
           </nav>
+
+          <ResizeHandle
+            orientation="horizontal"
+            ariaLabel="Resize workspace sidebar"
+            valueNow={getEffectiveLeftWidth(leftLayout)}
+            valueMin={LEFT_RAIL_W}
+            valueMax={LEFT_MAX_W}
+            onDragStart={handleLeftDragStart}
+            onDragDelta={handleLeftDragDelta}
+            onDragEnd={handleLeftDragEnd}
+            onStep={handleLeftStep}
+            onReset={handleLeftReset}
+            className="hidden xl:flex shrink-0 relative w-1 z-20"
+          />
 
           {/* Center Chat Work Area */}
           <main className="flex-1 flex flex-col h-full overflow-hidden min-w-0 bg-[#121214]">
@@ -273,10 +422,30 @@ export default function App() {
             </div>
           </main>
 
+          <ResizeHandle
+            orientation="horizontal"
+            ariaLabel="Resize operations panel"
+            valueNow={rightWidth}
+            valueMin={RIGHT_MIN_W}
+            valueMax={RIGHT_MAX_W}
+            onDragStart={handleRightDragStart}
+            onDragDelta={handleRightDragDelta}
+            onDragEnd={handleRightDragEnd}
+            onStep={handleRightStep}
+            onReset={handleRightReset}
+            className="hidden xl:flex shrink-0 relative w-1 z-20"
+          />
+
           {/* Keep narrow and tablet widths for the chat; the roster is desktop-only. */}
-          <aside aria-label="Operations panel: roster, repository, jobs, and telemetry" className="hidden xl:flex shrink-0 h-full">
+          <aside
+            aria-label="Operations panel: roster, repository, jobs, and telemetry"
+            style={{ width: rightWidth }}
+            className={`hidden xl:flex shrink-0 h-full overflow-hidden @container ${
+              isDraggingRight ? '' : 'transition-[width] duration-150 ease-out'
+            }`}
+          >
             <ErrorBoundary fallback={<div className="p-4 text-xs text-zinc-500">Roster failed to load</div>}>
-              <Suspense fallback={<div className="w-[260px] h-full bg-[#0c0c0e]/95 border-l border-zinc-900" />}>
+              <Suspense fallback={<div className="w-full h-full bg-[#0c0c0e]/95 border-l border-zinc-900" />}>
                 <RightSidebar />
               </Suspense>
             </ErrorBoundary>

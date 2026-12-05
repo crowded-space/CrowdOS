@@ -77,18 +77,18 @@ export default function BrowserPanel() {
 
   return (
     <div className="flex flex-col h-full">
-      <div className="px-4 py-3.5 border-b border-zinc-900 flex items-center justify-between shrink-0 select-none">
-        <h2 className="text-[13px] font-medium text-zinc-300 flex items-center gap-2">
-          <span className="w-7 h-7 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center" aria-hidden="true">
+      <div className="px-2.5 @[195px]:px-4 py-3 @[195px]:py-3.5 border-b border-zinc-900 flex flex-wrap items-center justify-between gap-2 shrink-0 select-none">
+        <h2 className="min-w-0 text-[13px] font-medium text-zinc-300 flex items-center gap-2">
+          <span className="w-7 h-7 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center shrink-0" aria-hidden="true">
             <Globe size={12} className="text-zinc-500" aria-hidden="true" />
           </span>
-          Browser
+          <span className="truncate">Browser</span>
         </h2>
-        <div className="flex items-center gap-1">
+        <div className="w-full @[195px]:w-auto flex items-center gap-1">
           <button
             type="button"
             onClick={() => void post('/api/browser/open', {}, 'Open failed.')}
-            className={BTN}
+            className={`${BTN} flex-1 @[195px]:flex-none justify-center`}
           >
             Open
           </button>
@@ -96,7 +96,7 @@ export default function BrowserPanel() {
             type="button"
             onClick={() => void post('/api/browser/close', {}, 'Close failed.')}
             disabled={!isOpen}
-            className={BTN}
+            className={`${BTN} flex-1 @[195px]:flex-none justify-center`}
           >
             Close
           </button>
