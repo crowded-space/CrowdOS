@@ -7,7 +7,7 @@ import {
   createCategory,
   updateCategory,
   removeCategory,
-} from "../channels/channel-gate.js";
+} from "../Channels/channel-gate.js";
 import { maybeSend304 } from "../shared/core/http-cache.js";
 import { globalBroker } from "../shared/sockets/register-socket-server.js";
 import { validatorCompiler } from "../shared/core/validation.js";

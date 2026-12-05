@@ -8,7 +8,7 @@
 
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
-import { resolveLocalStoreDir, withStoreLock } from "./local-file.js";
+import { resolveLocalStoreDir, withStoreLock, writeFileAtomic } from "./local-file.js";
 
 export type OutboxEntity = "category" | "channel" | "channelSettings" | "agent" | "message";
 export type OutboxOp = "upsert" | "delete";
@@ -92,7 +92,7 @@ export async function removeOutboxIds(ids: ReadonlySet<string> | ReadonlyArray<s
       }
       kept.push(line);
     }
-    await fs.writeFile(outboxFile(), kept.length > 0 ? kept.join("\n") + "\n" : "", "utf8");
+    await writeFileAtomic(outboxFile(), kept.length > 0 ? kept.join("\n") + "\n" : "");
   });
 }
 

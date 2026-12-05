@@ -1,8 +1,9 @@
 import { eq, sql, desc, and, gte, lte, inArray } from "drizzle-orm";
-import { dbScopeKey, getDb } from "../shared/config/database.js";
+import { dbForWorkspace, dbScopeKey, getDb, resolveTier } from "../shared/config/database.js";
 import { tokenUsageLog, modelModules, runs } from "../db/schema.js";
-import { moduleGate } from "../modules/module-gate.js";
+import { moduleGate } from "../Modules/module-gate.js";
 import { logMetric } from "../shared/core/structured-log.js";
+import { tierContextFor } from "../Workspace/workspace-gate.js";
 
 export interface CostLedgerQuery {
   runId?: string | null;
@@ -81,7 +82,7 @@ export async function getPerRunCostLedger(opts: CostLedgerQuery = {}): Promise<C
   // Workspace-scoped reads go local-first (§17); legacy unscoped callers
   // keep the ambient-DB path with a local-file degrade on outage.
   if (opts.workspaceId !== undefined) {
-    const { tierContextFor } = await import("../workspace/workspace-gate.js");
+    const { tierContextFor } = await import("../Workspace/workspace-gate.js");
     const { withStoreFallback } = await import("../shared/config/database.js");
     const ws = opts.workspaceId ?? null;
     const ctx = await tierContextFor(ws).catch(() => ({ workspaceId: ws }));
@@ -279,7 +280,7 @@ async function attachRunMeta(list: PerRunCostRollup[]): Promise<void> {
   if (ids.length === 0) return;
   try {
     // RUN-012/XD-012: via the Runs gate port, not a direct table select.
-    const { runsGate } = await import("../runs/runs-gate.js");
+    const { runsGate } = await import("../Runs/runs-gate.js");
     const rows = await runsGate.getMetaByIds(ids);
     const meta = new Map(rows.map((r) => [r.id, r] as const));
     for (const rollup of list) {
@@ -373,14 +374,22 @@ export async function verifyLedgerAccuracy(opts: CostLedgerQuery = {}): Promise<
   const hit = verifyCache.get(cacheKey);
   if (hit && Date.now() - hit.at < 60_000) return hit.value;
   const dashboard = await getCostDashboard(ws === undefined ? { limit } : { limit, workspaceId: ws });
-  // Recompute via SQL SUM aggregate over the SAME window — single row, no full-table fetch.
-  const db = getDb();
+  // Recompute via SQL SUM aggregate over the SAME window when PG is active.
   let rawTotal = dashboard.totalCostUsd;
   try {
-    const res = await db.execute(sql`SELECT COALESCE(SUM((w.prompt_tokens + w.completion_tokens) * COALESCE(model_modules.cost_per_1k, 0) / 1000), 0) AS total FROM (SELECT token_usage_log.prompt_tokens, token_usage_log.completion_tokens, token_usage_log.model_module_id FROM token_usage_log ORDER BY token_usage_log.timestamp DESC LIMIT ${limit}) AS w LEFT JOIN model_modules ON w.model_module_id = model_modules.id`);
-    const rows = ((res as unknown as { rows?: Array<{ total: unknown }> }).rows ?? res) as Array<{ total: unknown }>;
-    const total = Number((Array.isArray(rows) ? rows[0] : null as unknown as { total: unknown })?.total ?? 0);
-    rawTotal = Math.round((Number.isFinite(total) ? total : dashboard.totalCostUsd) * 10000) / 10000;
+    let skipSql = false;
+    if (ws) {
+      const ctx = await tierContextFor(ws).catch(() => null);
+      const { tier } = resolveTier(ctx ?? {});
+      if (tier === "local") skipSql = true;
+    }
+    if (!skipSql) {
+      const db = ws ? await dbForWorkspace(ws) : getDb();
+      const res = await db.execute(sql`SELECT COALESCE(SUM((w.prompt_tokens + w.completion_tokens) * COALESCE(model_modules.cost_per_1k, 0) / 1000), 0) AS total FROM (SELECT token_usage_log.prompt_tokens, token_usage_log.completion_tokens, token_usage_log.model_module_id FROM token_usage_log ORDER BY token_usage_log.timestamp DESC LIMIT ${limit}) AS w LEFT JOIN model_modules ON w.model_module_id = model_modules.id`);
+      const rows = ((res as unknown as { rows?: Array<{ total: unknown }> }).rows ?? res) as Array<{ total: unknown }>;
+      const total = Number((Array.isArray(rows) ? rows[0] : null as unknown as { total: unknown })?.total ?? 0);
+      rawTotal = Math.round((Number.isFinite(total) ? total : dashboard.totalCostUsd) * 10000) / 10000;
+    }
   } catch {}
   // OBS-004: true percentage with a documented near-zero rule — below $0.0001
   // (sub-1/100-cent) both sides are rounding noise; otherwise the delta is

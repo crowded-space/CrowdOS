@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { eventsGate } from "../events/events-gate.js";
+import { eventsGate } from "../Events/events-gate.js";
 
 const recentEventsQuerySchema = z.object({
   channelId: z.string().min(1),
@@ -40,7 +40,7 @@ export async function eventRoutes(app: FastifyInstance) {
       // channelId must not serve another workspace's event log.
       const callerWs = (request as any).workspaceId ?? null;
       if (callerWs) {
-        const { channelGate } = await import("../channels/channel-gate.js");
+        const { channelGate } = await import("../Channels/channel-gate.js");
         const ch = await channelGate.get(channelId, (request as any).db).catch(() => null);
         const ownerWs = (ch as unknown as Record<string, unknown> | null)?.workspaceId as string | null ?? null;
         if (ch && ownerWs && ownerWs !== callerWs) {

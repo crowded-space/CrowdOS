@@ -29,14 +29,14 @@ vi.mock("./sequence-number.js", () => ({
   allocateSequence: async () => 1,
 }));
 
-vi.mock("../../agents/agent-gate.js", () => ({
+vi.mock("../../Agents/agent-gate.js", () => ({
   EscalationChain: { escalate: async () => {} },
 }));
 
 // Record-only fan-out: reconcile visits workspace databases, so yield the
 // budget fixture for an explicit test workspace (no global-pool fallback).
-vi.mock("../../workspace/workspace-gate.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../workspace/workspace-gate.js")>();
+vi.mock("../../Workspace/workspace-gate.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../Workspace/workspace-gate.js")>();
   const h = await import("./token-tracker-test-db.js");
   return {
     ...actual,
@@ -57,8 +57,8 @@ import {
   startBudgetReconciler,
   resetBudgetReconcilerForTests,
 } from "./token-tracker.js";
-import { EventBroker } from "../../event-broker/event-broker-gate.js";
-import type { BrokerEventMap } from "../../event-broker/event-broker-gate.js";
+import { EventBroker } from "../../EventBroker/event-broker-gate.js";
+import type { BrokerEventMap } from "../../EventBroker/event-broker-gate.js";
 
 const agent = makeAgent();
 

@@ -1,6 +1,6 @@
-import type { ChannelMessage, StructuredToolCall } from "../messages/message-gate.js";
+import type { ChannelMessage, StructuredToolCall } from "../Messages/message-gate.js";
 import type { RuntimeStatus } from "../types/runtime.types.js";
-import type { RunStatus } from "../runs/runs-gate.js";
+import type { RunStatus } from "../Runs/runs-gate.js";
 
 export interface AgentStatusEventPayload {
   agentId: string;

@@ -375,12 +375,12 @@ export async function dbForWorkspace(workspaceId: string | null | undefined): Pr
   if (!workspaceId) {
     throw Object.assign(new Error("NO_DATABASE: no workspace context (local-only)"), { code: NO_DATABASE_CODE });
   }
-  const { tierContextFor } = await import("../../workspace/workspace-gate.js");
+  const { tierContextFor } = await import("../../Workspace/workspace-gate.js");
   const ctx = await tierContextFor(workspaceId);
   if (resolveTier(ctx).tier !== "dual") {
     throw Object.assign(new Error(`NO_DATABASE: workspace ${workspaceId} is local-only`), { code: NO_DATABASE_CODE });
   }
-  const { getWorkspaceDb } = await import("../../workspace/workspace-gate.js");
+  const { getWorkspaceDb } = await import("../../Workspace/workspace-gate.js");
   return (await getWorkspaceDb(workspaceId)).db as DbInstance;
 }
 

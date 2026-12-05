@@ -1,8 +1,8 @@
 import type { FastifyInstance } from "fastify";
 
 import { getMetricsSnapshot } from "../shared/core/perf-metrics.js";
-import { observabilityGate } from "../observability/observability-gate.js";
-import { eventsGate } from "../events/events-gate.js";
+import { observabilityGate } from "../Observability/observability-gate.js";
+import { eventsGate } from "../Events/events-gate.js";
 
 /**
  * OBS-1: GET /metrics — perfMetrics latency snapshot (p50/p95 per stage).

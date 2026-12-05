@@ -154,7 +154,7 @@ export function resolveModelModule(input: ResolveModelModuleInput): RoutingDecis
   return decision;
 }
 
-const routingCache = new TtlCache<RoutableModelModule[]>(30_000, 1);
+const routingCache = new TtlCache<RoutableModelModule[]>(30_000, 64);
 
 export async function loadRoutingModules(): Promise<RoutableModelModule[]> {
   const key = `${dbScopeKey()}:all`;

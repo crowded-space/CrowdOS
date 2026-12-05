@@ -1,5 +1,5 @@
 ﻿import type { FastifyInstance } from "fastify";
-import { queueGate } from "../queue/queue-gate.js";
+import { queueGate } from "../Queue/queue-gate.js";
 
 type QueueHealth = { mode: string; connected: boolean; waiting: number; failed: number };
 

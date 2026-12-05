@@ -112,7 +112,7 @@ async function loadWorkspacePinEntries(): Promise<WorkspacePinEntry[]> {
   try {
     // Facade rule: route through the Workspace gate, never the registry
     // internals (dynamic import keeps the Shared->Workspace edge lazy).
-    const { listWorkspaceRecords } = await import("../../workspace/workspace-gate.js");
+    const { listWorkspaceRecords } = await import("../../Workspace/workspace-gate.js");
     const records = await listWorkspaceRecords();
     return records.map((r) => ({ id: r.id, hash: r.screenLockPinHash ?? null }));
   } catch {
@@ -238,11 +238,11 @@ export function resetPinBruteForceForTests(): void {
   pinFailures.clear();
 }
 
-function sendPinRateLimited(reply: FastifyReply, retryAfterMs: number): void {
+async function sendPinRateLimited(reply: FastifyReply, retryAfterMs: number): Promise<void> {
   if (typeof (reply as any).header === "function") {
     reply.header("retry-after", String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
   }
-  void reply.status(429).send({
+  await reply.status(429).send({
     statusCode: 429,
     error: "rate_limited",
     message: "Too many failed PIN attempts. Try again later.",
@@ -250,8 +250,8 @@ function sendPinRateLimited(reply: FastifyReply, retryAfterMs: number): void {
   });
 }
 
-function sendUnauthorized(reply: FastifyReply): void {
-  void reply.status(401).send({
+async function sendUnauthorized(reply: FastifyReply): Promise<void> {
+  await reply.status(401).send({
     statusCode: 401,
     error: "Unauthorized",
     message:
@@ -268,13 +268,13 @@ export async function requirePin(request: FastifyRequest, reply: FastifyReply): 
   const ip = pinClientIp(request);
   const lockoutRetryMs = getPinLockoutRetryMs(ip);
   if (lockoutRetryMs !== null) {
-    sendPinRateLimited(reply, lockoutRetryMs);
+    await sendPinRateLimited(reply, lockoutRetryMs);
     return;
   }
 
-  const reject = () => {
+  const reject = async () => {
     recordPinFailure(ip);
-    sendUnauthorized(reply);
+    await sendUnauthorized(reply);
   };
 
   const pin = extractPin(request);
@@ -294,7 +294,7 @@ export async function requirePin(request: FastifyRequest, reply: FastifyReply): 
       (request as any).workspaceId = (request as any).workspaceId || "default";
       return;
     }
-    reject();
+    await reject();
     return;
   }
 
@@ -311,7 +311,7 @@ export async function requirePin(request: FastifyRequest, reply: FastifyReply): 
         (request as any).userId = "local-user";
         return;
       }
-      reject();
+      await reject();
       return;
     }
 
@@ -345,7 +345,7 @@ export async function requirePin(request: FastifyRequest, reply: FastifyReply): 
   }
 
   // Screenlock is configured and candidate was wrong or missing on protected route:
-  reject();
+  await reject();
 }
 
 /**

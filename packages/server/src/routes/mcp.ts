@@ -1,6 +1,6 @@
 ﻿import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { toolsGate } from "../tools/tools-gate.js";
+import { toolsGate } from "../Tools/tools-gate.js";
 import { globalBroker } from "../shared/sockets/register-socket-server.js";
 import { encryptRecordValues } from "../shared/core/secret-box.js";
 import { validatorCompiler } from "../shared/core/validation.js";

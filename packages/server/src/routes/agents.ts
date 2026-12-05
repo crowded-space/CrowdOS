@@ -6,13 +6,13 @@ import {
   updateAgentSchema,
   listAgentsQuerySchema,
   agentParamsSchema,
-} from "../agents/agent-gate.js";
+} from "../Agents/agent-gate.js";
 import type {
   ListAgentsQuery,
   AgentParams,
   CreateAgentBody,
   UpdateAgentBody,
-} from "../agents/agent-gate.js";
+} from "../Agents/agent-gate.js";
 import { globalBroker } from "../shared/sockets/register-socket-server.js";
 
 function emitWorkspaceSync(): void {

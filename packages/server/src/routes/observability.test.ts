@@ -47,7 +47,7 @@ async function inject(opts: { url: string; workspaceId?: string; pin?: string })
 
 beforeAll(async () => {
   const { hashScreenLockPin, invalidatePinCache } = await import("../shared/auth/pin-gate.js");
-  const { saveWorkspaceRecord, setRegistryFilePathForTests } = await import("../workspace/workspace-registry.js");
+  const { saveWorkspaceRecord, setRegistryFilePathForTests } = await import("../Workspace/workspace-registry.js");
 
   setRegistryFilePathForTests(join(registryDir, "workspaces.json"));
   const now = new Date().toISOString();
@@ -154,4 +154,10 @@ describe("observability cost reads · local-tier honesty", () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ totalTokens: 0, totalCostUsd: 0, localMode: true });
   }, 30_000);
+
+  it("verifyLedgerAccuracy succeeds directly in local mode without DATABASE_URL", async () => {
+    const { observabilityGate } = await import("../Observability/observability-gate.js");
+    const res = await observabilityGate.verifyLedgerAccuracy({ workspaceId: OPEN });
+    expect(res).toMatchObject({ match: true, ledgerTotal: 0, recomputedTotal: 0, deltaPct: 0 });
+  });
 });

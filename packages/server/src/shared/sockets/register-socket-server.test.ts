@@ -24,7 +24,7 @@ interface Harness {
   port: number;
   io: any;
   localDir: string;
-  broker: import("../../event-broker/event-broker-gate.js").EventBroker;
+  broker: import("../../EventBroker/event-broker-gate.js").EventBroker;
   apiKeyService: typeof import("../auth/auth-gate.js").authGate;
   socketsInternals: {
     limiter: { size: number; consume(id: string): boolean; release(id: string): void } | null;
@@ -83,8 +83,8 @@ async function setup(
   // v4). Reset their state for this scenario.
   const [databaseModule, gateModule, brokerModule, authModule, socketModule, localFileModule] = await Promise.all([
     import("../config/database.js"),
-    import("../../channels/channel-gate.js"),
-    import("../../event-broker/event-broker-gate.js"),
+    import("../../Channels/channel-gate.js"),
+    import("../../EventBroker/event-broker-gate.js"),
     // Facade rule: cross-domain callers go through the auth gate.
     import("../auth/auth-gate.js"),
     import("./register-socket-server.js"),
@@ -1087,7 +1087,7 @@ describe("TG-1 · tenant scope of socket run execution (XD-016/ART-2)", () => {
     // NO deps: the real executeRunScoped wrap must run (no stub short-circuit).
     const harness = await setup();
     const databaseModule = await import("../config/database.js");
-    const runtimeModule = await import("../../runtime/runtime-gate.js");
+    const runtimeModule = await import("../../Runtime/runtime-gate.js");
     const socketTestDb = (databaseModule as any).__socketTestDb as {
       setFakeAls(enabled: boolean): void;
       setWorkspaceDbResolver(fn: ((workspaceId: string) => Promise<unknown> | unknown) | null): void;
@@ -1249,7 +1249,7 @@ describe("AP-009 · socket approval handlers run in the socket's workspace scope
     process.env.__SOCKET_FAKE_DB__ = "1";
     const harness = await setup();
     const databaseModule = await import("../config/database.js");
-    const approvalModule = await import("../../approvals/approval-gate.js");
+    const approvalModule = await import("../../Approvals/approval-gate.js");
     const socketTestDb = (databaseModule as any).__socketTestDb as {
       setFakeAls(enabled: boolean): void;
       lastBoundDb: unknown;
@@ -1519,6 +1519,69 @@ describe("W2-A · socket hardening (SEC-01/SEC-03/SEC-06/SEC-09/SEC-12/BUG-06/BU
       expect(ws.rootPath).not.toContain("/Users/alice");
     } finally {
       client.disconnect();
+    }
+  });
+
+  it("denies viewer API keys on user:message and user:cancel", { timeout: 20_000 }, async () => {
+    const harness = await setup();
+    const connect = connectOf(harness);
+    const { key } = await harness.apiKeyService.createApiKey({ label: "viewer-sock", role: "viewer" });
+    const { client, error } = await connect({ auth: { key } });
+    expect(error).toBeUndefined();
+
+    const errors: Array<{ code?: string; message?: string }> = [];
+    client.on("error" as any, (payload: any) => errors.push(payload));
+
+    client.emit("user:message", { channelId: "ch-1", content: "hello" });
+    await waitFor(() => errors.length >= 1);
+    expect(errors[0].code).toBe("forbidden");
+
+    client.emit("user:cancel", { channelId: "ch-1" });
+    await waitFor(() => errors.length >= 2);
+    expect(errors[1].code).toBe("forbidden");
+  });
+
+  it("denies cross-workspace approval:list and approval:decide", { timeout: 20_000 }, async () => {
+    const harness = await setup();
+    const connect = connectOf(harness);
+    seedWorkspace(harness, "ws-a");
+    const { key } = await seedKey(harness, "ap-ws-op");
+    const { client, error } = await connect({ auth: { key } });
+    expect(error).toBeUndefined();
+
+    client.emit("workspace:join" as any, { workspaceId: "ws-a" });
+    await waitFor(() => harness.io.sockets.adapter.rooms.has(workspaceRoomOf("ws-a")));
+
+    const { runsGate } = await import("../../Runs/runs-gate.js");
+    const { approvalGate } = await import("../../Approvals/approval-gate.js");
+    const runSpy = vi.spyOn(runsGate, "getById").mockResolvedValue({
+      id: "run-b",
+      workspaceId: "ws-b",
+      channelId: "ch-b",
+      agentId: "ag-b",
+    } as any);
+    const apSpy = vi.spyOn(approvalGate, "getById").mockResolvedValue({
+      id: "ap-b",
+      runId: "run-b",
+      status: "pending",
+      toolName: "shell",
+      riskClass: "high",
+    } as any);
+
+    const errors: Array<{ code?: string; message?: string }> = [];
+    client.on("error" as any, (payload: any) => errors.push(payload));
+
+    try {
+      client.emit("approval:list" as any, { runId: "run-b" });
+      await waitFor(() => errors.length >= 1);
+      expect(errors[0]).toMatchObject({ code: "forbidden", message: "cross_workspace_denied" });
+
+      client.emit("approval:decide" as any, { approvalId: "ap-b", decision: "approved" });
+      await waitFor(() => errors.length >= 2);
+      expect(errors[1]).toMatchObject({ code: "forbidden", message: "cross_workspace_denied" });
+    } finally {
+      runSpy.mockRestore();
+      apSpy.mockRestore();
     }
   });
 });

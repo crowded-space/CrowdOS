@@ -8,11 +8,11 @@ import {
   type CreateSkillBody,
   type UpdateSkillBody,
   type SkillParams,
-} from "../skills/skills-gate.js";
+} from "../Skills/skills-gate.js";
 import { globalBroker } from "../shared/sockets/register-socket-server.js";
 import { validatorCompiler } from "../shared/core/validation.js";
 import { isDatabaseConfigured, isNoDatabaseError, resolveTier } from "../shared/config/database.js";
-import { tierContextFor } from "../workspace/workspace-gate.js";
+import { tierContextFor } from "../Workspace/workspace-gate.js";
 import { localModeNotImplemented } from "../shared/core/local-mode-guard.js";
 
 function emitWorkspaceSync(): void {

@@ -5,14 +5,14 @@ vi.mock("../config/database.js", async () => {
   return { getDb: () => h.fakeHeartbeatDb };
 });
 
-vi.mock("../../memories/memories-gate.js", () => ({
+vi.mock("../../Memories/memories-gate.js", () => ({
   startMemorySweeper: () => {},
 }));
 
 // Record-only fan-out: the sweep visits workspace databases, so yield the
 // fixture handle for an explicit test workspace (no global-pool fallback).
-vi.mock("../../workspace/workspace-gate.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../workspace/workspace-gate.js")>();
+vi.mock("../../Workspace/workspace-gate.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../Workspace/workspace-gate.js")>();
   const h = await import("./agent-heartbeat-test-db.js");
   return {
     ...actual,
@@ -24,7 +24,7 @@ vi.mock("../../workspace/workspace-gate.js", async (importOriginal) => {
 
 import { heartbeatFixture } from "./agent-heartbeat-test-db.js";
 import { markAgentIdle, markAgentWorking, sweepOrphans } from "./agent-heartbeat.js";
-import type { EventBroker } from "../../event-broker/event-broker-gate.js";
+import type { EventBroker } from "../../EventBroker/event-broker-gate.js";
 
 function makeBrokerSpy() {
   return { emit: vi.fn() } as unknown as EventBroker;

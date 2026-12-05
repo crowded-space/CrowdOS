@@ -90,12 +90,12 @@ async function waitForStableHead(channelId: string, workspaceId?: string) {
 
 describe("§29 event log · end-to-end local turn", () => {
   it("records a real assistant turn and replays it through the endpoint", async () => {
-    const { channelGate } = await import("../channels/channel-gate.js");
-    const { agentRegistry } = await import("../agents/agent-service.js");
-    const { localSeedDefaultAgent } = await import("../agents/agent-local-store.js");
-    const { runtimeGate } = await import("../runtime/runtime-gate.js");
-    const { ProviderRegistry } = await import("../runtime/providers/provider-registry.js");
-    const { messageGate } = await import("../messages/message-gate.js");
+    const { channelGate } = await import("../Channels/channel-gate.js");
+    const { agentRegistry } = await import("../Agents/agent-service.js");
+    const { localSeedDefaultAgent } = await import("../Agents/agent-local-store.js");
+    const { runtimeGate } = await import("../Runtime/runtime-gate.js");
+    const { ProviderRegistry } = await import("../Runtime/providers/provider-registry.js");
+    const { messageGate } = await import("../Messages/message-gate.js");
 
     const cat = await channelGate.createCategory({
       name: "General", workspaceId: "ws-events", createdBy: "system", position: 0,
@@ -106,8 +106,8 @@ describe("§29 event log · end-to-end local turn", () => {
       "ws-events",
     );
     const channelId = (created as any).channel.id;
-    const { localUpsertModelModule } = await import("../modules/module-local-store.js");
-    const { localUpsertAgent } = await import("../agents/agent-local-store.js");
+    const { localUpsertModelModule } = await import("../Modules/module-local-store.js");
+    const { localUpsertAgent } = await import("../Agents/agent-local-store.js");
     const now = new Date().toISOString();
     await localUpsertModelModule(
       {
@@ -155,7 +155,7 @@ describe("§29 event log · end-to-end local turn", () => {
       },
     });
 
-    const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+    const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
     const sharedBroker = getSharedBroker();
     expect(sharedBroker).not.toBeNull();
     const broker = sharedBroker!;
@@ -227,7 +227,7 @@ describe("§29 event log · end-to-end local turn", () => {
   }, 60_000);
 
   it("writes one line per event with no torn tail after a full turn", async () => {
-    const { channelGate } = await import("../channels/channel-gate.js");
+    const { channelGate } = await import("../Channels/channel-gate.js");
     const cat = await channelGate.createCategory({
       name: "Second", workspaceId: "ws-events-2", createdBy: "system", position: 0,
     });
@@ -237,7 +237,7 @@ describe("§29 event log · end-to-end local turn", () => {
       "ws-events-2",
     );
     const channelId = (created as any).channel.id;
-    const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+    const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
     const broker = getSharedBroker()!;
 
     for (let i = 1; i <= 3; i++) {

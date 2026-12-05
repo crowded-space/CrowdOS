@@ -18,7 +18,7 @@
 // direct runtime invocation in a test) simply gets no expansions — the caller
 // then sees the un-deferred reflex set only, which is the honest fallback.
 
-import type { LLMToolDefinition } from "../../runtime/types.js";
+import type { LLMToolDefinition } from "../../Runtime/types.js";
 
 /** Longest a run’s expansions are retained after the last write. */
 const TTL_MS = 30 * 60 * 1000;

@@ -33,8 +33,9 @@ import {
   DEFAULT_ARTIFACT_DIR,
   resolveWorkspaceFolderPath,
   type WorkspaceRecord,
-} from "../workspace/workspace-gate.js";
+} from "../Workspace/workspace-gate.js";
 import { isInsideRoot } from "../Filesystem/filesystem-gate.js";
+import { browserGate } from "../Browser/browser-gate.js";
 
 // Zone A base directory comes from the registry domain (resolveSandboxBase) so
 // the create route, the delete route, and the mount jail can never disagree
@@ -311,8 +312,8 @@ export async function workspaceRoutes(app: FastifyInstance) {
         try {
           // CHN-020: seed through the channels gate (idempotent) instead of
           // reaching into channel-local-store directly.
-          const { channelGate } = await import("../channels/channel-gate.js");
-          const { agentGate } = await import("../agents/agent-gate.js");
+          const { channelGate } = await import("../Channels/channel-gate.js");
+          const { agentGate } = await import("../Agents/agent-gate.js");
           await channelGate.seedLocalPresets(id);
           await agentGate.seedDefaultAgent(id);
         } catch (err: any) {
@@ -432,13 +433,18 @@ export async function workspaceRoutes(app: FastifyInstance) {
       const { name, icon, databaseUrl, rootPath, storagePreference } = request.body;
 
       const record = await getWorkspaceRecord(id);
+      if (!record) {
+        return reply.status(404).send({ error: "Workspace not found" });
+      }
       let updatedDbMeta: any = undefined;
 
       if (databaseUrl === null) {
         // Disconnect DB
-        await closeWorkspaceDatabase(id);
+        browserGate.unsubscribeStream(id);
+      await browserGate.close(id).catch(() => {});
+      await closeWorkspaceDatabase(id);
         try {
-          const { invalidateWorkspaceSchemaProbe: invalidateProbe2 } = await import("../workspace/workspace-gate.js");
+          const { invalidateWorkspaceSchemaProbe: invalidateProbe2 } = await import("../Workspace/workspace-gate.js");
           invalidateProbe2(id);
         } catch {}
         if (record) {
@@ -496,12 +502,14 @@ export async function workspaceRoutes(app: FastifyInstance) {
         });
         (request as any).bindSchemaReady = bindSchemaReady;
         (request as any).bindSchemaError = bindSchemaError;
-        await closeWorkspaceDatabase(id);
+        browserGate.unsubscribeStream(id);
+      await browserGate.close(id).catch(() => {});
+      await closeWorkspaceDatabase(id);
         if (record) {
           record.databaseUrl = trimmedUrl;
         }
         try {
-          const { invalidateWorkspaceSchemaProbe: invalidateProbe } = await import("../workspace/workspace-gate.js");
+          const { invalidateWorkspaceSchemaProbe: invalidateProbe } = await import("../Workspace/workspace-gate.js");
           invalidateProbe(id);
         } catch {}
         const parsed = parseWorkspaceDatabaseUrl(trimmedUrl);
@@ -596,6 +604,8 @@ export async function workspaceRoutes(app: FastifyInstance) {
         }
       }
 
+      browserGate.unsubscribeStream(id);
+      await browserGate.close(id).catch(() => {});
       await closeWorkspaceDatabase(id);
       await removeWorkspaceRecord(id);
       // Zone A cleanup only. `rootPath` is normally the auto-provisioned
@@ -661,6 +671,35 @@ export async function workspaceRoutes(app: FastifyInstance) {
           statusCode: 400,
           error: "Bad Request",
           message: err?.message || "Connection failed",
+        });
+      }
+    }
+  );
+
+  // POST /api/workspaces/database/provision - Provision schema on a target Postgres database
+  app.post<{ Body: z.infer<typeof testDatabaseSchema> }>(
+    "/api/workspaces/database/provision",
+    { schema: { body: testDatabaseSchema }, bodyLimit: 8_192, config: { rateLimit: { max: 10, timeWindow: 60_000 } } },
+    async (request, reply) => {
+      const { databaseUrl } = request.body;
+      try {
+        parseWorkspaceDatabaseUrl(databaseUrl);
+      } catch (err: any) {
+        return reply.status(400).send({
+          statusCode: 400,
+          error: "Bad Request",
+          message: `Invalid workspace database URL: ${err?.message ?? err}`,
+        });
+      }
+
+      try {
+        await withProvisionLock(databaseUrl, () => provisionWorkspaceDatabase(databaseUrl, 90_000));
+        return { success: true, message: "Schema provisioned." };
+      } catch (err: any) {
+        return reply.status(400).send({
+          statusCode: 400,
+          error: "Bad Request",
+          message: err?.message || "Schema provisioning failed",
         });
       }
     }
@@ -739,7 +778,7 @@ export async function workspaceRoutes(app: FastifyInstance) {
   // GET /api/workspaces/:id/db-sync - Pairing state + backfill backlog
   app.get<{ Params: { id: string } }>("/api/workspaces/:id/db-sync", async (request, reply) => {
     const { id } = request.params;
-    const { tierContextFor: tierCtx } = await import("../workspace/workspace-gate.js");
+    const { tierContextFor: tierCtx } = await import("../Workspace/workspace-gate.js");
     const { resolveTier, isUrlReachable } = await import("../shared/config/database.js");
     const { outboxBacklog } = await import("../shared/core/workspace-sync.js");
     const { OUTBOX_NOTICE_THRESHOLD } = await import("../shared/core/outbox.js");
@@ -753,7 +792,7 @@ export async function workspaceRoutes(app: FastifyInstance) {
     // SYNC-1: schema readiness — DISTINCT from reachability (a reachable DB
     // with a stale/partial schema answers no tenant query). Cached, so the
     // per-request cost stays one metadata query outside the cache window.
-    const { checkWorkspaceSchemaReady } = await import("../workspace/workspace-gate.js");
+    const { checkWorkspaceSchemaReady } = await import("../Workspace/workspace-gate.js");
     const schema = url ? await checkWorkspaceSchemaReady(id).catch(() => ({ ready: null as boolean | null, missing: [] as string[] })) : { ready: null as boolean | null, missing: [] as string[] };
     return {
       workspaceId: id,
@@ -801,11 +840,11 @@ export async function workspaceRoutes(app: FastifyInstance) {
           // drains (local writes keep flowing) and the outcome rides along.
           let schemaRetried: boolean | null = null;
           try {
-            const { checkWorkspaceSchemaReady, invalidateWorkspaceSchemaProbe } = await import("../workspace/workspace-gate.js");
+            const { checkWorkspaceSchemaReady, invalidateWorkspaceSchemaProbe } = await import("../Workspace/workspace-gate.js");
             const probe = await checkWorkspaceSchemaReady(id);
             if (probe.ready === false) {
-              const { provisionWorkspaceDatabase, withProvisionLock } = await import("../workspace/workspace-gate.js");
-              const { getWorkspaceRecord: getRec } = await import("../workspace/workspace-gate.js");
+              const { provisionWorkspaceDatabase, withProvisionLock } = await import("../Workspace/workspace-gate.js");
+              const { getWorkspaceRecord: getRec } = await import("../Workspace/workspace-gate.js");
               const rec = await getRec(id).catch(() => null);
               const url = rec?.databaseUrl?.trim();
               if (url) {

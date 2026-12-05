@@ -11,7 +11,7 @@
 //       'child_process', 'shell', or 'BrowserWindow'. Type-only
 //       `import type ...` is allowed (erased at compile time).
 //   (c) no file outside packages/desktop may import from packages/desktop
-//       except via desktopGate.ts or ipc-contracts.ts (Domain Facade Standard
+//       except via desktop-gate.ts or ipc-contracts.ts (Domain Facade Standard
 //       applied to the desktop domain).
 //
 // Dependency-free (node:fs / node:path / node:url only). Pre-scaffold this
@@ -165,7 +165,7 @@ for (const file of preloadFiles) {
 }
 
 // --- Rule (c): outside desktop, only the gate / contracts are importable. ---
-const GATE_FILE_RE = /(^|[/\\])(desktopGate|ipc-contracts)(\.(ts|tsx|js|jsx|mjs|cjs))?$/;
+const GATE_FILE_RE = /(^|[/\\])(desktop-gate|ipc-contracts)(\.(ts|tsx|js|jsx|mjs|cjs))?$/;
 const violationsC = [];
 const scopeRoots = [join(ROOT, "packages"), join(ROOT, "e2e")].filter((d) =>
   existsSync(d)
@@ -214,7 +214,7 @@ if (total > 0) {
   }
   if (violationsC.length > 0) {
     console.error(
-      "  (c) import past the desktop gate (use desktopGate.ts or ipc-contracts.ts):"
+      "  (c) import past the desktop gate (use desktop-gate.ts or ipc-contracts.ts):"
     );
     for (const v of violationsC)
       console.error(`    ${v.file}:${v.line} -> '${v.spec}'`);

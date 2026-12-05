@@ -457,6 +457,15 @@ describe("SEC-09 / BUG-13 · Host check, security headers, CORS tightening, text
     });
     expect(desktopLoopback.statusCode).toBe(200);
     expect(desktopLoopback.headers["access-control-allow-origin"]).toBe("http://127.0.0.1:4321");
+
+    const desktopAppOrigin = await app.inject({
+      method: "GET",
+      url: "/health",
+      remoteAddress: "127.0.0.1",
+      headers: { origin: "app://crowdos" },
+    });
+    expect(desktopAppOrigin.statusCode).toBe(200);
+    expect(desktopAppOrigin.headers["access-control-allow-origin"]).toBe("app://crowdos");
   });
 
   it("does not parse text/plain payloads as JSON", async () => {
@@ -482,5 +491,50 @@ describe("SEC-09 / BUG-13 · Host check, security headers, CORS tightening, text
       statusCode: 404,
       code: "WORKSPACE_NOT_FOUND",
     });
+  });
+
+  it("enforces admin role on GET /api/metrics", async () => {
+    const viewerRes = await app.inject({
+      method: "GET",
+      url: "/api/metrics",
+      remoteAddress: REMOTE_IP,
+      headers: { "x-api-key": viewerKey },
+    });
+    expect(viewerRes.statusCode).toBe(403);
+
+    const operatorRes = await app.inject({
+      method: "GET",
+      url: "/api/metrics",
+      remoteAddress: REMOTE_IP,
+      headers: { "x-api-key": operatorKey },
+    });
+    expect(operatorRes.statusCode).toBe(403);
+
+    const adminRes = await app.inject({
+      method: "GET",
+      url: "/api/metrics",
+      remoteAddress: REMOTE_IP,
+      headers: { "x-api-key": adminKey },
+    });
+    expect(adminRes.statusCode).toBe(200);
+  });
+
+  it("runs local-mode guard AFTER auth and PIN gates", async () => {
+    const unauthRes = await app.inject({
+      method: "GET",
+      url: "/api/providers/generation",
+      remoteAddress: REMOTE_IP,
+    });
+    expect(unauthRes.statusCode).toBe(401);
+
+    process.env.LOCAL_PIN = "9876";
+    const badPinRes = await app.inject({
+      method: "GET",
+      url: "/api/providers/generation",
+      remoteAddress: "127.0.0.1",
+      headers: { "x-pin": "0000" },
+    });
+    expect(badPinRes.statusCode).toBe(401);
+    delete process.env.LOCAL_PIN;
   });
 });

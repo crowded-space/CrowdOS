@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { localStoreDirsForTests, setLocalStoreDirForTests } from "../shared/core/local-file.js";
-import { EventBroker } from "../event-broker/event-broker-gate.js";
+import { EventBroker } from "../EventBroker/event-broker-gate.js";
 import { eventsGate, resetEventSeqFloorForTests, resetEventLogStatsForTests } from "./events-gate.js";
 import { allocateEventSeq } from "./event-local-store.js";
 import { isEphemeralEventType, shouldLogEvent } from "./event-classification.js";

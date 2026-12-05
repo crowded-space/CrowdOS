@@ -1,23 +1,5 @@
-// ─── Process-level crash guards (CrowdOS §28 state-driven, honest failure) ──
-//
-// Node's default for an unhandled promise rejection is to crash the process
-// (Node >=15). For a single-user local-first app that is the worst possible
-// outcome: an orphaned background task — a reindex tick, an outbox drain, a
-// fire-and-forget usage write — would take down the API the user is typing
-// into, mid-run, losing the in-flight conversation.
-//
-// The deliberate policy here is therefore:
-//   * LOG LOUDLY, DO NOT EXIT. Every rejection is recorded with redaction and
-//     a structured counter so it is observable rather than silent.
-//   * NEVER SWALLOW. The handler always emits; it never returns quietly.
-//   * COUNTED, NOT DEDUPED. Every rejection increments a monotonic counter that
-//     rides the structured log, so a storm is visible as a rising count rather
-//     than as N identical lines. (No time-window suppression is implemented:
-//     dropping a rejection silently is worse than a noisy log.)
-//
-// This is deliberately NOT a blanket try/catch: request paths, runtimes and
-// queue jobs keep their own error handling (which is where correctness lives).
-// These guards only cover the detached work that has no caller left to catch.
+// Process-level crash guards (§28): log loudly and count detached rejections/exceptions without exiting.
+// Request paths, runtimes, and queue jobs retain their own error handling.
 
 import { logMetric } from "./structured-log.js";
 import { redactLogPayload } from "./redact.js";
@@ -74,10 +56,7 @@ export function installProcessGuards(options: ProcessGuardOptions): void {
     }
   });
 
-  // An uncaught exception is a genuinely broken invariant (a throw outside any
-  // async context). The same policy applies: record it, keep serving. The
-  // alternative — dying silently on a user's desktop — is strictly worse than
-  // continuing with one degraded path.
+  // Record uncaught exceptions and keep serving rather than crashing the desktop process.
   process.on("uncaughtException", (err: Error) => {
     logMetric({
       stage: "process.uncaught_exception",

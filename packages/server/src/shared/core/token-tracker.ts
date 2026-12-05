@@ -1,16 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { eq, sql, sum } from "drizzle-orm";
 import { getDb, dbScopeKey, runWithDb } from "../config/database.js";
-import { forEachWorkspaceDb } from "../../workspace/workspace-gate.js";
+import { forEachWorkspaceDb } from "../../Workspace/workspace-gate.js";
 import {
   modelModules,
   tokenUsageLog,
   workspaceSettings,
 } from "../../db/schema.js";
-import type { EventBroker } from "../../event-broker/event-broker-gate.js";
-import type { AgentProfile } from "../../agents/agent-gate.js";
-import { messageGate } from "../../messages/message-gate.js";
-import { EscalationChain } from "../../agents/agent-gate.js";
+import type { EventBroker } from "../../EventBroker/event-broker-gate.js";
+import type { AgentProfile } from "../../Agents/agent-gate.js";
+import { messageGate } from "../../Messages/message-gate.js";
+import { EscalationChain } from "../../Agents/agent-gate.js";
 import { TtlCache } from "./ttl-cache.js";
 import { logMetric } from "./structured-log.js";
 
@@ -55,7 +55,7 @@ export class TokenTracker {
     // (local-first lookup); unknown stays legacy best-effort below.
     if (workspaceId === undefined) {
       try {
-        const { channelGate } = await import("../../channels/channel-gate.js");
+        const { channelGate } = await import("../../Channels/channel-gate.js");
         const ch = await channelGate.get(channelId).catch(() => null);
         workspaceId = (ch as { workspaceId?: string | null } | null)?.workspaceId ?? null;
       } catch {
@@ -65,7 +65,7 @@ export class TokenTracker {
     let isDual = false;
     if (workspaceId !== undefined && workspaceId !== null) {
       try {
-        const { tierContextFor } = await import("../../workspace/workspace-gate.js");
+        const { tierContextFor } = await import("../../Workspace/workspace-gate.js");
         const { resolveTier } = await import("../config/database.js");
         isDual = resolveTier(await tierContextFor(workspaceId)).tier === "dual";
       } catch {
@@ -239,7 +239,7 @@ export class TokenTracker {
       }
       if (resolved === undefined) {
         try {
-          const { moduleGate } = await import("../../modules/module-gate.js");
+          const { moduleGate } = await import("../../Modules/module-gate.js");
           const mod = await moduleGate.model.get(modelModuleId, ws).catch(() => null);
           const raw = (mod as { costPer1k?: number | null } | null)?.costPer1k;
           resolved = raw != null ? Number(raw) : null;

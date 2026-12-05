@@ -35,10 +35,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(workspaceRoutes);
   await app.register(categoryRoutes);
   await app.register(channelRoutes);
-  // ChannelMounts transport: mount get/set for channel/category/workspace,
-  // the jailed host-filesystem browse, and the allowed-roots listing. Without
-  // this registration every mount endpoint 404s in production while the
-  // route-integration test (which wires its own app) still passes.
+  // ChannelMounts transport: mount get/set, jailed browse, and allowed roots.
   await app.register(channelMountRoutes);
   await app.register(messageRoutes);
   await app.register(threadRoutes);
@@ -55,14 +52,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(searchRoutes);
   await app.register(observabilityRoutes);
   // Safety transport: channel/workspace fsPolicy + approval-grant management.
-  // The tool executor reads the fsPolicy rows these routes write, so the
-  // module must be mounted or those policies can never be configured (and
-  // the grants list/revoke API 404s). Same class of defect the ChannelMounts
-  // registration comment above documents.
   await app.register(safetyRoutes);
   // Browser transport: live-view state/action/open/close for the operator panel.
-  // Without this registration every browser panel endpoint 404s while the B3
-  // unit tests (which wire their own app) still pass — same defect class as the
-  // ChannelMounts comment above.
   await app.register(browserRoutes);
 }

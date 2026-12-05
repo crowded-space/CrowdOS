@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { channelMountGate } from "../channel-mounts/channel-mount-gate.js";
+import { channelMountGate } from "../ChannelMounts/channel-mount-gate.js";
 import { validatorCompiler } from "../shared/core/validation.js";
 
 const mountIdParamSchema = z.object({ id: z.string().min(1) });
@@ -146,7 +146,7 @@ export async function channelMountRoutes(app: FastifyInstance) {
       // scope only; a missing workspace still emits unscoped (legacy).
       try {
         const { globalBroker } = await import("../shared/sockets/register-socket-server.js");
-        const { channelGate } = await import("../channels/channel-gate.js");
+        const { channelGate } = await import("../Channels/channel-gate.js");
         let workspaceId: string | null = null;
         try {
           const cat = await (channelGate as any).getCategory?.(request.params.id);

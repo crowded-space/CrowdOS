@@ -1,4 +1,4 @@
-import { AgentRegistry } from "../../agents/agent-gate.js";
+import { AgentRegistry } from "../../Agents/agent-gate.js";
 import type { MentionMetadata, MentionFlag, MentionType } from "../../types/mention.types.js";
 
 export class MentionParser {

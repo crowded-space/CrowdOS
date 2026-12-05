@@ -8,8 +8,8 @@ import { setLocalStoreDirForTests } from "./local-file.js";
 import { resolveTier, isConnectionError, noteDbFailure, noteDbSuccess } from "../config/database.js";
 import { env } from "../config/env.js";
 
-vi.mock("../../workspace/workspace-gate.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../workspace/workspace-gate.js")>();
+vi.mock("../../Workspace/workspace-gate.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../Workspace/workspace-gate.js")>();
   const records = new Map<string, any>();
   const fakeDb = {
     query: {
@@ -55,12 +55,12 @@ import {
 } from "./workspace-sync.js";
 import { appendOutbox, readOutbox } from "./outbox.js";
 import { dualWrite } from "../config/database.js";
-import { localCreateCategory } from "../../channels/channel-local-store.js";
+import { localCreateCategory } from "../../Channels/channel-local-store.js";
 
 let dir: string;
 
 async function seedRecord(id: string, fields: Record<string, unknown> = {}) {
-  const gate = await import("../../workspace/workspace-gate.js") as any;
+  const gate = await import("../../Workspace/workspace-gate.js") as any;
   await gate.saveWorkspaceRecord({
     id,
     name: id,

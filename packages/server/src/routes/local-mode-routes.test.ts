@@ -10,13 +10,13 @@ import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
 import { setupErrorHandler } from "../shared/core/errors.js";
 import { validatorCompiler } from "../shared/core/validation.js";
 import { registerLocalModeGuard } from "../shared/core/local-mode-guard.js";
-import { approvalGate } from "../approvals/approval-gate.js";
-import { runsGate } from "../runs/runs-gate.js";
-import { skillsGate } from "../skills/skills-gate.js";
-import { toolsGate } from "../tools/tools-gate.js";
-import { artifactsGate } from "../artifacts/artifacts-gate.js";
-import { agentGate } from "../agents/agent-gate.js";
-import { channelGate } from "../channels/channel-gate.js";
+import { approvalGate } from "../Approvals/approval-gate.js";
+import { runsGate } from "../Runs/runs-gate.js";
+import { skillsGate } from "../Skills/skills-gate.js";
+import { toolsGate } from "../Tools/tools-gate.js";
+import { artifactsGate } from "../Artifacts/artifacts-gate.js";
+import { agentGate } from "../Agents/agent-gate.js";
+import { channelGate } from "../Channels/channel-gate.js";
 
 import { approvalsRoutes } from "./approvals.js";
 import { runsRoutes } from "./runs.js";
@@ -417,5 +417,41 @@ describe("BUG-06/13/19: Fastify Zod validation & workspace ownership checks", ()
     expect(
       (await app.inject({ method: "GET", url: "/api/runs/run-a/artifacts", headers: { "x-workspace-id": "ws-b" } })).statusCode,
     ).toBe(403);
+
+    // Approvals workspace ownership on GET /api/approvals and GET /api/approvals/:id
+    vi.spyOn(approvalGate, "getById").mockResolvedValue({
+      id: "ap-a",
+      runId: "run-a",
+      status: "pending",
+    } as any);
+    expect(
+      (await app.inject({ method: "GET", url: "/api/approvals?runId=run-a", headers: { "x-workspace-id": "ws-b" } })).statusCode,
+    ).toBe(403);
+    expect(
+      (await app.inject({ method: "GET", url: "/api/approvals/ap-a", headers: { "x-workspace-id": "ws-b" } })).statusCode,
+    ).toBe(403);
+  });
+
+  it("PATCH /api/workspaces/:id returns 404 for unknown workspace ID", async () => {
+    const { workspaceRoutes } = await import("./workspace.js");
+    const wsApp = Fastify();
+    wsApp.setValidatorCompiler(validatorCompiler);
+    setupErrorHandler(wsApp);
+    wsApp.decorateRequest("db", null);
+    wsApp.decorateRequest("workspaceId", null);
+    await wsApp.register(workspaceRoutes);
+    await wsApp.ready();
+
+    try {
+      const res = await wsApp.inject({
+        method: "PATCH",
+        url: "/api/workspaces/no-such-workspace",
+        payload: { name: "Ghost" },
+      });
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toMatchObject({ error: "Workspace not found" });
+    } finally {
+      await wsApp.close();
+    }
   });
 });

@@ -3,7 +3,7 @@ import type { SQL } from "drizzle-orm";
 
 import { getDb, isDatabaseConfigured } from "../config/database.js";
 import { messages } from "../../db/schema.js";
-import { localAllocateSequence } from "../../messages/message-local-store.js";
+import { localAllocateSequence } from "../../Messages/message-local-store.js";
 
 /** Anything that can run raw SQL: the pool-backed db or a transaction client. */
 export interface SequenceSqlClient {

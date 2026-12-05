@@ -1,21 +1,7 @@
-// ─── Ephemeral vs durable event classification (§29) ───────────────────
-// Which broker events earn a line in the local event log, and which are
-// deliberately dropped.
-//
-// The retired `durable_events` path classified exactly one key as ephemeral:
-//   const EPHEMERAL_EVENTS = new Set(["message:stream"]);
-//   if (DURABLE_EVENTS_ENABLED && !EPHEMERAL_EVENTS.has(event.type)) { ...insert... }
-// (pre-D6 `shared/sockets/register-socket-server.ts`). That single-key set is
-// preserved verbatim below: it is the same rule the old PG log applied, minus
-// the PG leg. `message:stream` is one event per token chunk per agent, so it is
-// high-frequency, worthless to replay (the final `message:new` carries the same
-// text), and would dominate the log's size within minutes.
-//
-// Everything else that carries a channelId is durable — including the
-// `runtime:snapshot` / `workspace:*` shapes, which have no channelId and are
-// therefore never logged at all (see `resolveEventChannelId`).
+// Ephemeral vs durable event classification (§29).
+// message:stream is ephemeral; all other channel-scoped events are durable.
 
-import type { BrokerEventType } from "../event-broker/event-broker-gate.js";
+import type { BrokerEventType } from "../EventBroker/event-broker-gate.js";
 
 /** High-frequency, replay-worthless keys. Never written to the event log. */
 export const EPHEMERAL_EVENT_TYPES: ReadonlySet<string> = new Set<string>(["message:stream"]);
@@ -25,14 +11,7 @@ export function isEphemeralEventType(type: string): boolean {
   return EPHEMERAL_EVENT_TYPES.has(type);
 }
 
-/**
- * Resolve the channel an event belongs to.
- *
- * Mirrors the retired dual-write rule exactly: the top-level `channelId` wins,
- * and the payload's `channelId` is the fallback for producers that only tag the
- * payload. Returns null when neither carries one — those events (global
- * snapshots, workspace-scoped syncs) are not channel history and are skipped.
- */
+/** Resolve channelId from top-level event or payload; returns null if neither carries one. */
 export function resolveEventChannelId(event: { channelId?: string; payload?: unknown }): string | null {
   const top = typeof event.channelId === "string" ? event.channelId.trim() : "";
   if (top) return top;
@@ -53,11 +32,7 @@ export function resolveEventAgentId(payload: unknown): string | null {
   return typeof agentId === "string" && agentId.trim() ? agentId.trim() : null;
 }
 
-/**
- * Decide whether one broker event should be appended to the channel log.
- * Pure and side-effect free so the classification is unit-testable and the
- * emit hook stays a thin branch.
- */
+/** Pure predicate: true when a broker event should be appended to the channel log. */
 export function shouldLogEvent(event: {
   type: BrokerEventType;
   channelId?: string;

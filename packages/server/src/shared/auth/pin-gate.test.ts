@@ -28,7 +28,7 @@ import {
 import {
   saveWorkspaceRecord,
   setRegistryFilePathForTests,
-} from "../../workspace/workspace-registry.js";
+} from "../../Workspace/workspace-registry.js";
 
 // ponytail: the implementation reads PINs from workspaces.json (registry is
 // the source of truth); seed there, not the legacy workspaces table.

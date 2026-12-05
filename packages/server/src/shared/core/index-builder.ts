@@ -1,7 +1,7 @@
 import { eq, and, gt, sql } from "drizzle-orm";
 import { getDb, isDatabaseConfigured, resolveTier } from "../config/database.js";
 import { channelIndex, agents, channels, messages } from "../../db/schema.js";
-import type { EventBroker } from "../../event-broker/event-broker-gate.js";
+import type { EventBroker } from "../../EventBroker/event-broker-gate.js";
 import { LibrarianRuntime, deltaIndexEnabled } from "./librarian-runtime.js";
 
 const librarianRuntime = new LibrarianRuntime();

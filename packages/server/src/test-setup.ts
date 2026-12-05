@@ -287,7 +287,7 @@ vi.mock("./shared/config/database.js", async (importOriginal) => {
   };
 });
 
-vi.mock("./channels/channel-gate.js", async (importOriginal) => {
+vi.mock("./Channels/channel-gate.js", async (importOriginal) => {
   if (process.env.__SOCKET_FAKE_DB__ !== "1") {
     return await importOriginal<Record<string, unknown>>();
   }

@@ -1,13 +1,8 @@
-// ─── Local-Mode HTTP Guard (dual-boot honesty) ─────────────────────────
-// Entities with no local tier (module/skill/provider catalogs, global
-// settings/budget singletons) fail honestly in local mode instead of raw
-// 500s: list-GETs degrade to empty shapes the client fan-out needs, writes
-// (and other reads) answer 501/503 with a Connect-DB suggestion.
-// ponytail: one prefix table, not per-route edits; threads/search/safety/
-// studio stay untouched (documented pending, advanced surfaces only).
+// PG-only surfaces degrade honestly in local tier (list-GETs -> empty shapes; others -> 501).
+// One prefix table; threads/search/safety/studio stay untouched.
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { tierContextFor } from "../../workspace/workspace-gate.js";
+import { tierContextFor } from "../../Workspace/workspace-gate.js";
 import { resolveTier } from "../config/database.js";
 
 const CONNECT_DB_SUGGESTION =
@@ -57,28 +52,35 @@ export function localModeNotImplemented(what: string): { statusCode: 501; error:
 }
 
 /**
- * Fastify hook: PG-only surfaces degrade honestly in local tier.
- * List-GETs with known empty shapes return 200-empty (client fan-out needs
- * them); everything else guarded answers 501 with the Connect-DB suggestion.
+ * Hook handler: PG-only surfaces degrade honestly in local tier.
+ * Must run AFTER auth/PIN gates so unauthenticated callers never bypass 401.
  */
-export async function registerLocalModeGuard(app: FastifyInstance): Promise<void> {
-  app.addHook("onRequest", async (request: FastifyRequest & { workspaceId?: string }, reply: any) => {
-    const url = String((request as any).url || "").split("?")[0];
-    if (!isPgOnlyPath(url)) return;
-    const wsIdHeader = request.headers["x-workspace-id"];
-    const headerWsId = Array.isArray(wsIdHeader) ? wsIdHeader[0] : wsIdHeader;
-    const workspaceId =
-      (request as any).workspaceId || (typeof headerWsId === "string" && headerWsId.trim()) || null;
-    const ctx = await tierContextFor(workspaceId).catch(() => null);
-    const { tier } = resolveTier(ctx ?? {});
-    if (tier !== "local") return;
-    if (request.method === "GET") {
-      const shape = emptyShape(url);
-      if (shape) {
-        reply.header("x-local-mode", "degraded-empty");
-        return reply.send(shape.body);
-      }
+export async function localModeGuardHook(
+  request: FastifyRequest & { workspaceId?: string },
+  reply: any,
+): Promise<void> {
+  const url = String((request as any).url || "").split("?")[0];
+  if (!isPgOnlyPath(url)) return;
+  const wsIdHeader = request.headers["x-workspace-id"];
+  const headerWsId = Array.isArray(wsIdHeader) ? wsIdHeader[0] : wsIdHeader;
+  const workspaceId =
+    (request as any).workspaceId || (typeof headerWsId === "string" && headerWsId.trim()) || null;
+  const ctx = await tierContextFor(workspaceId).catch(() => null);
+  const { tier } = resolveTier(ctx ?? {});
+  if (tier !== "local" || reply.sent) return;
+  if (request.method === "GET") {
+    const shape = emptyShape(url);
+    if (shape) {
+      reply.header("x-local-mode", "degraded-empty");
+      await reply.send(shape.body);
+      return;
     }
-    return reply.status(501).send(localModeNotImplemented(`${request.method} ${url}`));
+  }
+  await reply.status(501).send(localModeNotImplemented(`${request.method} ${url}`));
+}
+
+export async function registerLocalModeGuard(app: FastifyInstance): Promise<void> {
+  app.addHook("preParsing", async (request: FastifyRequest & { workspaceId?: string }, reply: any) => {
+    await localModeGuardHook(request, reply);
   });
 }

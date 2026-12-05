@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { ToolExecutor } from "../../tools/tool-executor.js";
-import { canTransition } from "../../runs/run-state-machine.js";
-import { observabilityGate } from "../../observability/observability-gate.js";
-import { queueGate } from "../../queue/queue-gate.js";
-import { ProviderTimeoutError, ProviderAbortError } from "../../runtime/providers/provider-errors.js";
+import { ToolExecutor } from "../../Tools/tool-executor.js";
+import { canTransition } from "../../Runs/run-state-machine.js";
+import { observabilityGate } from "../../Observability/observability-gate.js";
+import { queueGate } from "../../Queue/queue-gate.js";
+import { ProviderTimeoutError, ProviderAbortError } from "../../Runtime/providers/provider-errors.js";
 
 /**
  * TST-5: Failure-mode automation — Goal 25 scenarios
@@ -55,7 +55,7 @@ describe("TST-5 failure modes — Goal 25", () => {
 
   describe("invalid tool call", () => {
     it("detects unknown tool, fails safely, never mutates state", async () => {
-      const { toolRegistry } = await import("../../tools/tool-registry.js");
+      const { toolRegistry } = await import("../../Tools/tool-registry.js");
       const def = toolRegistry.get("unknown_tool_xyz");
       expect(def).toBeUndefined();
       // Simulate ToolExecutor path for unknown tool: would return success:false without DB

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { queueGate } from "../queue/queue-gate.js";
+import { queueGate } from "../Queue/queue-gate.js";
 
 const failedJobsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(100),

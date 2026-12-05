@@ -6,10 +6,10 @@ import os from "node:os";
 import { z } from "zod";
 import { env } from "../config/env.js";
 
-import { EventBroker } from "../../event-broker/event-broker-gate.js";
-import { getSharedBroker, setSharedBroker } from "../../event-broker/event-broker-gate.js";
+import { EventBroker } from "../../EventBroker/event-broker-gate.js";
+import { getSharedBroker, setSharedBroker } from "../../EventBroker/event-broker-gate.js";
 import { MentionParser } from "../core/mention-parser.js";
-import { channelGate } from "../../channels/channel-gate.js";
+import { channelGate } from "../../Channels/channel-gate.js";
 import { browserGate } from "../../Browser/browser-gate.js";
 import {
   appendSystemWarning,
@@ -27,8 +27,8 @@ import {
   isWorkspaceRoom,
   parseChannelRoom,
 } from "./room-keys.js";
-import { runtimeGate } from "../../runtime/runtime-gate.js";
-import { composerModeToRuntime, runtimeTypeFromString } from "../../runtime/types.js";
+import { runtimeGate } from "../../Runtime/runtime-gate.js";
+import { composerModeToRuntime, runtimeTypeFromString } from "../../Runtime/types.js";
 import { IndexBuilder } from "../core/index-builder.js";
 import { getDb } from "../config/database.js";
 import { startHeartbeatSystem } from "../core/agent-heartbeat.js";
@@ -39,10 +39,10 @@ import type {
   SocketServerToClientEvents,
   EventEnvelope,
   BrokerEventType,
-} from "../../event-broker/event-broker-gate.js";
-import type { AgentProfile } from "../../agents/agent-gate.js";
+} from "../../EventBroker/event-broker-gate.js";
+import type { AgentProfile } from "../../Agents/agent-gate.js";
 import { logMetric, logWarn } from "../core/structured-log.js";
-import { queueGate } from "../../queue/queue-gate.js";
+import { queueGate } from "../../Queue/queue-gate.js";
 import { activeRuns, beginRun, cancelTargets, endRun, runKey, DuplicateRunError } from "../core/active-runs.js";
 
 const mentionParser = new MentionParser();
@@ -210,8 +210,8 @@ async function emitRuntimeSnapshot(target: any): Promise<void> {
     // with zero record URLs this is pure local. Local files are always read
     // (dual-write keeps them mirroring PG), so the snapshot never depends on
     // a database being up.
-    const { listWorkspaceRecords } = await import("../../workspace/workspace-gate.js");
-    const { agentGate } = await import("../../agents/agent-gate.js");
+    const { listWorkspaceRecords } = await import("../../Workspace/workspace-gate.js");
+    const { agentGate } = await import("../../Agents/agent-gate.js");
     const records = await listWorkspaceRecords().catch(() => []);
     const roster = await agentGate.listLocalAgents({}).catch(() => []);
     if (!records.some((w: any) => w.databaseUrl?.trim())) {
@@ -252,7 +252,7 @@ async function emitRuntimeSnapshot(target: any): Promise<void> {
     for (const rec of records) {
       if (!(rec as any).databaseUrl?.trim()) continue;
       try {
-        const { getWorkspaceDb } = await import("../../workspace/workspace-gate.js");
+        const { getWorkspaceDb } = await import("../../Workspace/workspace-gate.js");
         const { db } = await getWorkspaceDb(rec.id);
         const [wss, ags, ovs] = await Promise.all([
           db.query.workspaces.findMany({
@@ -383,7 +383,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
         if (allowedOriginSet.has(origin)) { cb(null, true); return; }
         if (
           process.env.DESKTOP_MODE === "1" &&
-          (origin === "null" || /^http:\/\/127\.0\.0\.1(?::\d+)?$/.test(origin))
+          (origin === "null" || origin === "app://crowdos" || /^http:\/\/127\.0\.0\.1(?::\d+)?$/.test(origin))
         ) {
           cb(null, true);
           return;
@@ -492,14 +492,12 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
     } else if (payloadWorkspaceId) {
       io.to(workspaceRoom(payloadWorkspaceId)).emit(event.type, envelope as never);
     } else {
-      // Global events (workspace:sync, runtime:snapshot, budget, escalation) fan
-      // out to every live workspace room; empty rooms disappear from the adapter
-      // automatically when their last member disconnects.
-      for (const room of io.sockets.adapter.rooms.keys()) {
-        if (isWorkspaceRoom(room)) io.to(room).emit(event.type, envelope as never);
-      }
-      // For fully global fallback, also emit but limited: only if CLIENT_ORIGIN is localhost (dev)
-      if (allowedOrigins.includes("*") || allowedOrigins.some((o) => o.includes("localhost"))) {
+      const wsRooms = Array.from(io.sockets.adapter.rooms.keys()).filter((room) => isWorkspaceRoom(room));
+      if (wsRooms.length > 0) {
+        for (const room of wsRooms) {
+          io.to(room).emit(event.type, envelope as never);
+        }
+      } else if (allowedOrigins.includes("*") || allowedOrigins.some((o) => o.includes("localhost"))) {
         io.emit(event.type, envelope as never);
       }
     }
@@ -693,7 +691,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
     const canJoinWorkspaceRoom = async (wid: string): Promise<boolean> => {
       try {
         // C3 local-first: registry first (works without DATABASE_URL), DB second.
-        const { getWorkspaceRecord } = await import("../../workspace/workspace-gate.js");
+        const { getWorkspaceRecord } = await import("../../Workspace/workspace-gate.js");
         if (await getWorkspaceRecord(wid).catch(() => null)) return true;
         const ws = await getDb().query.workspaces.findFirst({ where: eq(workspaces.id, wid) });
         return Boolean(ws);
@@ -852,6 +850,13 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
     // executor binds row ids onto the signals), so Stop on a jobs card can
     // never kill unrelated runs sharing the channel.
     socket.on("user:cancel", async (payload: unknown, ack?: unknown) => {
+      if (identity.mode === "apikey") {
+        const rank: Record<string, number> = { viewer: 1, operator: 2, admin: 3 };
+        if ((rank[identity.role ?? "viewer"] ?? 0) < 2) {
+          deny("forbidden", "Requires operator role.");
+          return;
+        }
+      }
       const parsed = parsePayload(userCancelSchema, payload, "user:cancel", ack);
       if (!parsed.ok) return;
       const { channelId, agentId, runId } = parsed.data;
@@ -887,8 +892,14 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
     });
 
     socket.on("user:message", async (payload: unknown, ack?: unknown) => {
-      // SEC-5 fold-in: token-bucket throttle on user-content-producing events.
-      // Over-limit sends are dropped with a rate_limited error envelope.
+      if (identity.mode === "apikey") {
+        const rank: Record<string, number> = { viewer: 1, operator: 2, admin: 3 };
+        if ((rank[identity.role ?? "viewer"] ?? 0) < 2) {
+          deny("forbidden", "Requires operator role.");
+          return;
+        }
+      }
+      // SEC-5: token-bucket throttle on user-content-producing events.
       if (!messageLimiter.consume(socket.id)) {
         deny("rate_limited", "Message rate limit exceeded.");
         return;
@@ -1023,7 +1034,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
       try {
         await runWithSocketWorkspace(async () => {
           const socketWsId = socketWorkspace();
-          const { runsGate } = await import("../../runs/runs-gate.js");
+          const { runsGate } = await import("../../Runs/runs-gate.js");
           const existing = await runsGate.getById(runId, socketWsId);
           if (existing && (existing.workspaceId ?? DEFAULT_WORKSPACE_SCOPE) !== socketWsId) {
             socket.emit("error" as any, { code: "forbidden", message: "Run belongs to another workspace" });
@@ -1073,7 +1084,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
             }
             socket.emit("run:resume:ok" as any, { runId: run.id, status: run.status, resumeFrom: checkpoint, delivery, ...(deliveryDetail ? { deliveryDetail } : {}) });
           } else {
-            const { agentGate } = await import("../../agents/agent-gate.js");
+            const { agentGate } = await import("../../Agents/agent-gate.js");
             // Shared instance: runtime emits fan out + persist via the bridge above.
             const broker = globalBroker ?? getSharedBroker();
             if (!broker) {
@@ -1136,7 +1147,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
       try {
         await runWithSocketWorkspace(async () => {
           const socketWsId = socketWorkspace();
-          const { runsGate } = await import("../../runs/runs-gate.js");
+          const { runsGate } = await import("../../Runs/runs-gate.js");
           const run = await runsGate.getById(runId, socketWsId);
           if (!run) {
             socket.emit("error" as any, { code: "not_found", message: `run ${runId} not found` });
@@ -1175,7 +1186,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
       try {
         await runWithSocketWorkspace(async () => {
           const socketWsId = socketWorkspace();
-          const { runsGate } = await import("../../runs/runs-gate.js");
+          const { runsGate } = await import("../../Runs/runs-gate.js");
           const run = await runsGate.getById(runId, socketWsId);
           if (!run) {
             socket.emit("error" as any, { code: "not_found", message: `run ${runId} not found` });
@@ -1222,11 +1233,19 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
         // split-DB deployments decide/list the right database.
         await runWithSocketWorkspace(async () => {
           const socketWsId = socketWorkspace();
-          const { approvalGate, emitDecided } = await import("../../approvals/approval-gate.js");
+          const { approvalGate, emitDecided } = await import("../../Approvals/approval-gate.js");
           const existing = await approvalGate.getById(approvalId);
           if (!existing) {
             socket.emit("error" as any, { code: "not_found", message: `approval ${approvalId} not found` });
             return;
+          }
+          if (socketWsId) {
+            const { runsGate } = await import("../../Runs/runs-gate.js");
+            const ownerRun = await runsGate.getById(existing.runId, socketWsId);
+            if (ownerRun && ownerRun.workspaceId && ownerRun.workspaceId !== socketWsId) {
+              socket.emit("error" as any, { code: "forbidden", message: "cross_workspace_denied" });
+              return;
+            }
           }
           if (existing.status !== "pending") {
             socket.emit("error" as any, { code: "already_decided", message: `approval already ${existing.status}` });
@@ -1241,7 +1260,7 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
           // Emit approval.decided for timeline observers
           let channelIdForRun: string | undefined;
           try {
-            const { runsGate } = await import("../../runs/runs-gate.js");
+            const { runsGate } = await import("../../Runs/runs-gate.js");
             const run = await runsGate.getById(updated.runId, socketWsId);
             channelIdForRun = run?.channelId;
             emitDecided(broker, {
@@ -1257,11 +1276,11 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
           } catch {}
           // APR-1: ensure run resumes even if no live poller (orphaned). Poller also transitions, so idempotent.
           try {
-            const { runsGate } = await import("../../runs/runs-gate.js");
+            const { runsGate } = await import("../../Runs/runs-gate.js");
             const run = await runsGate.getById(updated.runId, socketWsId);
             if (run?.status === "waiting_for_approval") {
               // XD-009: funnel through stateGate for the status emit.
-              const { stateGate } = await import("../../state/state-gate.js");
+              const { stateGate } = await import("../../State/state-gate.js");
               await stateGate.applyRunTransition({ runId: updated.runId, to: "running", reason: `approval_${decision}`, broker: globalBroker, workspaceId: (run as any)?.workspaceId ?? (socket.data as any)?.workspaceId ?? null });
             }
           } catch {}
@@ -1287,7 +1306,16 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
       try {
         // AP-009: same workspace scope as approval:decide above.
         await runWithSocketWorkspace(async () => {
-          const { approvalGate } = await import("../../approvals/approval-gate.js");
+          const socketWsId = socketWorkspace();
+          if (socketWsId) {
+            const { runsGate } = await import("../../Runs/runs-gate.js");
+            const ownerRun = await runsGate.getById(runId, socketWsId);
+            if (ownerRun && ownerRun.workspaceId && ownerRun.workspaceId !== socketWsId) {
+              socket.emit("error" as any, { code: "forbidden", message: "cross_workspace_denied" });
+              return;
+            }
+          }
+          const { approvalGate } = await import("../../Approvals/approval-gate.js");
           const rows = await approvalGate.listByRun(runId);
           socket.emit("approval:list:result" as any, { runId, approvals: rows });
         });

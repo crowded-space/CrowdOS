@@ -5,8 +5,8 @@ import {
   getChannelMessagesPage,
   parseBeforeCursor,
   MalformedCursorError
-} from "../messages/message-gate.js";
-import type { GetMessagesParams, GetMessagesQuery } from "../messages/message-gate.js";
+} from "../Messages/message-gate.js";
+import type { GetMessagesParams, GetMessagesQuery } from "../Messages/message-gate.js";
 
 export async function messageRoutes(app: FastifyInstance) {
   // GET /api/channels/:channelId/messages
@@ -30,7 +30,7 @@ export async function messageRoutes(app: FastifyInstance) {
         // workspace owns the channel before serving history.
         const callerWs = (request as any).workspaceId ?? null;
         if (callerWs) {
-          const { channelGate } = await import("../channels/channel-gate.js");
+          const { channelGate } = await import("../Channels/channel-gate.js");
           const ch = await channelGate.get(channelId, (request as any).db).catch(() => null);
           const ownerWs = (ch as unknown as Record<string, unknown> | null)?.workspaceId as string | null ?? null;
           if (ch && ownerWs && ownerWs !== callerWs) {

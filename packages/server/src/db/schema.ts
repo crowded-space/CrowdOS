@@ -19,7 +19,7 @@ import {
 import type { MentionMetadata } from "../types/mention.types.js";
 import type { SubtaskDefinition } from "../types/task.types.js";
 import type { InstructionPatch, PermissionPatch } from "../types/runtime.types.js";
-import type { StructuredToolCall } from "../messages/message-gate.js";
+import type { StructuredToolCall } from "../Messages/message-gate.js";
 
 export const runtimeOverrideTypeEnum = pgEnum("runtime_override_type", ["runtime_patch", "temp_permission", "context_inject"]);
 export const runtimeStatusEnum = pgEnum("runtime_status", ["idle", "working", "paused", "offline"]);
@@ -512,7 +512,7 @@ export const workspaceSettings = pgTable("workspace_settings", {
 
 // â”€â”€â”€ Workspace Sandbox Runtime Tables â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-import type { WorkspacePermissions, RuntimeConstraints, FilesystemPermissions } from "../workspace/workspace-gate.js";
+import type { WorkspacePermissions, RuntimeConstraints, FilesystemPermissions } from "../Workspace/workspace-gate.js";
 
 export const workspaces = pgTable("workspaces", {
   id: text("id").primaryKey(),

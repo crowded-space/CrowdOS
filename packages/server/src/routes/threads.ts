@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { threadGate, type threadCallContext } from "../threads/thread-gate.js";
-import { messageGate } from "../messages/message-gate.js";
+import { threadGate, type threadCallContext } from "../Threads/thread-gate.js";
+import { messageGate } from "../Messages/message-gate.js";
 import { authGate } from "../shared/auth/auth-gate.js";
 import { MentionParser } from "../shared/core/mention-parser.js";
 
@@ -153,15 +153,14 @@ export async function threadRoutes(app: FastifyInstance) {
       return reply.status(409).send({ error: "Conflict", message: `Thread is ${thread.status}; new messages are not accepted` });
     }
     const content = request.body.content;
-    const mentions = await mentionParser.parseMentions(content);
-    const authorId = request.body.authorId ?? "local-user";
+    const mentions = await mentionParser.parseMentions(content, context?.workspaceId);
+    const authorId = (request as any).identity
+      ? ((request as any).userId as string)
+      : (request.body.authorId ?? "local-user");
     const authorName = request.body.authorName ?? "User";
     // Advisory display tag rides in metadata (no schema change); defaults to Human.
     const rawTag = request.body.authorTag;
     const authorTag = typeof rawTag === "string" && rawTag.trim() ? rawTag.trim().slice(0, 24) : "Human";
-    // XD-008: single-emit ownership. The broker goes INTO append so the
-    // domain emits exactly once; the old manual route emit is deleted (it
-    // would double-deliver the moment append ever gained a broker).
     let broker: any = null;
     try {
       const { globalBroker } = await import("../shared/sockets/register-socket-server.js");
@@ -172,6 +171,7 @@ export async function threadRoutes(app: FastifyInstance) {
       {
         channelId: thread.channelId,
         threadId: thread.id,
+        workspaceId: context?.workspaceId ?? undefined,
         authorId,
         authorName,
         authorLevel: "stakeholder",

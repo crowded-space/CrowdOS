@@ -1,6 +1,6 @@
 ﻿import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { toolsGate, UNIVERSAL_TOOL_IDS } from "../tools/tools-gate.js";
+import { toolsGate, UNIVERSAL_TOOL_IDS } from "../Tools/tools-gate.js";
 import { authGate } from "../shared/auth/auth-gate.js";
 import { maybeSend304 } from "../shared/core/http-cache.js";
 import { validatorCompiler } from "../shared/core/validation.js";

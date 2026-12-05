@@ -8,11 +8,11 @@ import {
   compressedSummaries,
   categories,
 } from "../../db/schema.js";
-import type { EventBroker } from "../../event-broker/event-broker-gate.js";
-import type { AgentProfile } from "../../agents/agent-gate.js";
-import { agentGate } from "../../agents/agent-gate.js";
-import { moduleGate } from "../../modules/module-gate.js";
-import { messageGate } from "../../messages/message-gate.js";
+import type { EventBroker } from "../../EventBroker/event-broker-gate.js";
+import type { AgentProfile } from "../../Agents/agent-gate.js";
+import { agentGate } from "../../Agents/agent-gate.js";
+import { moduleGate } from "../../Modules/module-gate.js";
+import { messageGate } from "../../Messages/message-gate.js";
 import { TokenTracker } from "./token-tracker.js";
 import { LoopArbiter } from "./loop-arbiter.js";
 import { compileGoogleEndpoint, isGemmaModel, parseGemmaThoughts } from "./google-model-helpers.js";
@@ -130,28 +130,32 @@ Available commands:
     broker.emit("message:stream", { channelId, agentId: librarianAgent.id, chunk: replyContent }, { channelId });
 
     setTimeout(async () => {
-      // Messages owns the table: sequence + insert + emit live in messageGate.append.
-      const repMsg = await messageGate.append(
-        {
-          channelId,
-          authorId: librarianAgent.id,
-          authorName: librarianAgent.name,
-          authorLevel: librarianAgent.authorityLevel,
-          authorType: "agent",
-          content: replyContent,
-        },
-        { broker }
-      );
+      try {
+        // Messages owns the table: sequence + insert + emit live in messageGate.append.
+        const repMsg = await messageGate.append(
+          {
+            channelId,
+            authorId: librarianAgent.id,
+            authorName: librarianAgent.name,
+            authorLevel: librarianAgent.authorityLevel,
+            authorType: "agent",
+            content: replyContent,
+          },
+          { broker }
+        );
 
-      // Token Tracking & Loop Check
-      const promptTokens = Math.ceil(userMsgContent.length / 4);
-      const completionTokens = Math.ceil(repMsg.content.length / 4);
-      const budgetExceeded = await TokenTracker.trackUsage(broker, librarianAgent, channelId, librarianAgent.modelModuleId, promptTokens, completionTokens);
-      if (!budgetExceeded) {
-        await LoopArbiter.checkLoop(broker, librarianAgent, channelId, repMsg.content);
+        // Token Tracking & Loop Check
+        const promptTokens = Math.ceil(userMsgContent.length / 4);
+        const completionTokens = Math.ceil(repMsg.content.length / 4);
+        const budgetExceeded = await TokenTracker.trackUsage(broker, librarianAgent, channelId, librarianAgent.modelModuleId, promptTokens, completionTokens);
+        if (!budgetExceeded) {
+          await LoopArbiter.checkLoop(broker, librarianAgent, channelId, repMsg.content);
+        }
+      } catch (err) {
+        console.warn("[Librarian] delayed response failed:", err);
+      } finally {
+        await agentGate.setStatus(librarianAgent.id, "idle", { broker }).catch(() => {});
       }
-
-      await agentGate.setStatus(librarianAgent.id, "idle", { broker });
     }, streamDelay);
   }
 

@@ -1,5 +1,5 @@
-import type { EventBroker } from "../../event-broker/event-broker-gate.js";
-import { startMemorySweeper } from "../../memories/memories-gate.js";
+import type { EventBroker } from "../../EventBroker/event-broker-gate.js";
+import { startMemorySweeper } from "../../Memories/memories-gate.js";
 
 /**
  * Agent heartbeat + orphan recovery (P0-4).
@@ -34,13 +34,13 @@ export function markAgentIdle(agentId: string): void {
 export async function touchWorkingAgents(): Promise<void> {
   if (locallyWorkingAgents.size === 0) return;
   // Agents owns runtime_states writes; Shared keeps only the in-mem lease.
-  const { agentGate } = await import("../../agents/agent-gate.js");
+  const { agentGate } = await import("../../Agents/agent-gate.js");
   await agentGate.touchHeartbeat([...locallyWorkingAgents]);
 }
 
 export async function sweepOrphans(broker: EventBroker): Promise<void> {
   // Agents owns the orphan sweep; Shared passes the live-lease check.
-  const { agentGate } = await import("../../agents/agent-gate.js");
+  const { agentGate } = await import("../../Agents/agent-gate.js");
   await agentGate.sweepOrphans(broker, { isLive: (id) => locallyWorkingAgents.has(id) });
 }
 

@@ -6,7 +6,7 @@
  * are logged and skipped, never written.
  * Usage: npm run db:backfill-embeddings --workspace @crowdspace/server
  */
-import { closeDatabaseConnection, getSqlClient } from "../src/Shared/config/database.ts";
+import { closeDatabaseConnection, getSqlClient } from "../src/shared/config/database.ts";
 
 // Pinned by migration 0012; a dimensions change needs a new migration.
 const DIMS = 1536;
@@ -34,14 +34,17 @@ async function main(): Promise<void> {
   let embedded = 0;
   let skipped = 0;
   let mismatched = 0;
+  let lastId = "";
 
   for (;;) {
     const rows = (await sql`
       SELECT id, embedding FROM agent_memory_notes
-      WHERE embedding IS NOT NULL AND embedding_vec IS NULL
+      WHERE embedding IS NOT NULL AND embedding_vec IS NULL AND id > ${lastId}
+      ORDER BY id ASC
       LIMIT ${BATCH}
     `) as unknown as BackfillRow[];
     if (rows.length === 0) break;
+    lastId = rows[rows.length - 1].id;
 
     for (const row of rows) {
       const vec = parseVec(row.embedding);

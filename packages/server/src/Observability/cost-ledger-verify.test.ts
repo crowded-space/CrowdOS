@@ -63,7 +63,7 @@ vi.mock("../shared/config/database.js", () => ({
   },
 }));
 
-vi.mock("../modules/module-gate.js", () => ({
+vi.mock("../Modules/module-gate.js", () => ({
   moduleGate: { model: { list: async () => [] } },
 }));
 

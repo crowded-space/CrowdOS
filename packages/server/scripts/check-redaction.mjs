@@ -22,12 +22,12 @@ const REDACTOR_RE = /\b(?:redactSecrets|redactLogPayload|redactApiKeyFields|stri
 //             (up to the next "\n}") are skipped
 const ALLOWLIST = [
   {
-    file: "Shared/auth/apiKeyService.ts",
+    file: "shared/auth/api-key-service.ts",
     block: "export async function seedBootstrapAdminKey",
     reason: "SEC-1 one-time bootstrap admin key emission to stdout is intentionally raw",
   },
   {
-    file: "runtime/runtime-executor.ts",
+    file: "Runtime/runtime-executor.ts",
     marker: "Failed to record token usage:",
     reason: "logs only an error object; message text mentions token usage bookkeeping",
   },

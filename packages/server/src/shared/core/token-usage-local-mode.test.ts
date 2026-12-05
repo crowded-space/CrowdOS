@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { setLocalStoreDirForTests } from "./local-file.js";
 
-vi.mock("../../agents/agent-gate.js", () => ({
+vi.mock("../../Agents/agent-gate.js", () => ({
   EscalationChain: { escalate: async () => {} },
 }));
 
@@ -17,8 +17,8 @@ vi.mock("./sequence-number.js", () => ({
 }));
 
 import { TokenTracker } from "./token-tracker.js";
-import { EventBroker } from "../../event-broker/event-broker-gate.js";
-import { observabilityGate } from "../../observability/observability-gate.js";
+import { EventBroker } from "../../EventBroker/event-broker-gate.js";
+import { observabilityGate } from "../../Observability/observability-gate.js";
 import {
   localGetBudget,
   localListTokenUsage,

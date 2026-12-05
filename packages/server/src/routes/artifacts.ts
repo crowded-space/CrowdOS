@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { artifactsGate } from "../artifacts/artifacts-gate.js";
+import { artifactsGate } from "../Artifacts/artifacts-gate.js";
 import { validatorCompiler } from "../shared/core/validation.js";
 
 const artifactsQuerySchema = z.object({

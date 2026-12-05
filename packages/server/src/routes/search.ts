@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ilike, or, and, desc, eq, sql } from "drizzle-orm";
 import { getDb, isConnectionError } from "../shared/config/database.js";
 import { channels, messages } from "../db/schema.js";
-import { messageGate } from "../messages/message-gate.js";
+import { messageGate } from "../Messages/message-gate.js";
 
 const searchQuerySchema = z.object({
   q: z.string().min(1),

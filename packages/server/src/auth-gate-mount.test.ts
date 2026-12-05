@@ -94,6 +94,31 @@ describe("auth gate mounted on the real server", () => {
     expect(res.statusCode).toBe(401);
     expect(res.json()).toMatchObject({ statusCode: 401, error: "Unauthorized" });
   });
+
+  it("short-circuits in preParsing on 401 without triggering FST_ERR_REP_ALREADY_SENT", async () => {
+    const { vi } = await import("vitest");
+    const stdoutSpy = vi.spyOn(process.stdout, "write");
+    const stderrSpy = vi.spyOn(process.stderr, "write");
+    const consoleErrSpy = vi.spyOn(console, "error");
+    try {
+      const getRes = await inject({ method: "GET", url: "/api/agents" });
+      expect(getRes.statusCode).toBe(401);
+
+      const delRes = await inject({ method: "DELETE", url: "/api/workspaces/does-not-exist" });
+      expect(delRes.statusCode).toBe(401);
+
+      const allOutput = [
+        ...stdoutSpy.mock.calls.map((c) => String(c[0])),
+        ...stderrSpy.mock.calls.map((c) => String(c[0])),
+        ...consoleErrSpy.mock.calls.map((c) => c.map(String).join(" ")),
+      ].join("\n");
+      expect(allOutput).not.toContain("FST_ERR_REP_ALREADY_SENT");
+    } finally {
+      stdoutSpy.mockRestore();
+      stderrSpy.mockRestore();
+      consoleErrSpy.mockRestore();
+    }
+  });
 });
 
 describe("REST and socket trust boundaries agree", () => {

@@ -10,14 +10,14 @@
 // runtime pin is a PREFERENCE, while an explicit runtime (the composer mode,
 // or a cron wake) wins outright at the Router.
 
-import { agentGate } from "../../agents/agent-gate.js";
-import { channelGate } from "../../channels/channel-gate.js";
-import { messageGate } from "../../messages/message-gate.js";
-import { runtimeGate } from "../../runtime/runtime-gate.js";
-import { runtimeTypeFromString } from "../../runtime/types.js";
-import type { RuntimeType } from "../../runtime/types.js";
-import type { AgentProfile } from "../../agents/agent-gate.js";
-import type { EventBroker } from "../../event-broker/event-broker-gate.js";
+import { agentGate } from "../../Agents/agent-gate.js";
+import { channelGate } from "../../Channels/channel-gate.js";
+import { messageGate } from "../../Messages/message-gate.js";
+import { runtimeGate } from "../../Runtime/runtime-gate.js";
+import { runtimeTypeFromString } from "../../Runtime/types.js";
+import type { RuntimeType } from "../../Runtime/types.js";
+import type { AgentProfile } from "../../Agents/agent-gate.js";
+import type { EventBroker } from "../../EventBroker/event-broker-gate.js";
 import { beginRun, endRun, runKey, DuplicateRunError } from "./active-runs.js";
 import { logWarn } from "./structured-log.js";
 
@@ -292,8 +292,8 @@ export async function dispatchChannelMessage(
     console.log(`[dispatch] Triggering agent @${agent.name} (${agent.id}) via ${target.via} in #${input.channelId}`);
 
     if (mode === "queue") {
-      const { runsGate } = await import("../../runs/runs-gate.js");
-      const { queueGate } = await import("../../queue/queue-gate.js");
+      const { runsGate } = await import("../../Runs/runs-gate.js");
+      const { queueGate } = await import("../../Queue/queue-gate.js");
       // H4: persist first so the queued job + run.queued carry the real DB UUID.
       const persisted = await runsGate
         .create({

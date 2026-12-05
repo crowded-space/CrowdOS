@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { approvalGate, emitDecided } from "../approvals/approval-gate.js";
-import { runsGate } from "../runs/runs-gate.js";
+import { approvalGate, emitDecided } from "../Approvals/approval-gate.js";
+import { runsGate } from "../Runs/runs-gate.js";
 import { validatorCompiler } from "../shared/core/validation.js";
 
 const approvalsQuerySchema = z.object({
@@ -41,6 +41,12 @@ export async function approvalsRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const { runId } = request.query;
       const workspaceId = workspaceIdFrom(request);
+      if (workspaceId) {
+        const run = await runsGate.getById(runId, workspaceId);
+        if (run && run.workspaceId !== workspaceId) {
+          return reply.status(403).send({ error: "Forbidden", message: "Run belongs to another workspace" });
+        }
+      }
       const rows = await approvalGate.listByRun(runId, workspaceId);
       return reply.send({ runId, approvals: rows });
     },
@@ -54,6 +60,12 @@ export async function approvalsRoutes(app: FastifyInstance) {
       const workspaceId = workspaceIdFrom(request);
       const row = await approvalGate.getById(id, workspaceId);
       if (!row) return reply.status(404).send({ error: "approval not found" });
+      if (workspaceId) {
+        const ownerRun = await runsGate.getById(row.runId, workspaceId);
+        if (ownerRun && ownerRun.workspaceId !== workspaceId) {
+          return reply.status(403).send({ error: "Forbidden", message: "Approval belongs to another workspace" });
+        }
+      }
       return reply.send({ approval: row });
     },
   );
@@ -110,7 +122,7 @@ export async function approvalsRoutes(app: FastifyInstance) {
       // Emit approval.decided for observers + transition run if waiting
       let channelIdForRun: string | undefined;
       try {
-        const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+        const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
         let emitBroker: { emit: (t: string, p: unknown, o?: unknown) => void } | null = null;
         try {
           const { globalBroker } = await import("../shared/sockets/register-socket-server.js");
@@ -139,7 +151,7 @@ export async function approvalsRoutes(app: FastifyInstance) {
         const run = await runsGate.getById(updated.runId, workspaceId);
         if (run?.status === "waiting_for_approval") {
           // XD-009: funnel through stateGate for the status emit.
-          const { stateGate } = await import("../state/state-gate.js");
+          const { stateGate } = await import("../State/state-gate.js");
           await stateGate.applyRunTransition({ runId: updated.runId, to: "running", reason: `approval_${decision}`, workspaceId: (run as any)?.workspaceId ?? null });
         }
       } catch {}
@@ -155,7 +167,7 @@ export async function approvalsRoutes(app: FastifyInstance) {
     // when the executor was dead. Delegate to the sweeper which does
     // flip + resume + emit per row. Route through the gate port
     // (`approvalGate.sweepOnce`), never the sweeper file (AGENTS.md §2).
-    const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+    const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
     const count = await approvalGate.sweepOnce(getSharedBroker() ?? undefined);
     return reply.send({ swept: count });
   });

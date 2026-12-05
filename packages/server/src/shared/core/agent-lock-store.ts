@@ -1,32 +1,6 @@
 /**
- * Agent Channel Lock Store — exempt Shared utility.
- * Any domain may import this directly (per Domain Facade Standard, Shared is exempt).
- * Used by Tools (lock_in/out) and Runtime (VisibilityMatrixMiddleware) without cross-gate coupling.
- *
- * DURABILITY + ISOLATION (CrowdOS §12 / §30): lock state is persisted per
- * WORKSPACE to a JSON file, not held in an in-process Map. The previous Map
- * was lost on restart and invisible to the bullmq worker process, so lock_in
- * silently did not apply there; a single global file filtered in memory would
- * also leak locks across workspaces that share a channel id.
- *
- * File layout: <localstore>/locks/<workspaceId>/locks.json where <localstore>
- * = resolveLocalStoreDir() — the same root as messages/, sequences.json and
- * outbox.jsonl. One file per workspace scope, so a shared channel id across
- * two workspaces can never collide. Object key format: <channelId>:<agentId>.
- * Values are { locked: true, lockedAt: ISO string }; a lock is only ever
- * written while locked and lockOut deletes the key.
- *
- * Workspace scoping: a channel's owning workspace is resolved through
- * channelGate.get(channelId).workspaceId — the same lookup Messages uses in
- * its workspaceOfChannel helper. When the workspace cannot be resolved (unknown
- * channel, dead gate, no DB) the lock falls back to the clearly-named
- * UNSCOPED_WORKSPACE ("__unscoped__") scope — documented, never a throw — so
- * enforcement still works on the local-first path where channel rows may not
- * exist yet.
- *
- * Every method is async because it touches the disk. Callers must await; the
- * middleware path awaits inside its own process(), so priority/lane behaviour
- * in context-pipeline-manager.ts is unchanged.
+ * Agent Channel Lock Store (Shared, gate-exempt).
+ * Persists lock state per workspace at <localstore>/locks/<workspaceId>/locks.json (§12/§30).
  */
 
 import { promises as fs } from "node:fs";
@@ -45,12 +19,7 @@ interface LockRecord {
 const LOCKS_DIR = "locks";
 const LOCKS_FILE = "locks.json";
 
-/**
- * Fallback scope for locks whose channel has no resolvable workspace row.
- * Clearly named (never a real workspace id) and documented: it is the
- * local-first / pre-provisioning bucket, shared only by other unresolvable
- * channels — never merged into a real workspace's file.
- */
+/** Fallback scope for locks whose channel has no resolvable workspace row. */
 export const UNSCOPED_WORKSPACE = "__unscoped__";
 
 // The workspace id is immutable after channel create, so a bounded memo is
@@ -68,7 +37,7 @@ async function workspaceOfChannel(channelId: string): Promise<string> {
   let workspaceId: string | null = null;
   try {
     // Dynamic import keeps Shared free of a static gate edge and cycle-safe.
-    const { channelGate } = await import("../../channels/channel-gate.js");
+    const { channelGate } = await import("../../Channels/channel-gate.js");
     const channel = await channelGate.get(channelId);
     workspaceId = channel?.workspaceId ?? null;
   } catch {
@@ -177,11 +146,7 @@ class AgentLockStore {
     return entries;
   }
 
-  /**
-   * Drop every lock in a workspace scope. Defaults to the unscoped scope so
-   * diagnostics/tests stay total; workspace callers pass their own id so one
-   * workspace's clear can never touch another's locks.
-   */
+  /** Drop every lock in a workspace scope (isolated to that workspace). */
   async clearAll(workspaceId?: string): Promise<void> {
     const scope = workspaceId ?? UNSCOPED_WORKSPACE;
     await ensureScopeDir(scope);

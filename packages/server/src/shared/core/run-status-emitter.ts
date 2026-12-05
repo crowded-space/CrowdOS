@@ -5,7 +5,7 @@
 // buffer: no broker or a throwing emit keeps the latest payload per run, and a
 // later flush repairs the gap. Pure mechanics — no DB, no transitions.
 // Depends-on: event-broker-gate (type only for EventBroker / payload shape).
-import type { BrokerEventMap, EventBroker } from "../../event-broker/event-broker-gate.js";
+import type { BrokerEventMap, EventBroker } from "../../EventBroker/event-broker-gate.js";
 
 export type RunStatusChangedPayload = BrokerEventMap["run.status_changed"];
 
@@ -29,7 +29,7 @@ export function bufferPendingRunStatusEvent(
 
 /** Re-emit buffered status changes; returns how many were delivered. */
 export async function flushPendingRunStatusEvents(broker?: EventBroker | null): Promise<number> {
-  const target = broker ?? (await import("../../event-broker/event-broker-gate.js")).getSharedBroker();
+  const target = broker ?? (await import("../../EventBroker/event-broker-gate.js")).getSharedBroker();
   if (!target) return 0;
   let flushed = 0;
   for (const [runId, pending] of [...pendingStatusEvents]) {

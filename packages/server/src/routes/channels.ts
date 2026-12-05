@@ -11,13 +11,13 @@ import {
   deleteChannel,
   getChannelSettings,
   updateChannelSettings
-} from "../channels/channel-gate.js";
-import { agentGate } from "../agents/agent-gate.js";
+} from "../Channels/channel-gate.js";
+import { agentGate } from "../Agents/agent-gate.js";
 import type {
   CreateChannelBody,
   UpdateChannelBody,
   ChannelParams
-} from "../channels/channel-gate.js";
+} from "../Channels/channel-gate.js";
 import { globalBroker } from "../shared/sockets/register-socket-server.js";
 
 function emitWorkspaceSync(): void {
@@ -153,13 +153,16 @@ export async function channelRoutes(app: FastifyInstance) {
   app.get<{ Params: ChannelParams }>(
     "/api/channels/:id/settings",
     { schema: { params: paramIdSchema } },
-    async (request) => {
-      // §30: settings are workspace-scoped; the tenant hook resolved the
-      // workspace from the x-workspace-id header.
+    async (request, reply) => {
+      const workspaceId = (request as any).workspaceId ?? null;
+      const channel = await getChannel(request.params.id, (request as any).db, workspaceId).catch(() => null);
+      if (workspaceId && channel && channel.workspaceId && channel.workspaceId !== workspaceId) {
+        return reply.status(403).send({ error: "Forbidden", message: "Channel belongs to another workspace" });
+      }
       return (await getChannelSettings(
         request.params.id,
         (request as any).db,
-        (request as any).workspaceId,
+        workspaceId,
       )) ?? {
         channelId: request.params.id,
         pinnedRuntime: null,

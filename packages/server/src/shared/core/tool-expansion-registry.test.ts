@@ -86,7 +86,7 @@ describe("§21 expansion registry", () => {
 
 describe("§21 expansion reaches the model request", () => {
   it("the agentic runtime unions expanded schemas into the packet, without mutating the input", async () => {
-    const { AgenticRuntime } = await import("../../runtime/runtimes/agentic-runtime.js");
+    const { AgenticRuntime } = await import("../../Runtime/runtimes/agentic-runtime.js");
     const runtime = new AgenticRuntime() as unknown as {
       withExpandedTools(p: any): any;
     };
@@ -103,7 +103,7 @@ describe("§21 expansion reaches the model request", () => {
   });
 
   it("returns the SAME packet reference when nothing was expanded", async () => {
-    const { AgenticRuntime } = await import("../../runtime/runtimes/agentic-runtime.js");
+    const { AgenticRuntime } = await import("../../Runtime/runtimes/agentic-runtime.js");
     const runtime = new AgenticRuntime() as unknown as { withExpandedTools(p: any): any };
     const packet: any = { runId: "run-none", tools: [{ name: "lock_in" }] };
     // Identity, not just equality: the un-expanded path must stay byte-identical
@@ -112,7 +112,7 @@ describe("§21 expansion reaches the model request", () => {
   });
 
   it("does not add a schema the packet already carries", async () => {
-    const { AgenticRuntime } = await import("../../runtime/runtimes/agentic-runtime.js");
+    const { AgenticRuntime } = await import("../../Runtime/runtimes/agentic-runtime.js");
     const runtime = new AgenticRuntime() as unknown as { withExpandedTools(p: any): any };
     const packet: any = { runId: "run-dup", tools: [{ name: "read_file", description: "orig", inputSchema: {} }] };
     recordToolExpansion("run-dup", "filesystem.read", [READ_FILE]);

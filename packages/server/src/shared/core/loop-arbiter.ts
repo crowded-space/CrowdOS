@@ -1,6 +1,6 @@
-import { EscalationChain } from "../../agents/agent-gate.js";
-import type { EventBroker } from "../../event-broker/event-broker-gate.js";
-import type { AgentProfile } from "../../agents/agent-gate.js";
+import { EscalationChain } from "../../Agents/agent-gate.js";
+import type { EventBroker } from "../../EventBroker/event-broker-gate.js";
+import type { AgentProfile } from "../../Agents/agent-gate.js";
 
 // In-memory sliding window history of recent messages per agent to check similarity
 const recentAgentMessages = new Map<string, string[]>();

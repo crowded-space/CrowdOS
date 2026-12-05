@@ -2,8 +2,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { basename } from "node:path";
 import { LocalFilesystem, isPathSafe, normalizePath } from "../Filesystem/filesystem-gate.js";
-import { channelMountGate } from "../channel-mounts/channel-mount-gate.js";
-import type { MountScope } from "../channel-mounts/channel-mount-gate.js";
+import { channelMountGate } from "../ChannelMounts/channel-mount-gate.js";
+import type { MountScope } from "../ChannelMounts/channel-mount-gate.js";
 import process from "node:process";
 
 // ─── Root resolution ─────────────────────────────────────────────────
@@ -178,7 +178,7 @@ export async function filesystemRoutes(app: FastifyInstance) {
         return reply.status(pathIssue.status).send({ error: pathIssue.error, message: pathIssue.message });
       }
 
-      const actorId = (request.headers["x-user-id"] as string) || (request.headers["x-actor-id"] as string);
+      const actorId = ((request as any).userId as string) || "local-user";
 
       try {
         const scope = await resolveScope(ws.workspaceId, request.query.channelId);
@@ -227,7 +227,7 @@ export async function filesystemRoutes(app: FastifyInstance) {
         return reply.status(pathIssue.status).send({ error: pathIssue.error, message: pathIssue.message });
       }
 
-      const actorId = (request.headers["x-user-id"] as string) || (request.headers["x-actor-id"] as string);
+      const actorId = ((request as any).userId as string) || "local-user";
 
       try {
         const scope = await resolveScope(ws.workspaceId, request.query.channelId);
@@ -254,7 +254,7 @@ export async function filesystemRoutes(app: FastifyInstance) {
         return reply.status(pathIssue.status).send({ error: pathIssue.error, message: pathIssue.message });
       }
 
-      const actorId = (request.headers["x-user-id"] as string) || (request.headers["x-actor-id"] as string);
+      const actorId = ((request as any).userId as string) || "local-user";
 
       try {
         const scope = await resolveScope(ws.workspaceId, request.body.channelId);
@@ -284,7 +284,7 @@ export async function filesystemRoutes(app: FastifyInstance) {
         return reply.status(pathIssue.status).send({ error: pathIssue.error, message: pathIssue.message });
       }
 
-      const actorId = (request.headers["x-user-id"] as string) || (request.headers["x-actor-id"] as string);
+      const actorId = ((request as any).userId as string) || "local-user";
 
       try {
         const scope = await resolveScope(ws.workspaceId, request.query.channelId);

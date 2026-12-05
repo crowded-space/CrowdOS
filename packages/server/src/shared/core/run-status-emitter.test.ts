@@ -2,7 +2,7 @@
 // emission point. Pins the STATE-005 semantics extracted out of state-gate.ts
 // (no broker → buffer, live broker → flush older gaps then emit, throw → buffer).
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { EventBroker } from "../../event-broker/event-broker-gate.js";
+import { EventBroker } from "../../EventBroker/event-broker-gate.js";
 import {
   bufferPendingRunStatusEvent,
   emitRunStatus,

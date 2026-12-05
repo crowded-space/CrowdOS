@@ -1,24 +1,5 @@
-// ─── Local File Store IO (C3 local-first) ─────────────────────────────
-// Shared, gate-exempt file helpers behind the domain local stores.
-//
-// Canon (mock-structure-polished): there is no global localstore. Every
-// workspace owns its own files inside its display-name folder:
-//
-//   <workspaceFolder>/vfs/.crowdos/categories.json     ONLY place for categories
-//   <workspaceFolder>/vfs/.crowdos/channels.json       ONLY place for channels
-//   <workspaceFolder>/vfs/.crowdos/channel-settings.json
-//   <workspaceFolder>/vfs/.crowdos/messages/<channelId>.jsonl
-//   <workspaceFolder>/vfs/.crowdos/events/<channelId>.jsonl
-//   <workspaceFolder>/vfs/.crowdos/{sequences,event-sequences,capabilities}.json
-//   <workspaceFolder>/vfs/.crowdos/memories/<agentId>.jsonl
-//   <workspaceFolder>/vfs/.crowdos/skills/<slug>.md
-//   <workspaceFolder>/vfs/agents/<agentId>.json        one file per agent
-//   <workspaceFolder>/vfs/artifacts/                   plain files, no index
-//
-// `vfs/` is a local config sandbox: never a mount target for user repositories.
-// ponytail: single-process mutex via per-file promise chains (same shape as
-// workspace-registry withLock). Multi-process writers (api+worker) need PG;
-// local mode is inline single-process (desktop default).
+// Local File Store IO (C3 local-first, gate-exempt).
+// Per-workspace storage under <workspaceFolder>/vfs/.crowdos/ and vfs/agents/ with single-process file mutexes.
 
 import { randomUUID } from "node:crypto";
 import { existsSync, promises as fs, mkdtempSync, readFileSync, readdirSync } from "node:fs";

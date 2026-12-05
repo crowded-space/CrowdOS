@@ -4,7 +4,7 @@
 // append-only file unchanged, and `ts` keeps the epoch-ms form cheap to sort
 // and compare without re-parsing dates.
 
-import type { BrokerEventType } from "../event-broker/event-broker-gate.js";
+import type { BrokerEventType } from "../EventBroker/event-broker-gate.js";
 
 export interface EventLogRecord {
   /** Monotonic per channel; allocated from the local counter, never reused. */

@@ -24,7 +24,7 @@ let prevLocalStoreDir: string | undefined;
  */
 const channelWorkspace = new Map<string, string | null>();
 
-vi.mock("../../channels/channel-gate.js", () => ({
+vi.mock("../../Channels/channel-gate.js", () => ({
   channelGate: {
     get: async (id: string) => {
       if (!channelWorkspace.has(id)) return null;

@@ -27,8 +27,8 @@ import {
   saveWorkspaceRecord,
   tierContextFor,
   type DbSyncState,
-} from "../../workspace/workspace-gate.js";
-import { agentGate, type LocalAgentRow } from "../../agents/agent-gate.js";
+} from "../../Workspace/workspace-gate.js";
+import { agentGate, type LocalAgentRow } from "../../Agents/agent-gate.js";
 import { globalBroker } from "../sockets/register-socket-server.js";
 import { LibrarianRuntime } from "./librarian-runtime.js";
 import { agents, categories, channelSequences, channelSettings, channels, messages, workspaces } from "../../db/schema.js";
@@ -43,8 +43,8 @@ import {
 } from "./local-file.js";
 import { resolveWorkspaceAgentsDir } from "./local-file.js";
 import { readOutbox, removeOutboxIds, type OutboxEntry } from "./outbox.js";
-import type { LocalChannelRow, LocalChannelSettingsRow, LocalCategoryRow } from "../../channels/channel-local-store.js";
-import type { LocalMessageRow } from "../../messages/message-local-store.js";
+import type { LocalChannelRow, LocalChannelSettingsRow, LocalCategoryRow } from "../../Channels/channel-local-store.js";
+import type { LocalMessageRow } from "../../Messages/message-local-store.js";
 
 export interface PairingResult {
   action: "paired" | "import" | "push" | "converge" | "conflict" | "unreachable" | "no-database";
@@ -239,7 +239,7 @@ export async function pushWorkspaceToDb(workspaceId: string, opts: { pruneExtras
   // the next list() is fresh.
   if (counts.agents > 0) {
     try {
-      const { agentGate } = await import("../../agents/agent-gate.js");
+      const { agentGate } = await import("../../Agents/agent-gate.js");
       (agentGate as unknown as { invalidateRosterCache?: () => void }).invalidateRosterCache?.();
     } catch {}
   }
@@ -490,7 +490,7 @@ async function replayEntry(db: any, entry: OutboxEntry): Promise<void> {
       if (entry.op === "delete") {
         await db.delete(agents).where(eq(agents.id, entry.rowId));
         try {
-          const { agentGate } = await import("../../agents/agent-gate.js");
+          const { agentGate } = await import("../../Agents/agent-gate.js");
           (agentGate as unknown as { invalidateRosterCache?: () => void }).invalidateRosterCache?.();
         } catch {}
         return;
@@ -498,7 +498,7 @@ async function replayEntry(db: any, entry: OutboxEntry): Promise<void> {
       const full = await mergeOver('agent');
       await db.insert(agents).values(full).onConflictDoUpdate({ target: agents.id, set: withoutId(full) });
       try {
-        const { agentGate } = await import("../../agents/agent-gate.js");
+        const { agentGate } = await import("../../Agents/agent-gate.js");
         (agentGate as unknown as { invalidateRosterCache?: () => void }).invalidateRosterCache?.();
       } catch {}
       return;

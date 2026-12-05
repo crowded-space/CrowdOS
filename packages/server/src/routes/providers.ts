@@ -8,7 +8,7 @@ import {
   indexingModelProfiles,
   generationModelProfiles
 } from "../db/schema.js";
-import { testConnectionHelper, providerEngineSchema } from "../modules/module-gate.js";
+import { testConnectionHelper, providerEngineSchema } from "../Modules/module-gate.js";
 import { redactSecrets } from "../shared/core/redact.js";
 import { maybeSend304 } from "../shared/core/http-cache.js";
 import { TtlCache } from "../shared/core/ttl-cache.js";
@@ -63,7 +63,7 @@ export async function providerRoutes(app: FastifyInstance) {
     generationModelProfiles: unknown[];
     embeddingModelProfiles: unknown[];
     indexingModelProfiles: unknown[];
-  }>(10_000, 1);
+  }>(10_000, 64);
   app.get("/api/providers", async (request, reply) => {
     const cacheKey = `${dbScopeKey()}:all`;
     let raw = providersCache.get(cacheKey);
@@ -126,6 +126,7 @@ export async function providerRoutes(app: FastifyInstance) {
         stopSequences: request.body.stopSequences ?? [],
         enableCompression: request.body.enableCompression ?? true
       }).returning();
+      providersCache.clear();
       return reply.status(201).send(redactSecrets(res as unknown as Record<string, unknown>));
     }
   );
@@ -147,6 +148,7 @@ export async function providerRoutes(app: FastifyInstance) {
         .where(eq(generationModelProfiles.id, request.params.id))
         .returning();
       if (!res) return reply.status(404).send({ error: "Not Found", message: "GenerationModelProfile not found" });
+      providersCache.clear();
       return redactSecrets(res as unknown as Record<string, unknown>);
     }
   );
@@ -159,13 +161,14 @@ export async function providerRoutes(app: FastifyInstance) {
       reply.header("x-deprecation-warning", "Deprecated generation profile endpoint. Use ModelModule routes (/api/modules/model) instead.");
       const deleted = await getDb().delete(generationModelProfiles).where(eq(generationModelProfiles.id, request.params.id)).returning();
       if (deleted.length === 0) return reply.status(404).send({ error: "Not Found", message: "GenerationModelProfile not found" });
+      providersCache.clear();
       return reply.status(204).send();
     }
   );
 
   app.post<{ Params: { id: string } }>(
     "/api/providers/generation/:id/test",
-    { schema: { params: paramIdSchema } },
+    { schema: { params: paramIdSchema }, config: { rateLimit: { max: 30, timeWindow: 60_000 } } },
     async (request, reply) => {
       const [profile] = await getDb().select().from(generationModelProfiles).where(eq(generationModelProfiles.id, request.params.id)).limit(1);
       if (!profile) return reply.status(404).send({ error: "Not Found", message: "GenerationModelProfile not found" });
@@ -206,6 +209,7 @@ export async function providerRoutes(app: FastifyInstance) {
         apiKey: request.body.apiKey == null ? null : encrypt(request.body.apiKey),
         endpointUrl: request.body.endpointUrl ?? null
       }).returning();
+      providersCache.clear();
       return reply.status(201).send(redactSecrets(res as unknown as Record<string, unknown>));
     }
   );
@@ -225,6 +229,7 @@ export async function providerRoutes(app: FastifyInstance) {
         .where(eq(embeddingModelProfiles.id, request.params.id))
         .returning();
       if (!res) return reply.status(404).send({ error: "Not Found", message: "EmbeddingModelProfile not found" });
+      providersCache.clear();
       return redactSecrets(res as unknown as Record<string, unknown>);
     }
   );
@@ -235,6 +240,7 @@ export async function providerRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const deleted = await getDb().delete(embeddingModelProfiles).where(eq(embeddingModelProfiles.id, request.params.id)).returning();
       if (deleted.length === 0) return reply.status(404).send({ error: "Not Found", message: "EmbeddingModelProfile not found" });
+      providersCache.clear();
       return reply.status(204).send();
     }
   );
@@ -270,6 +276,7 @@ export async function providerRoutes(app: FastifyInstance) {
         apiKey: request.body.apiKey == null ? null : encrypt(request.body.apiKey),
         endpointUrl: request.body.endpointUrl ?? null
       }).returning();
+      providersCache.clear();
       return reply.status(201).send(redactSecrets(res as unknown as Record<string, unknown>));
     }
   );
@@ -289,6 +296,7 @@ export async function providerRoutes(app: FastifyInstance) {
         .where(eq(indexingModelProfiles.id, request.params.id))
         .returning();
       if (!res) return reply.status(404).send({ error: "Not Found", message: "IndexingModelProfile not found" });
+      providersCache.clear();
       return redactSecrets(res as unknown as Record<string, unknown>);
     }
   );
@@ -299,6 +307,7 @@ export async function providerRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const deleted = await getDb().delete(indexingModelProfiles).where(eq(indexingModelProfiles.id, request.params.id)).returning();
       if (deleted.length === 0) return reply.status(404).send({ error: "Not Found", message: "IndexingModelProfile not found" });
+      providersCache.clear();
       return reply.status(204).send();
     }
   );

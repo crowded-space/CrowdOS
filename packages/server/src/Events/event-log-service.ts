@@ -1,25 +1,7 @@
-// ─── Event Log service (§29 local event log + /api/events/recent) ──────
-// Two responsibilities, both thin over the local store:
-//
-//   1. recordBrokerEvent — the ONE append hook. Registered as a broker onAny
-//      subscriber at boot, so no producer call site ever appends by hand. The
-//      old durable_events design was the same shape (a single onAny fan-out
-//      that classified and persisted); this is that intent minus PG.
-//
-//   2. listRecentEvents — the read behind GET /api/events/recent.
-//
-// Canon (mock-structure-polished): the log file lives inside the owning
-// workspace, so every call resolves the workspace id first. The event payload
-// already carries it when the producer knew it; a channel with no payload
-// workspaceId resolves through the channel row (a channel belongs to exactly one
-// workspace, so that lookup is authoritative, not a guess).
-//
-// Appends are best-effort: a failing log must never break live delivery or a
-// run, exactly like the retired fire-and-forget dual-write. The difference is
-// that the failure is now VISIBLE (console.warn + a counter) instead of being
-// swallowed by a .catch(console.error) deep in the socket bridge.
+// Event Log service (§29 local event log + /api/events/recent).
+// Best-effort per-workspace append hook and ascending-seq tail reader.
 
-import type { BrokerEvent } from "../event-broker/event-broker-gate.js";
+import type { BrokerEvent } from "../EventBroker/event-broker-gate.js";
 import { appendNextEvent, listEventTail } from "./event-local-store.js";
 import {
   resolveEventAgentId,
@@ -70,15 +52,7 @@ async function workspaceOfChannel(channelId: string): Promise<string | null> {
   return ws;
 }
 
-/**
- * Append one broker event to its channel's log. Resolves to the persisted
- * record, or null when the event was classified as not-logged (ephemeral, or no
- * channelId). Never throws: callers are hot emit paths.
- *
- * The payload is stored as-is. Oversized payloads never reach here — the broker
- * drops them before fan-out — and the log is local-disk-only, so there is no
- * wire-size constraint to enforce a second time.
- */
+/** Append one broker event to its channel log (returns record or null; never throws). */
 export async function recordBrokerEvent(
   event: Pick<BrokerEvent, "eventId" | "type" | "channelId" | "payload" | "timestamp">,
 ): Promise<EventLogRecord | null> {
@@ -121,23 +95,14 @@ export async function recordBrokerEvent(
   }
 }
 
-/**
- * Fire-and-forget wrapper for the broker subscriber. The broker's onAny
- * handler is synchronous, so the append is detached here and its rejection is
- * already handled inside recordBrokerEvent.
- */
+/** Fire-and-forget wrapper for the synchronous broker onAny hook. */
 export function recordBrokerEventDetached(
   event: Pick<BrokerEvent, "eventId" | "type" | "channelId" | "payload" | "timestamp">,
 ): void {
   void recordBrokerEvent(event);
 }
 
-/**
- * Read the ascending event tail for a channel.
- *
- * Honest empty: an absent log answers events: [] with lastSeq: 0 — never a
- * fabricated event, never an echoed request cursor pretending to be history.
- */
+/** Read ascending event tail for a channel (empty log returns events: [], lastSeq: 0). */
 export async function listRecentEvents(
   channelId: string,
   opts: ListRecentEventsOptions = {},

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SERVER_SRC = join(HERE, "..", "src");
 const CLIENT_PKG = join(HERE, "..", "..", "..", "packages", "client");
-const EVENT_TYPES_TS = join(SERVER_SRC, "event-broker", "event-types.ts");
+const EVENT_TYPES_TS = join(SERVER_SRC, "EventBroker", "event-types.ts");
 
 const WHITELIST_PHASE5 = new Set([
   "swarm:created",
@@ -63,6 +63,8 @@ const NON_BROKER_SOCKET_EVENTS = new Set([
   "browser:subscribe",
   "browser:unsubscribe",
   "proxyReqWs",
+  // Playwright page.on("crash", ...) in Browser/browser-launcher.ts.
+  "crash",
 ]);
 
 function parseBrokerEventMapKeys() {

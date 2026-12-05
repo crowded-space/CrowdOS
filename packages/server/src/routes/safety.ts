@@ -11,7 +11,7 @@ import {
   isSchemaMismatchError,
   resolveTier,
 } from "../shared/config/database.js";
-import { tierContextFor } from "../workspace/workspace-gate.js";
+import { tierContextFor } from "../Workspace/workspace-gate.js";
 import { localModeNotImplemented } from "../shared/core/local-mode-guard.js";
 import { validatorCompiler } from "../shared/core/validation.js";
 import { channelSettings, workspaceSafetySettings, approvalGrants } from "../db/schema.js";

@@ -1,8 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { runsGate } from "../runs/runs-gate.js";
-import { queueGate } from "../queue/queue-gate.js";
-import { runtimeTypeFromString } from "../runtime/types.js";
+import { runsGate } from "../Runs/runs-gate.js";
+import { queueGate } from "../Queue/queue-gate.js";
+import { runtimeTypeFromString } from "../Runtime/types.js";
 import { validatorCompiler } from "../shared/core/validation.js";
 
 const runIdParamSchema = z.object({
@@ -61,7 +61,7 @@ export async function runsRoutes(app: FastifyInstance) {
     let delivery: "queued" | "inline" | "failed" = queueMode === "bullmq" ? "queued" : "inline";
     let deliveryDetail: string | null = null;
     if (queueMode === "bullmq") {
-      const messageId = `resume:${run.id}`;
+      const messageId = `resume:${run.id}:${Date.now()}`;
       try {
         await queueGate.enqueueRun({
           runId: run.id,
@@ -83,10 +83,10 @@ export async function runsRoutes(app: FastifyInstance) {
       }
     } else {
       try {
-        const { runtimeGate } = await import("../runtime/runtime-gate.js");
-        const { agentGate } = await import("../agents/agent-gate.js");
+        const { runtimeGate } = await import("../Runtime/runtime-gate.js");
+        const { agentGate } = await import("../Agents/agent-gate.js");
         // ponytail: single shared instance; no orphan fallback.
-        const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+        const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
         const broker = getSharedBroker();
         if (!broker) throw new Error("EventBroker not initialized (no shared broker registered).");
         let agent: unknown = null;
@@ -152,7 +152,7 @@ export async function runsRoutes(app: FastifyInstance) {
       if (!result.ok) return reply.status(400).send({ error: result.error });
       const entries = await runsGate.listCompensations(id, workspaceId);
       try {
-        const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+        const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
         const broker = getSharedBroker();
         if (broker) {
           broker.emit("run.compensations" as never, { runId: id, entries } as never, { channelId: run.channelId } as never);

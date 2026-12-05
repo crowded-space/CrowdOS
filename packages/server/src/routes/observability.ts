@@ -1,9 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { observabilityGate, clampObsLimit, OBS_LIMIT_MAX } from "../observability/observability-gate.js";
-import type { CostDashboard, CostLedgerEntry, PerRunCostRollup } from "../observability/observability-gate.js";
+import { observabilityGate, clampObsLimit, OBS_LIMIT_MAX } from "../Observability/observability-gate.js";
+import type { CostDashboard, CostLedgerEntry, PerRunCostRollup } from "../Observability/observability-gate.js";
 import { authGate } from "../shared/auth/auth-gate.js";
-import { tierContextFor } from "../workspace/workspace-gate.js";
+import { tierContextFor } from "../Workspace/workspace-gate.js";
 import { resolveTier, isConnectionError, isSchemaMismatchError, NO_DATABASE_CODE } from "../shared/config/database.js";
 import { validatorCompiler } from "../shared/core/validation.js";
 
@@ -26,17 +26,8 @@ const costVerifyQuerySchema = z.object({
   workspaceId: z.string().optional(),
 });
 
-// ─── Local-tier / outage honesty for cost reads ─────────────────────────
-// The ledger reads local-first (§17): a local-tier workspace serves its file
-// truth (`token-usage.json` × local model costs); a dual workspace serves PG.
-// Two shapes still have no PG rows to read, and neither is a server fault:
-//   1. A workspace with no record `databaseUrl` (local-first / offline) serves
-//      its local totals (zero spend until runs record usage locally).
-//   2. A configured database that is momentarily unreachable degrades to the
-//      local mirror instead of 500-ing the 30s telemetry poll.
-// Same boundary `local-mode-guard.ts` applies to modules/skills/providers:
-// degrade explicitly instead of failing raw. Logic errors still propagate — a
-// real defect must never be masked as "zero spend".
+// Local-tier / outage honesty: local workspaces read file truth; unreachable PG degrades to local mirror.
+// Logic errors still propagate.
 
 /** Workspace scope for cost reads: explicit param wins, then tenant header. */
 function workspaceIdFrom(request: {
@@ -61,11 +52,7 @@ async function isLocalTierRead(request: {
   return tier === "local";
 }
 
-/**
- * Honest empty shapes: "no spend recorded", distinguishable from an error.
- * Typed against the gate's own contracts so the degraded answer is structurally
- * identical to a real one — the renderer must not be able to tell them apart.
- */
+/** Honest empty shapes matching gate contracts for local/outage fallback. */
 const emptyDashboard = (): CostDashboard & { localMode: true } => ({
   totalCostUsd: 0,
   totalTokens: 0,
@@ -108,14 +95,7 @@ async function withOutageDegradation<T>(run: () => Promise<T>, fallback: () => T
   }
 }
 
-/**
- * SCL-3: OTel + cost ledger routes.
- * - GET /api/observability/trace/:runId — reconstruct trace for a run (assemble/llm/tool/persist spans)
- * - GET /api/observability/traces — list recent traces
- * - GET /api/observability/cost/ledger — per-run cost ledger (token_usage_log × cost_per_1k)
- * - GET /api/observability/cost/dashboard — aggregated dashboard
- * - GET /api/observability/cost/verify — ledger accuracy check (±1%)
- */
+/** SCL-3: OTel + cost ledger routes (trace/:runId, traces, cost/{ledger,dashboard,verify}). */
 export async function observabilityRoutes(app: FastifyInstance) {
   if (!app.validatorCompiler) {
     app.setValidatorCompiler(validatorCompiler);

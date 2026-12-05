@@ -149,7 +149,7 @@ describe("GET /api/events/recent · §29 replay", () => {
   });
 
   it("logs events emitted through the shared broker (the wired append hook)", async () => {
-    const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+    const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
     const broker = getSharedBroker();
     expect(broker).not.toBeNull();
     broker!.emit("agent:status" as never, { agentId: "agent-hook", channelId: "ch-hook", status: "working" } as never, { channelId: "ch-hook" } as never);

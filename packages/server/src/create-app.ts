@@ -5,14 +5,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { env } from "./shared/config/env.js";
-import { EventBroker } from "./event-broker/event-broker-gate.js";
-import { setSharedBroker } from "./event-broker/event-broker-gate.js";
+import { EventBroker } from "./EventBroker/event-broker-gate.js";
+import { setSharedBroker } from "./EventBroker/event-broker-gate.js";
 import { setupErrorHandler } from "./shared/core/errors.js";
 import { validatorCompiler } from "./shared/core/validation.js";
 import { registerRoutes } from "./routes/index.js";
 import { registerRateLimit } from "./routes/rate-limit.js";
 import { registerSocketServer } from "./shared/sockets/register-socket-server.js";
-import { initRuntime } from "./runtime/runtime-gate.js";
+import { initRuntime } from "./Runtime/runtime-gate.js";
 import { runWithDb, closeDatabaseConnection } from "./shared/config/database.js";
 import {
   closeAllWorkspaceDatabases,
@@ -22,17 +22,17 @@ import {
   getWorkspaceRecord,
   resolveRecordFolderName,
   resolveWorkspaceFolderPath,
-} from "./workspace/workspace-gate.js";
+} from "./Workspace/workspace-gate.js";
 import { LocalFilesystem } from "./Filesystem/filesystem-gate.js";
 import { pinGate, isWorkspaceManagementPath } from "./shared/auth/pin-gate.js";
 import { authGate } from "./shared/auth/auth-gate.js";
 import { startBudgetReconciler } from "./shared/core/token-tracker.js";
-import { runsGate } from "./runs/runs-gate.js";
-import { toolsGate } from "./tools/tools-gate.js";
-import { startApprovalSweeper } from "./approvals/approval-sweeper.js";
-import { queueGate } from "./queue/queue-gate.js";
+import { runsGate } from "./Runs/runs-gate.js";
+import { toolsGate } from "./Tools/tools-gate.js";
+import { approvalGate } from "./Approvals/approval-gate.js";
+import { queueGate } from "./Queue/queue-gate.js";
 import { browserGate } from "./Browser/browser-gate.js";
-import { eventsGate } from "./events/events-gate.js";
+import { eventsGate } from "./Events/events-gate.js";
 import { installProcessGuards } from "./shared/core/process-guards.js";
 
 export interface BuildServerOptions {
@@ -259,12 +259,10 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
         cb(null, true);
         return;
       }
-      // Desktop packaged renderer loads from file:// (Origin: null) and
-      // fetches the loopback backend (http://127.0.0.1:*). Accept only for
-      // the embedded desktop backend (DESKTOP_MODE=1, loopback-only listener).
+      // Desktop packaged renderer loads from file:// (Origin: null), app://crowdos, or 127.0.0.1.
       if (
         process.env.DESKTOP_MODE === "1" &&
-        (origin === "null" || /^http:\/\/127\.0\.0\.1(?::\d+)?$/.test(origin))
+        (origin === "null" || origin === "app://crowdos" || /^http:\/\/127\.0\.0\.1(?::\d+)?$/.test(origin))
       ) {
         cb(null, true);
         return;
@@ -395,31 +393,28 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
     );
   });
 
-  // Dual-boot honesty: PG-only surfaces degrade with explicit codes in local
-  // tier instead of raw 500s. Registered after the tenant hook so workspaceId
-  // is already resolved for per-workspace preference checks.
-  try {
-    const { registerLocalModeGuard } = await import("./shared/core/local-mode-guard.js");
-    await registerLocalModeGuard(app);
-  } catch {}
-
-  // Softly resolve API-key identity in onRequest BEFORE @fastify/rate-limit so
-  // the rate limiter can key by request.identity.id while still running BEFORE
-  // PIN/auth 401 rejections (SEC-03).
+  // Softly resolve API-key identity in onRequest BEFORE @fastify/rate-limit (SEC-03).
   app.addHook("onRequest", authGate.resolveIdentitySoft);
 
   // Rate limiting (runs in route-level onRequest, before preParsing 401s)
   await registerRateLimit(app);
 
-  // Local screenlock PIN + SEC-1 default-deny auth gate + SEC-02 centralized RBAC.
-  // Mounted in preParsing (after onRequest rate-limit and before body parsing)
-  // so 401 attempts decrement x-ratelimit-remaining and unauthenticated bad JSON
-  // is rejected as 401 rather than 400.
+  // Local screenlock PIN + SEC-1 default-deny auth gate + SEC-02 RBAC + local-mode guard.
+  // Mounted in preParsing (after onRequest rate-limit and before body parsing).
   pinGate.setWorkspacePinResolver((wsId) => getWorkspacePinHash(wsId));
+  let localModeGuardHook: ((request: any, reply: any) => Promise<void>) | null = null;
+  try {
+    ({ localModeGuardHook } = await import("./shared/core/local-mode-guard.js"));
+  } catch {}
   app.addHook("preParsing", async (request, reply, payload) => {
     await pinGate.requirePin(request, reply);
     if (reply.sent) return payload;
     await authGate.requireAuthMounted(request, reply);
+    if (reply.sent) return payload;
+    if (localModeGuardHook) {
+      await localModeGuardHook(request, reply);
+      if (reply.sent) return payload;
+    }
     return payload;
   });
 
@@ -448,20 +443,19 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
   // P1a: inline starts sweepers + orphan sweeper + approval sweeper; bullmq
   // suppresses all local sweep timers; skipTimers suppresses regardless.
   const skipTimers = opts?.skipTimers ?? false;
+  let outboxTimer: ReturnType<typeof setInterval> | null = null;
   if (!skipTimers && !isBullMqApi) {
     startBudgetReconciler();
     try {
       await runsGate.startRunOrphanSweeper(eventBroker);
     } catch {}
     try {
-      startApprovalSweeper(eventBroker);
+      approvalGate.startSweeper(eventBroker);
     } catch {}
-    // Dual-boot: drain the local→PG outbox while any database is reachable.
-    // Replay ops are idempotent by construction, so a worker-side drain (when
-    // one exists) can safely overlap. Success doubles as a health proof.
+    // Dual-boot: drain the local->PG outbox while any database is reachable.
     try {
       const { drainOutbox } = await import("./shared/core/workspace-sync.js");
-      const outboxTimer = setInterval(() => {
+      outboxTimer = setInterval(() => {
         void drainOutbox(null).catch((err) => app.log.warn({ err }, "Notice: outbox drain tick failed"));
       }, 30_000);
       outboxTimer.unref?.();
@@ -541,8 +535,15 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
   async function stop(): Promise<void> {
     if (stopped) return;
     stopped = true;
+    if (outboxTimer) {
+      clearInterval(outboxTimer);
+      outboxTimer = null;
+    }
     try {
       queueGate.disarmAll();
+    } catch {}
+    try {
+      approvalGate.stopSweeper();
     } catch {}
     // A headed browser window must never outlive the server process.
     try {

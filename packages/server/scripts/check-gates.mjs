@@ -16,22 +16,8 @@ const GATE_RE = /^[a-z][A-Za-z0-9-]*[Gg]ate\.ts$/;
 // domain internals. They are not gated domains themselves.
 const EXEMPT_IMPORTERS = ["shared", "lib", "config"];
 
-// Pre-existing violations that predate the GATE_RE fix above. They live in
-// domains this task does not own; listed here so the rule is enforced for all
-// NEW code without silently swallowing the old debt. Remove an entry only by
-// fixing the import (route it through that domain's gate).
-const KNOWN_VIOLATIONS = [
-  {
-    file: "create-app.ts",
-    imports: "./approvals/approval-sweeper.js",
-    note: "gate->sweeper->gate cycle blocks a plain re-export; needs an approvals-owned restructure",
-  },
-  {
-    file: "worker.ts",
-    imports: "./approvals/approval-sweeper.js",
-    note: "TODO(approvals): sweeper entry must be re-exported from approvals-gate.js (dynamic imports are now checked)",
-  },
-];
+// Allowlist for pre-existing cross-domain gate violations (empty when clean).
+const KNOWN_VIOLATIONS = [];
 
 function isKnownViolation(file, spec) {
   // Compare slash-normalized paths so entries are portable across OSes.
@@ -61,7 +47,7 @@ const DOMAINS = discoverDomains();
 // Gate stems additionally accepted as entry points (public surface not yet
 // re-exported through a gate).
 const EXTRA_ALLOWED = {
-  runtime: ["types"],
+  Runtime: ["types"],
 };
 
 const IMPORT_RE = /(?:import|export)[^'"]*from\s*['"](\.[^'"]+)['"]/g;

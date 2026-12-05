@@ -40,7 +40,7 @@ import {
   updateCapabilitiesModule,
   deleteCapabilitiesModule,
   findReferencingAgent
-} from "../modules/module-gate.js";
+} from "../Modules/module-gate.js";
 import type {
   CreateModelModuleBody,
   UpdateModelModuleBody,
@@ -53,7 +53,7 @@ import type {
   CreateCapabilitiesModuleBody,
   UpdateCapabilitiesModuleBody,
   ModuleParams
-} from "../modules/module-gate.js";
+} from "../Modules/module-gate.js";
 import { globalBroker } from "../shared/sockets/register-socket-server.js";
 import { redactSecrets } from "../shared/core/redact.js";
 import { maybeSend304 } from "../shared/core/http-cache.js";

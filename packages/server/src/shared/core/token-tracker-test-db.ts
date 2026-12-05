@@ -1,5 +1,5 @@
 import { Param, SQL, StringChunk } from "drizzle-orm";
-import type { AgentProfile } from "../../agents/agent-gate.js";
+import type { AgentProfile } from "../../Agents/agent-gate.js";
 
 export interface BudgetFixture {
   settings: Array<{ globalSoftCap: number }>;

@@ -2,12 +2,12 @@
 import { z } from "zod";
 import { isDatabaseConfigured, resolveTier } from "../shared/config/database.js";
 import { localModeDegraded } from "../shared/core/local-mode-guard.js";
-import { tierContextFor } from "../workspace/workspace-gate.js";
-import { skillsGate } from "../skills/skills-gate.js";
-import { agentGate } from "../agents/agent-gate.js";
-import { moduleGate } from "../modules/module-gate.js";
-import { toolsGate } from "../tools/tools-gate.js";
-import { contextPipeline, runtimeGate } from "../runtime/context-gate.js";
+import { tierContextFor } from "../Workspace/workspace-gate.js";
+import { skillsGate } from "../Skills/skills-gate.js";
+import { agentGate } from "../Agents/agent-gate.js";
+import { moduleGate } from "../Modules/module-gate.js";
+import { toolsGate } from "../Tools/tools-gate.js";
+import { contextPipeline, runtimeGate } from "../Runtime/context-gate.js";
 import { globalBroker } from "../shared/sockets/register-socket-server.js";
 import { redactSecrets, redactApiKeyFields } from "../shared/core/redact.js";
 import { validatorCompiler } from "../shared/core/validation.js";

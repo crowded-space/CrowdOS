@@ -75,7 +75,9 @@ function matchesPathPrefix(path: string, prefix: string): boolean {
 export function requiredRoleForRequest(method: string, path: string): ApiKeyRole {
   const upper = method.toUpperCase();
   if (upper === "GET" || upper === "HEAD" || upper === "OPTIONS") {
-    return matchesPathPrefix(path, "/metrics") ? "admin" : "viewer";
+    return matchesPathPrefix(path, "/metrics") || matchesPathPrefix(path, "/api/metrics")
+      ? "admin"
+      : "viewer";
   }
   if (ADMIN_MUTATION_PREFIXES.some((prefix) => matchesPathPrefix(path, prefix))) {
     return "admin";
@@ -134,27 +136,27 @@ function extractApiKey(request: FastifyRequest): string {
   return headerKey.trim();
 }
 
-function sendUnauthorized(reply: FastifyReply): void {
-  void reply.status(401).send({
+async function sendUnauthorized(reply: FastifyReply): Promise<void> {
+  await reply.status(401).send({
     statusCode: 401,
     error: "Unauthorized",
     message: "Missing or invalid API key.",
   });
 }
 
-function sendForbidden(reply: FastifyReply, minimum: ApiKeyRole): void {
-  void reply.status(403).send({
+async function sendForbidden(reply: FastifyReply, minimum: ApiKeyRole): Promise<void> {
+  await reply.status(403).send({
     statusCode: 403,
     error: "Forbidden",
     message: `Requires ${minimum} role.`,
   });
 }
 
-function sendRateLimited(reply: FastifyReply, retryAfterMs: number): void {
+async function sendRateLimited(reply: FastifyReply, retryAfterMs: number): Promise<void> {
   if (typeof (reply as any).header === "function") {
     reply.header("retry-after", String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
   }
-  void reply.status(429).send({
+  await reply.status(429).send({
     statusCode: 429,
     error: "rate_limited",
     message: "Too many failed authentication attempts. Try again later.",
@@ -168,7 +170,7 @@ async function requireAuthStrict(request: FastifyRequest, reply: FastifyReply) {
 
   const key = extractApiKey(request);
   if (!key) {
-    sendUnauthorized(reply);
+    await sendUnauthorized(reply);
     return;
   }
 
@@ -179,7 +181,7 @@ async function requireAuthStrict(request: FastifyRequest, reply: FastifyReply) {
     record = null;
   }
   if (!record) {
-    sendUnauthorized(reply);
+    await sendUnauthorized(reply);
     return;
   }
 
@@ -249,7 +251,7 @@ export async function requireAuthMounted(request: FastifyRequest, reply: Fastify
   const ip = clientIpOf(request);
   const lockoutRetryMs = getAuthLockoutRetryMs(ip);
   if (lockoutRetryMs !== null) {
-    sendRateLimited(reply, lockoutRetryMs);
+    await sendRateLimited(reply, lockoutRetryMs);
     return;
   }
 
@@ -269,7 +271,7 @@ export async function requireAuthMounted(request: FastifyRequest, reply: Fastify
       // A wrong key on a loopback peer still fails: an explicitly presented
       // credential is authoritative, so a bad key cannot be laundered by address.
       recordAuthFailure(ip);
-      sendUnauthorized(reply);
+      await sendUnauthorized(reply);
       return;
     }
     request.identity = record;
@@ -281,7 +283,7 @@ export async function requireAuthMounted(request: FastifyRequest, reply: Fastify
     authFailures.delete(ip);
     const required = requiredRoleForRequest(request.method, path);
     if (ROLE_RANK[record.role] < ROLE_RANK[required]) {
-      sendForbidden(reply, required);
+      await sendForbidden(reply, required);
       return;
     }
     return;
@@ -294,7 +296,7 @@ export async function requireAuthMounted(request: FastifyRequest, reply: Fastify
   }
 
   recordAuthFailure(ip);
-  sendUnauthorized(reply);
+  await sendUnauthorized(reply);
 }
 
 /**

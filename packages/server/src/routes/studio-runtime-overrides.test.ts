@@ -10,8 +10,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
 import { validatorCompiler } from "../shared/core/validation.js";
-import { agentGate } from "../agents/agent-gate.js";
-import { contextPipeline } from "../runtime/context-gate.js";
+import { agentGate } from "../Agents/agent-gate.js";
+import { contextPipeline } from "../Runtime/context-gate.js";
 import { studioRoutes } from "./studio.js";
 
 const WS = "ws-studio-overrides";

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { runWithDb, dbScopeKey, getDb } from "./database.js";
-import { enableRosterCacheForTests, invalidateRosterCache } from "../../agents/agent-roster-cache.js";
-import { agentGate } from "../../agents/agent-gate.js";
+import { enableRosterCacheForTests, invalidateRosterCache } from "../../Agents/agent-roster-cache.js";
+import { agentGate } from "../../Agents/agent-gate.js";
 
 const fakeDb = (tag: string) => ({
   tag,
