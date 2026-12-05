@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-vi.mock("../skills/skills-gate.js", () => ({
+vi.mock("../Skills/skills-gate.js", () => ({
   skillsGate: {
     getResolvedToolsForAgent: async () => [
       "rwp_read_a",

@@ -19,6 +19,7 @@ interface browserSession {
 }
 
 const sessions = new Map<string, browserSession>();
+const closingSessions = new Map<string, { session: browserSession; promise: Promise<void> }>();
 
 function sessionFor(workspaceId: string): browserSession {
   let session = sessions.get(workspaceId);
@@ -42,8 +43,19 @@ export function enqueueCommand<T>(
 ): Promise<T> {
   const session = sessionFor(workspaceId);
   const run = async (): Promise<T> => {
+    const pendingClose = closingSessions.get(workspaceId);
+    if (pendingClose && pendingClose.session !== session) {
+      await pendingClose.promise;
+    }
     if (!session.handle) {
+      if (sessions.get(workspaceId) !== session) {
+        throw new Error("Browser session closed");
+      }
       const handle = await getBrowserLauncher()(resolveBrowserProfileDir(workspaceId));
+      if (sessions.get(workspaceId) !== session) {
+        await handle.close().catch(() => undefined);
+        throw new Error("Browser session closed");
+      }
       session.handle = handle;
       // BUG-15: if the underlying Playwright context closes (e.g. operator closes
       // the window), clear the stale handle so state reads and future launches recover.
@@ -93,15 +105,23 @@ export async function enqueueIfOpen<T>(
 export async function closeWorkspaceSession(workspaceId: string): Promise<void> {
   const session = sessions.get(workspaceId);
   if (!session) return;
-  // Drop the entry first so a later command opens a fresh session instead of
-  // queueing behind a browser that is about to close.
   sessions.delete(workspaceId);
+  const closePromise = (async () => {
+    try {
+      await session.queue;
+    } catch {}
+    try {
+      if (session.handle) await session.handle.close();
+    } catch {}
+  })();
+  closingSessions.set(workspaceId, { session, promise: closePromise });
   try {
-    await session.queue;
-  } catch {}
-  try {
-    if (session.handle) await session.handle.close();
-  } catch {}
+    await closePromise;
+  } finally {
+    if (closingSessions.get(workspaceId)?.promise === closePromise) {
+      closingSessions.delete(workspaceId);
+    }
+  }
 }
 
 /** Close every workspace browser. Best-effort: never throws. */

@@ -10,7 +10,7 @@ import { Guard } from "./safety/guard.js";
 
 export async function resolveToolRoot(ctx?: { channelId?: string; workspaceId?: string }): Promise<string> {
   try {
-    const { channelMountGate } = await import("../channel-mounts/channel-mount-gate.js");
+    const { channelMountGate } = await import("../ChannelMounts/channel-mount-gate.js");
     const root = await channelMountGate.effectiveRoot({
       channelId: ctx?.channelId,
       workspaceId: ctx?.workspaceId,

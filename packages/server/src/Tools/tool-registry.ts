@@ -269,7 +269,7 @@ export class ToolRegistry {
           assertNotAborted(ctx, "write_file");
           if (ctx?.runId) {
             try {
-              const { runsGate } = await import("../runs/runs-gate.js");
+              const { runsGate } = await import("../Runs/runs-gate.js");
               let existed = false;
               let prior: string | null = null;
               try { prior = await fs.readFile(resolved, "utf8"); existed = true; } catch { existed = false; }
@@ -328,7 +328,7 @@ export class ToolRegistry {
           const original = await fs.readFile(resolved, "utf8");
           if (ctx?.runId) {
             try {
-              const { runsGate } = await import("../runs/runs-gate.js");
+              const { runsGate } = await import("../Runs/runs-gate.js");
               const inverse = runsGate.buildCompensationInverse({ existed: true, priorContent: original, path: args.path });
               await runsGate.addCompensation(ctx.runId as string, { toolName: "edit_file", targetPath: args.path, inverseOp: inverse });
             } catch (jerr: any) {
@@ -343,6 +343,13 @@ export class ToolRegistry {
           // must stay literal, else a target containing `$&` corrupts the edit.
           const updated = original.replace(String(args.targetContent), () => String(args.replacementContent));
           await fs.writeFile(resolved, updated, { encoding: "utf8", signal: ctx?.abortSignal });
+          globalBroker?.emit("sandbox:updated", {
+            sandboxId: ctx?.workspaceId || "default-sandbox",
+            workspaceId: ctx?.workspaceId || "default",
+            path: args.path,
+            changeType: "modify",
+            timestamp: new Date().toISOString(),
+          });
           return { success: true, output: `Edited ${args.path}` };
         } catch (err: any) {
           return { success: false, output: "", error: err.message || String(err) };
@@ -407,7 +414,7 @@ export class ToolRegistry {
           assertNotAborted(ctx, "delete_file");
           if (ctx?.runId) {
             try {
-              const { runsGate } = await import("../runs/runs-gate.js");
+              const { runsGate } = await import("../Runs/runs-gate.js");
               let prior: string | null = null;
               let existed = false;
               try { prior = await fs.readFile(resolved, "utf8"); existed = true; } catch { existed = false; }
@@ -524,7 +531,7 @@ export class ToolRegistry {
       authLevelRequired: 3,
       handler: async (args) => {
         try {
-          const { searchProviderGate } = await import("../search-providers/search-provider-gate.js");
+          const { searchProviderGate } = await import("../SearchProviders/search-provider-gate.js");
           const query = String(args?.query ?? "").trim();
           if (!query) throw new Error("query is required.");
           const results = await searchProviderGate.search(query, { limit: 8 });
@@ -605,7 +612,7 @@ export class ToolRegistry {
             if (wsId) {
               let noDb = false;
               try {
-                const { getWorkspaceDb } = await import("../workspace/workspace-gate.js");
+                const { getWorkspaceDb } = await import("../Workspace/workspace-gate.js");
                 const resolved = await getWorkspaceDb(wsId);
                 if (resolved?.db) {
                   const client = (resolved.db as unknown as { $client?: unknown }).$client;
@@ -620,7 +627,7 @@ export class ToolRegistry {
                 if (code !== "NO_DATABASE") throw err;
                 noDb = true;
                 if (wsId !== "default") throw err;
-                const { getWorkspaceRecord } = await import("../workspace/workspace-gate.js").catch(() => ({ getWorkspaceRecord: null }));
+                const { getWorkspaceRecord } = await import("../Workspace/workspace-gate.js").catch(() => ({ getWorkspaceRecord: null }));
                 const rec = getWorkspaceRecord ? await getWorkspaceRecord(wsId).catch(() => null) : null;
                 if (rec) throw err;
               }
@@ -735,7 +742,7 @@ export class ToolRegistry {
               const looksLikeCron = /^[\d*\/,\-\s]+$/.test(cronRaw) || /^@/.test(cronRaw);
               if (!looksLikeCron) throw new Error(`Invalid cron expression: "${cronRaw}".`);
             }
-            const { queueGate } = await import("../queue/queue-gate.js");
+            const { queueGate } = await import("../Queue/queue-gate.js");
             const isBullMq = queueGate.mode() === "bullmq";
             // Inline cron understands "*/N * * * *" (N 1..60) and "M */H * * *"
             // (minute M, every H hours, H 1..24). Reject it BEFORE the row is
@@ -968,7 +975,7 @@ export class ToolRegistry {
       authLevelRequired: 3,
       handler: async (args, ctx) => {
         try {
-          const { readMemoryNote } = await import("../memories/memories-gate.js");
+          const { readMemoryNote } = await import("../Memories/memories-gate.js");
           // Isolation (§30): an agent may only open its OWN memory notes. A
           // caller-supplied agent_id for a DIFFERENT agent would read another
           // agent's vault (readMemoryNote scopes by agentId + noteId), so a
@@ -1035,7 +1042,7 @@ export class ToolRegistry {
       authLevelRequired: 3,
       handler: async (args, ctx) => {
         try {
-          const { memoriesGate } = await import("../memories/memories-gate.js");
+          const { memoriesGate } = await import("../Memories/memories-gate.js");
           const agentId = ctx?.agentId;
           if (!agentId) {
             return { success: false, output: "", error: "agentId required (via execution context)." };
@@ -1168,7 +1175,7 @@ export class ToolRegistry {
       authLevelRequired: 3,
       handler: async (args, ctx) => {
         try {
-          const { createMemoryNote } = await import("../memories/memories-gate.js");
+          const { createMemoryNote } = await import("../Memories/memories-gate.js");
           // Isolation (§30): the note is attributed to the EXECUTING agent. A
           // caller-supplied agent_id for a different agent would let one agent
           // write into another agent's vault, so the context identity wins.
@@ -1246,7 +1253,7 @@ export class ToolRegistry {
       authLevelRequired: 3, // explicit: discovery/expansion is universal (was fail-open via undefined)
       handler: async (args, ctx) => {
         try {
-          const { capabilitiesGate } = await import("../capabilities/capabilities-gate.js");
+          const { capabilitiesGate } = await import("../Capabilities/capabilities-gate.js");
           const agentId = ctx?.agentId;
           if (!agentId) {
             return { success: false, output: "", error: "open_detail requires an agent context." };
@@ -1258,11 +1265,22 @@ export class ToolRegistry {
           // capability descriptor names would become unreachable once the packet
           // defers non-reflex tools — the deferral would hide it with no way back.
           if (!capabilityId && toolId) {
+            if (ctx?.stateless === true && (toolId === "remember" || toolId === "discard_memory_from_context")) {
+              return { success: false, output: "", error: `Stateless worker: tool "${toolId}" is not available.` };
+            }
             const t = toolRegistry.get(toolId);
             if (!t) {
               return { success: false, output: "", error: `No tool with id "${toolId}".` };
             }
-            const { skillsGate: skills } = await import("../skills/skills-gate.js");
+            const requiredAuthLevel = t.authLevelRequired ?? 0;
+            if (typeof ctx?.authorityLevel === "number" && ctx.authorityLevel > requiredAuthLevel) {
+              const { agentGate } = await import("../Agents/agent-gate.js");
+              const caller = await agentGate.getById(agentId, undefined, ctx?.workspaceId).catch(() => null);
+              if (!caller?.isOmniscient) {
+                return { success: false, output: "", error: `Tool "${toolId}" requires Level ${requiredAuthLevel} authority.` };
+              }
+            }
+            const { skillsGate: skills } = await import("../Skills/skills-gate.js");
             let authorized: string[] = [];
             try {
               authorized = await skills.getResolvedToolsForAgent(agentId, ctx?.workspaceId);
@@ -1378,7 +1396,7 @@ export class ToolRegistry {
       authLevelRequired: 3, // explicit: skill expansion is universal (was fail-open via undefined)
       handler: async (args, ctx) => {
         try {
-          const { skillsGate } = await import("../skills/skills-gate.js");
+          const { skillsGate } = await import("../Skills/skills-gate.js");
           const raw = typeof args?.skill_id === "string" ? args.skill_id.trim() : "";
           // Canon: skills live inside the owning workspace folder, so discovery
           // and expansion are scoped to the caller's workspace.
@@ -1458,7 +1476,7 @@ export class ToolRegistry {
           const relPath = rawPath || ".";
 
           const [{ resolveWorkspaceLocalRoot }, { isVisibleEntryName }] = await Promise.all([
-            import("../workspace/workspace-gate.js"),
+            import("../Workspace/workspace-gate.js"),
             import("../Filesystem/filesystem-gate.js"),
           ]);
           const zoneARoot = await resolveWorkspaceLocalRoot(ctx?.workspaceId ?? null);
@@ -1480,9 +1498,18 @@ export class ToolRegistry {
 
           if (targetStat.isDirectory()) {
             const entries = await fs.readdir(resolved, { withFileTypes: true });
-            const listed = entries
-              .filter((entry) => isVisibleEntryName(entry.name))
-              .map((entry) => ({ name: entry.name, type: entry.isDirectory() ? "directory" : "file" }))
+            const listed = (
+              await Promise.all(
+                entries
+                  .filter((entry) => isVisibleEntryName(entry.name))
+                  .map(async (entry) => {
+                    const st = await fs.stat(path.join(resolved, entry.name)).catch(() => null);
+                    if (!st) return null;
+                    return { name: entry.name, type: st.isDirectory() ? "directory" : "file" };
+                  }),
+              )
+            )
+              .filter((entry): entry is { name: string; type: "directory" | "file" } => entry !== null)
               .sort((a, b) =>
                 a.type === b.type ? a.name.localeCompare(b.name) : a.type === "directory" ? -1 : 1,
               );
@@ -1581,7 +1608,7 @@ export class ToolRegistry {
           if (!agentId) {
             return { success: false, output: "", error: "create_artifact requires an agent context." };
           }
-          const { artifactsGate } = await import("../artifacts/artifacts-gate.js");
+          const { artifactsGate } = await import("../Artifacts/artifacts-gate.js");
           const row = await artifactsGate.create({
             workspaceId: ctx?.workspaceId ?? "default",
             producerAgent: agentId,

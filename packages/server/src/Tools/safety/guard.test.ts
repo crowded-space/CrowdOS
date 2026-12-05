@@ -354,4 +354,18 @@ describe("SEC-3 · Command policy classification", () => {
       expect(verdictOf("find . -name x")).toBe("ASK");
     });
   });
+
+  describe("WP-4 Guard bypass regressions", () => {
+    it("catches quote-split DENY bypasses like r'm' -rf / and no\"\"de -e", () => {
+      expect(verdictOf("r'm' -rf /")).toBe("DENY");
+      expect(verdictOf('no""de -e "process.exit(1)"')).toBe("DENY");
+    });
+
+    it("blocks sort output redirection flags (-o and --output) from ALLOW", () => {
+      expect(verdictOf("sort -o out.txt input.txt")).toBe("ASK");
+      expect(verdictOf("sort --output=out.txt input.txt")).toBe("ASK");
+      expect(Guard.isCommandWhitelisted("sort -o out.txt input.txt")).toBe(false);
+      expect(verdictOf("sort -u input.txt")).toBe("ALLOW");
+    });
+  });
 });

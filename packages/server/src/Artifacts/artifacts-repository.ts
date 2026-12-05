@@ -1,24 +1,27 @@
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { eq, desc, lt, and, inArray, sql } from "drizzle-orm";
-import { getDb, isConnectionError, isDatabaseConfigured } from "../shared/config/database.js";
+import { getDb, isConnectionError, isDatabaseConfigured, runWithDb } from "../shared/config/database.js";
+import { isInsideRoot } from "../Filesystem/filesystem-gate.js";
 import { artifacts } from "../db/schema.js";
-import type { BrokerEventMap } from "../event-broker/event-broker-gate.js";
+import type { BrokerEventMap } from "../EventBroker/event-broker-gate.js";
 // Gate-only: the Workspace domain exposes the artifact-dir resolution ports, so
 // Artifacts never reaches past its facade (Domain Facade Standard §2).
 import {
+  forEachWorkspaceDb,
   getWorkspaceRecord,
   resolveArtifactsDir,
   resolveRecordArtifactDir,
   resolveWorkspaceFolder,
   toFolderRelative,
-} from "../workspace/workspace-gate.js";
+} from "../Workspace/workspace-gate.js";
 import {
   localFindArtifactByDedupeKey,
   localGetArtifact,
   localListArtifactsByRun,
   localListArtifactsByWorkspace,
+  localPurgeExpiredArtifacts,
   localUpsertArtifact,
 } from "./artifact-local-store.js";
 import type { CreateArtifactInput, ArtifactRow } from "./artifact-types.js";
@@ -81,10 +84,15 @@ export async function writeArtifactFile(input: CreateArtifactInput, artifactId: 
     if (!folder) return null;
     const record = await getWorkspaceRecord(input.workspaceId).catch(() => null);
     const artifactDir = resolveRecordArtifactDir(record);
-    const runSegment = input.runId ? String(input.runId) : "unscoped";
-    const dir = join(resolveArtifactsDir(folder, artifactDir), runSegment);
-    await fs.mkdir(dir, { recursive: true });
+    const artifactsRoot = resolveArtifactsDir(folder, artifactDir);
+    const sanitizedRun = input.runId ? String(input.runId).replace(/[^A-Za-z0-9._-]/g, "_") : "unscoped";
+    const runSegment = !sanitizedRun || sanitizedRun === "." || sanitizedRun === ".." ? "unscoped" : sanitizedRun;
+    const dir = join(artifactsRoot, runSegment);
     const file = join(dir, artifactId + "." + extensionFor(input.type, input.path));
+    if (!isInsideRoot(resolve(file), resolve(artifactsRoot))) {
+      return null;
+    }
+    await fs.mkdir(dir, { recursive: true });
     // A base64 data URI is a BINARY body (browser screenshots): decode before
     // writing. Writing it as utf8 would store the base64 text, not the image.
     const dataUri = /^data:[^;,]+;base64,(.*)$/s.exec(body);
@@ -214,7 +222,7 @@ export async function createArtifact(input: CreateArtifactInput): Promise<Artifa
 async function emitArtifactEvents(input: CreateArtifactInput, artifactId: string): Promise<void> {
   try {
     // Shared instance: a fresh EventBroker would reach no subscriber.
-    const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+    const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
     const broker = getSharedBroker();
     if (!broker) {
       console.warn("[artifacts] dropped artifact.created/updated: no shared broker registered");
@@ -297,19 +305,46 @@ export async function listArtifactsByWorkspace(workspaceId: string, opts?: { lim
  *  locks on one unbounded DELETE. */
 const PURGE_BATCH_SIZE = 500;
 
-export async function purgeExpiredArtifacts(before: Date): Promise<number> {
-  const db = getDb();
+async function purgeExpiredInDb(db: ReturnType<typeof getDb>, before: Date): Promise<number> {
   let purged = 0;
   for (;;) {
     const expired = await db
-      .select({ id: artifacts.id })
+      .select({ id: artifacts.id, workspaceId: artifacts.workspaceId, path: artifacts.path })
       .from(artifacts)
       .where(lt(artifacts.createdAt, before))
       .limit(PURGE_BATCH_SIZE);
     if (expired.length === 0) break;
     await db.delete(artifacts).where(inArray(artifacts.id, expired.map((row) => row.id)));
     purged += expired.length;
+    for (const row of expired) {
+      if (!row.path) continue;
+      const folder = await resolveWorkspaceFolder(row.workspaceId).catch(() => null);
+      if (!folder) continue;
+      const rootResolved = resolve(folder);
+      const fullPath = resolve(rootResolved, row.path);
+      if (isInsideRoot(fullPath, rootResolved)) {
+        await fs.unlink(fullPath).catch(() => undefined);
+      }
+    }
   }
+  return purged;
+}
+
+export async function purgeExpiredArtifacts(before: Date): Promise<number> {
+  let purged = 0;
+  await forEachWorkspaceDb(async (db) => {
+    await runWithDb(db, async () => {
+      purged += await purgeExpiredInDb(db, before);
+    });
+  });
+  if (isDatabaseConfigured()) {
+    try {
+      purged += await purgeExpiredInDb(getDb(), before);
+    } catch (err) {
+      if (!isConnectionError(err)) throw err;
+    }
+  }
+  purged += await localPurgeExpiredArtifacts(before);
   return purged;
 }
 

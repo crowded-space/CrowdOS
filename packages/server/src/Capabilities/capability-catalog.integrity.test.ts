@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 
 import { BUILTIN_CAPABILITIES, CAPABILITY_DOMAINS } from "./capabilities-gate.js";
-import { toolRegistry } from "../tools/tools-gate.js";
+import { toolRegistry } from "../Tools/tools-gate.js";
 
 describe("§21 catalog integrity against the live registry", () => {
   it("names only tool ids that exist in the registry", () => {

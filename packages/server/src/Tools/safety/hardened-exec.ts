@@ -61,6 +61,14 @@ export async function execHardened(options: HardenedExecOptions): Promise<Harden
   const timeoutMs = options.timeoutMs ?? 300000;
   const maxBufferChars = options.maxBufferChars ?? 1024 * 1024;
 
+  if (signal?.aborted) {
+    return {
+      success: false,
+      output: "",
+      error: "Command aborted before completion and its process tree was terminated.",
+    };
+  }
+
   return await new Promise<HardenedExecResult>((resolve) => {
     let settled = false;
     let child: ChildProcess;
@@ -86,6 +94,7 @@ export async function execHardened(options: HardenedExecOptions): Promise<Harden
     let stdout = "";
     let stderr = "";
     let truncatedByCap = false;
+    let stderrTruncated = false;
     // Cap DURING accumulation: clipping only at finish lets `yes|cat /dev/zero`
     // OOM the server before the clip runs. Kill the tree on exceed.
     const onData = (chunk: Buffer, sink: "out" | "err") => {
@@ -99,9 +108,12 @@ export async function execHardened(options: HardenedExecOptions): Promise<Harden
           killTree();
           finish({ success: false, output: stdout, error: `Output exceeded ${maxBufferChars} chars; process tree terminated.` });
         }
-      } else {
+      } else if (!stderrTruncated) {
         stderr += text;
-        if (stderr.length > maxBufferChars) stderr = stderr.slice(0, maxBufferChars);
+        if (stderr.length >= maxBufferChars) {
+          stderr = stderr.slice(0, maxBufferChars);
+          stderrTruncated = true;
+        }
       }
     };
     child.stdout?.on("data", (chunk: Buffer) => onData(chunk, "out"));

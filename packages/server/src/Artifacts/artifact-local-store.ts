@@ -11,6 +11,10 @@
 // ponytail: O(n) scans per read + full bodies in the index; single-user local
 // mode only (PG carries multi-process/production).
 
+import { promises as fs } from "node:fs";
+import { resolve } from "node:path";
+import { isInsideRoot } from "../Filesystem/filesystem-gate.js";
+import { resolveWorkspaceFolder } from "../Workspace/workspace-gate.js";
 import {
   candidateWorkspaceScopes,
   mutateJsonArray,
@@ -154,4 +158,40 @@ export async function localListArtifactsByWorkspace(
   opts?: { limit?: number; offset?: number },
 ): Promise<ArtifactRow[]> {
   return localScan({ workspaceId, limit: opts?.limit, offset: opts?.offset });
+}
+
+/** Prune expired rows from local artifact indexes and best-effort unlink their files. */
+export async function localPurgeExpiredArtifacts(before: Date): Promise<number> {
+  const cutoffMs = before.getTime();
+  let purged = 0;
+  for (const scope of candidateWorkspaceScopes()) {
+    const removed: LocalArtifactRow[] = [];
+    await mutateJsonArray<LocalArtifactRow>(
+      INDEX_FILE,
+      (rows) => {
+        for (let i = rows.length - 1; i >= 0; i--) {
+          const row = rows[i];
+          const createdMs = Date.parse(row.createdAt);
+          if (Number.isFinite(createdMs) && createdMs < cutoffMs) {
+            removed.push(row);
+            rows.splice(i, 1);
+          }
+        }
+      },
+      scope,
+    );
+    if (removed.length === 0) continue;
+    purged += removed.length;
+    const folder = await resolveWorkspaceFolder(scope).catch(() => null);
+    if (!folder) continue;
+    const rootResolved = resolve(folder);
+    for (const row of removed) {
+      if (!row.path) continue;
+      const fullPath = resolve(rootResolved, row.path);
+      if (isInsideRoot(fullPath, rootResolved)) {
+        await fs.unlink(fullPath).catch(() => undefined);
+      }
+    }
+  }
+  return purged;
 }

@@ -39,8 +39,8 @@ vi.mock("../shared/config/database.js", async (importOriginal) => {
   return { ...actual, getDb: () => fakeDb };
 });
 
-vi.mock("../workspace/workspace-gate.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../workspace/workspace-gate.js")>();
+vi.mock("../Workspace/workspace-gate.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../Workspace/workspace-gate.js")>();
   return {
     ...actual,
     resolveWorkspaceFolder: async () => h.folder,
@@ -50,8 +50,8 @@ vi.mock("../workspace/workspace-gate.js", async (importOriginal) => {
 
 import { artifactsGate } from "./artifacts-gate.js";
 import type { CreateArtifactInput } from "./artifacts-gate.js";
-import { EventBroker, resetSharedBrokerForTests, setSharedBroker } from "../event-broker/event-broker-gate.js";
-import type { BrokerEvent, BrokerEventMap } from "../event-broker/event-broker-gate.js";
+import { EventBroker, resetSharedBrokerForTests, setSharedBroker } from "../EventBroker/event-broker-gate.js";
+import type { BrokerEvent, BrokerEventMap } from "../EventBroker/event-broker-gate.js";
 
 // ART-13 compile-time pin: the expected payload literal itself must satisfy the
 // BrokerEventMap contract. If the contract shape drifts (field renamed/removed),

@@ -5,12 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ToolExecutor } from "./tool-executor.js";
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
-import { queueGate } from "../queue/queue-gate.js";
+import { queueGate } from "../Queue/queue-gate.js";
 import * as databaseMod from "../shared/config/database.js";
 
 // The agent must be allowed to call system_scheduler; the store under test is
 // the REAL queue gate (only the provider boundary is faked).
-vi.mock("../skills/skills-gate.js", () => ({
+vi.mock("../Skills/skills-gate.js", () => ({
   skillsGate: { getResolvedToolsForAgent: async () => ["system_scheduler"] },
 }));
 

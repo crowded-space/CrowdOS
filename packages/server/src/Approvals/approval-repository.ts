@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, gt, isNull, lt, desc } from "drizzle-orm";
+import { and, eq, gt, isNull, lt, desc, or } from "drizzle-orm";
 import { getDb, withTransaction } from "../shared/config/database.js";
 import { approvalRequests } from "../db/schema.js";
 import type { ApprovalRiskClass, ApprovalStatus, CreateApprovalInput, DecideApprovalInput } from "./approval-types.js";
@@ -147,7 +147,13 @@ export async function decide(id: string, input: DecideApprovalInput): Promise<Ap
         decidedBy: input.decidedBy,
         decidedAt: now,
       })
-      .where(and(eq(approvalRequests.id, id), eq(approvalRequests.status, "pending")))
+      .where(
+        and(
+          eq(approvalRequests.id, id),
+          eq(approvalRequests.status, "pending"),
+          or(isNull(approvalRequests.expiresAt), gt(approvalRequests.expiresAt, now)),
+        ),
+      )
       .returning();
     if (!claimed) return null;
 

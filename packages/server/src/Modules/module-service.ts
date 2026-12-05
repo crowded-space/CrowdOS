@@ -1,11 +1,11 @@
 ﻿import { eq, asc } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { getDb, dbScopeKey, resolveTier, isConnectionError } from "../shared/config/database.js";
-import { tierContextFor } from "../workspace/workspace-gate.js";
+import { tierContextFor } from "../Workspace/workspace-gate.js";
 import { TtlCache } from "../shared/core/ttl-cache.js";
 import { compileGoogleEndpoint } from "../shared/core/google-model-helpers.js";
 import { encrypt, decrypt } from "../shared/core/secret-box.js";
-import { skillsGate } from "../skills/skills-gate.js";
+import { skillsGate } from "../Skills/skills-gate.js";
 import {
   agents,
   modelModules,
@@ -44,18 +44,22 @@ import {
   localGetInstructionModule,
   localUpsertInstructionModule,
   localDeleteInstructionModule,
+  localInstructionModuleOwnerScope,
   localListToolkitModules,
   localGetToolkitModule,
   localUpsertToolkitModule,
   localDeleteToolkitModule,
+  localToolkitModuleOwnerScope,
   localListConstraintsModules,
   localGetConstraintsModule,
   localUpsertConstraintsModule,
   localDeleteConstraintsModule,
+  localConstraintsModuleOwnerScope,
   localListCapabilitiesModules,
   localGetCapabilitiesModule,
   localUpsertCapabilitiesModule,
   localDeleteCapabilitiesModule,
+  localCapabilitiesModuleOwnerScope,
 } from "./module-local-store.js";
 
 /**
@@ -95,7 +99,7 @@ export type { ModuleType };
 // context-pipeline-manager, which instantiates the middlewares at module
 // eval time (they'd still be half-initialized).
 async function invalidateRuntimeModelCache(): Promise<void> {
-  const { runtimeGate } = await import("../runtime/runtime-gate.js");
+  const { runtimeGate } = await import("../Runtime/runtime-gate.js");
   runtimeGate.invalidateModelModuleCache();
 }
 
@@ -113,7 +117,7 @@ function referrersOf(roster: any[], moduleType: ModuleType, moduleId: string): a
 }
 
 export async function findReferencingAgents(moduleType: ModuleType, moduleId: string, workspaceId?: string | null) {
-  const { agentRegistry } = await import("../agents/agent-gate.js");
+  const { agentRegistry } = await import("../Agents/agent-gate.js");
   // null/undefined = legacy cross-workspace search (both legs: PG has no
   // workspace filter, local fans out); a named scope stays tenant-scoped.
   // M-05: guard lookups need the full roster — the default 200 cap
@@ -720,7 +724,8 @@ export async function updateInstructionModule(id: string, body: UpdateInstructio
     const existing = await localGetInstructionModule(id, workspaceId);
     if (!existing) return null;
     const row: InstructionModule = { ...existing, ...(body as any), updatedAt: new Date() };
-    await localUpsertInstructionModule(serializeRow(row), workspaceId);
+    const ownerScope = await localInstructionModuleOwnerScope(id, workspaceId);
+    await localUpsertInstructionModule(serializeRow(row), ownerScope);
     return row;
   }
   const [res] = await getDb()
@@ -782,7 +787,8 @@ export async function updateToolkitModule(id: string, body: UpdateToolkitModuleB
     const existing = await localGetToolkitModule(id, workspaceId);
     if (!existing) return null;
     const row: ToolkitModule = { ...existing, ...(body as any), updatedAt: new Date() };
-    await localUpsertToolkitModule(serializeRow(row), workspaceId);
+    const ownerScope = await localToolkitModuleOwnerScope(id, workspaceId);
+    await localUpsertToolkitModule(serializeRow(row), ownerScope);
     skillsGate.invalidateAgentCaches();
     return row;
   }
@@ -851,7 +857,8 @@ export async function updateConstraintsModule(id: string, body: UpdateConstraint
     const existing = await localGetConstraintsModule(id, workspaceId);
     if (!existing) return null;
     const row: ConstraintsModule = { ...existing, ...(body as any), updatedAt: new Date() };
-    await localUpsertConstraintsModule(serializeRow(row), workspaceId);
+    const ownerScope = await localConstraintsModuleOwnerScope(id, workspaceId);
+    await localUpsertConstraintsModule(serializeRow(row), ownerScope);
     return row;
   }
   const [res] = await getDb()
@@ -915,7 +922,8 @@ export async function updateCapabilitiesModule(id: string, body: UpdateCapabilit
     const existing = await localGetCapabilitiesModule(id, workspaceId);
     if (!existing) return null;
     const row: CapabilitiesModule = { ...existing, ...(body as any), updatedAt: new Date() };
-    await localUpsertCapabilitiesModule(serializeRow(row), workspaceId);
+    const ownerScope = await localCapabilitiesModuleOwnerScope(id, workspaceId);
+    await localUpsertCapabilitiesModule(serializeRow(row), ownerScope);
     return row;
   }
   const [res] = await getDb()

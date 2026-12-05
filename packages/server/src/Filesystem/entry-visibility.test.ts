@@ -20,8 +20,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { REPO_MARKER_NAMES, isVisibleEntryName } from "./entry-visibility.js";
 import { filesystemGate } from "./filesystem-gate.js";
-import { channelMountGate } from "../channel-mounts/channel-mount-gate.js";
-import { setRegistryFilePathForTests } from "../workspace/workspace-registry.js";
+import { channelMountGate } from "../ChannelMounts/channel-mount-gate.js";
+import { setRegistryFilePathForTests } from "../Workspace/workspace-registry.js";
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
 
 const TEST_ROOT = realpathSync(mkdtempSync(join(tmpdir(), "crowdos-visibility-")));

@@ -16,7 +16,7 @@ import { eq } from "drizzle-orm";
 import { getDb, isDatabaseConfigured } from "../../shared/config/database.js";
 import { mcpServers } from "../../db/schema.js";
 
-const REQUEST_TIMEOUT_MS = 30000;
+const REQUEST_TIMEOUT_MS = 45_000;
 const STDIN_BUFFER_MAX_BYTES = 10 * 1024 * 1024;
 const KILL_ESCALATION_MS = 5000;
 const CIRCUIT_BREAKER_THRESHOLD = 5;
@@ -571,7 +571,16 @@ export class McpClientManager extends EventEmitter {
     }
   }
 
-  private killChild(session: McpProcessSession): void {
+  private killChild(session: McpProcessSession, reason = "process terminated"): void {
+    this.failPending(
+      session,
+      new McpServerCrashedError(
+        session.config.id,
+        null,
+        null,
+        `MCP server '${session.config.id}' ${reason}`,
+      ),
+    );
     const child = session.process;
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
     // Tree kill (grandchildren orphaned otherwise) — same killer as hardened exec.
@@ -643,7 +652,7 @@ export class McpClientManager extends EventEmitter {
     this.cleanupTools(session);
 
     if (session.process) {
-      this.killChild(session);
+      this.killChild(session, "disconnected");
       session.process = undefined;
     }
     session.exited = true;

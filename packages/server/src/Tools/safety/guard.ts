@@ -117,7 +117,6 @@ export class Guard {
       Guard.existsCache.set(p, true);
       return true;
     } catch {
-      Guard.existsCache.set(p, false);
       return false;
     }
   }
@@ -363,6 +362,13 @@ export class Guard {
       return null;
     }
 
+    if (base === "sort") {
+      if (args.some((a) => /^(?:-[a-zA-Z]*o|--output(?:=|$))/.test(a))) {
+        return "sort output redirection (-o/--output) requires approval";
+      }
+      return null;
+    }
+
     return null;
   }
 
@@ -370,6 +376,10 @@ export class Guard {
     if (tokens.length === 0) return false;
     const base = Guard.baseName(tokens[0]);
     const args = tokens.slice(1);
+
+    if (base === "sort" && args.some((a) => /^(?:-[a-zA-Z]*o|--output(?:=|$))/.test(a))) {
+      return false;
+    }
 
     if (SAFE_BASES.has(base)) return true;
 
@@ -393,9 +403,16 @@ export class Guard {
 
     const cmdLower = command.toLowerCase().trim();
     const cmd = command.trim();
+    const normalized = Guard.tokenizeCommand(cmd).join(" ");
+    const normalizedLower = normalized.toLowerCase();
 
     for (const { pattern, reason } of DENY_PATTERNS) {
-      if (pattern.test(cmdLower) || pattern.test(cmd)) {
+      if (
+        pattern.test(cmdLower) ||
+        pattern.test(cmd) ||
+        pattern.test(normalizedLower) ||
+        pattern.test(normalized)
+      ) {
         return { decision: "DENY", reason, riskLevel: "high" };
       }
     }
@@ -424,9 +441,16 @@ export class Guard {
   private static legacyEvaluateCommand(command: string): CommandVerdict {
     const cmdLower = command.toLowerCase().trim();
     const cmd = command.trim();
+    const normalized = Guard.tokenizeCommand(cmd).join(" ");
+    const normalizedLower = normalized.toLowerCase();
 
     for (const { pattern, reason } of DENY_PATTERNS) {
-      if (pattern.test(cmdLower) || pattern.test(cmd)) {
+      if (
+        pattern.test(cmdLower) ||
+        pattern.test(cmd) ||
+        pattern.test(normalizedLower) ||
+        pattern.test(normalized)
+      ) {
         return { decision: "DENY", reason, riskLevel: "high" };
       }
     }

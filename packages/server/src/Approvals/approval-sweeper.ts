@@ -1,11 +1,19 @@
-import { approvalGate, emitDecided } from "./approval-gate.js";
-import { runsGate } from "../runs/runs-gate.js";
-import { EventBroker } from "../event-broker/event-broker-gate.js";
-import { getSharedBroker } from "../event-broker/event-broker-gate.js";
+import { expirePendingApprovals, findPendingByRun } from "./approval-repository.js";
+import { emitDecided } from "./approval-events.js";
+import { runsGate } from "../Runs/runs-gate.js";
+import { EventBroker } from "../EventBroker/event-broker-gate.js";
+import { getSharedBroker } from "../EventBroker/event-broker-gate.js";
 import { runWithDb } from "../shared/config/database.js";
-import { forEachWorkspaceDb } from "../workspace/workspace-gate.js";
+import { forEachWorkspaceDb } from "../Workspace/workspace-gate.js";
 
 let interval: NodeJS.Timeout | null = null;
+let initialTimer: NodeJS.Timeout | null = null;
+
+function isNoDatabaseError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  if ((err as { code?: unknown }).code === "NO_DATABASE") return true;
+  return /database_url is not set/i.test(String((err as { message?: unknown }).message ?? ""));
+}
 
 // AP-016 convergence contract — concurrent sweeps (API inline timer + worker
 // timer in separate processes; no leader election) converge by construction:
@@ -33,12 +41,16 @@ export async function sweepApprovalsOnce(broker?: unknown): Promise<number> {
     await runWithDb(db, async () => {
       total += await sweepOneDb(broker, null);
     });
-  } catch {}
+  } catch (err) {
+    if (!isNoDatabaseError(err)) {
+      console.warn("[ApprovalSweeper] ambient sweep failed", (err as Error)?.message || err);
+    }
+  }
   return total;
 }
 
 async function sweepOneDb(broker?: unknown, workspaceId?: string | null): Promise<number> {
-  const expiredRows = await approvalGate.expirePendingApprovals();
+  const expiredRows = await expirePendingApprovals();
   if (expiredRows.length === 0) return 0;
   // For each expired, resume its run as denied (default-deny policy, run continues)
   // Prefer the explicit broker, then the shared instance. A fresh EventBroker
@@ -56,12 +68,13 @@ async function sweepOneDb(broker?: unknown, workspaceId?: string | null): Promis
     try {
       const run = await runsGate.getById(row.runId);
       const channelId = run?.channelId;
-      // Transition WAITING_FOR_APPROVAL → RUNNING (default-deny resume). If not in waiting state, no-op.
+      // Transition WAITING_FOR_APPROVAL → RUNNING only if no other pending approval remains for this run.
       if (run && run.status === "waiting_for_approval") {
-        // XD-009: funnel through stateGate so the hop emits
-        // run.status_changed like every executor-driven transition.
-        const { stateGate } = await import("../state/state-gate.js");
-        await stateGate.applyRunTransition({ runId: row.runId, to: "running", reason: "approval_expired_default_deny", broker: target, workspaceId: (run as any)?.workspaceId ?? workspaceId ?? null });
+        const otherPending = await findPendingByRun(row.runId);
+        if (otherPending.length === 0) {
+          const { stateGate } = await import("../State/state-gate.js");
+          await stateGate.applyRunTransition({ runId: row.runId, to: "running", reason: "approval_expired_default_deny", broker: target, workspaceId: (run as any)?.workspaceId ?? workspaceId ?? null });
+        }
       }
       // Emit approval.decided with expired for observers (sweeper is sole expiry owner)
       emitDecided(target, {
@@ -86,14 +99,18 @@ async function sweepOneDb(broker?: unknown, workspaceId?: string | null): Promis
 export function startApprovalSweeper(broker?: unknown): void {
   if (interval) return;
   const sweep = () => void sweepApprovalsOnce(broker).catch(err => console.warn("[ApprovalSweeper] sweep failed", err?.message || err));
-  // Run shortly after boot then every 30s
-  setTimeout(sweep, 5000);
+  initialTimer = setTimeout(sweep, 5000);
+  initialTimer.unref?.();
   interval = setInterval(sweep, 30_000);
   interval.unref?.();
   console.log("[ApprovalSweeper] Active — sweep every 30s (TTL default-deny)");
 }
 
 export function stopApprovalSweeper(): void {
+  if (initialTimer) {
+    clearTimeout(initialTimer);
+    initialTimer = null;
+  }
   if (interval) {
     clearInterval(interval);
     interval = null;

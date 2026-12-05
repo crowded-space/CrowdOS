@@ -3,10 +3,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { ToolExecutor } from "./tool-executor.js";
 import { toolRegistry } from "./tool-registry.js";
 import type { ToolDefinition } from "./tool-types.js";
-import * as workspaceGateMod from "../workspace/workspace-gate.js";
-import { skillsGate } from "../skills/skills-gate.js";
-import { approvalGate } from "../approvals/approval-gate.js";
-import { runsGate } from "../runs/runs-gate.js";
+import * as workspaceGateMod from "../Workspace/workspace-gate.js";
+import { skillsGate } from "../Skills/skills-gate.js";
+import { approvalGate } from "../Approvals/approval-gate.js";
+import { runsGate } from "../Runs/runs-gate.js";
 
 const dbAls = new AsyncLocalStorage<unknown>();
 let currentChannelFsPolicy: unknown = null;

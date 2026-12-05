@@ -52,11 +52,12 @@ export function dedupeByUrl(results: SearchResult[]): { deduped: SearchResult[];
       if (!r || typeof r.url !== "string") throw new Error("malformed result: missing url")
       const key = normalizeUrl(r.url)
       if (seen.has(key)) {
-        // SP-08: merge a missing timestamp from the duplicate onto the kept
-        // row so freshness sort does not bury it as unparsable.
         const kept = seen.get(key)!;
         if (!(kept as unknown as Record<string, unknown>).timestamp && (r as unknown as Record<string, unknown>).timestamp) {
-          (kept as unknown as Record<string, unknown>).timestamp = (r as unknown as Record<string, unknown>).timestamp;
+          const cloned = { ...kept, timestamp: (r as unknown as Record<string, unknown>).timestamp } as SearchResult;
+          seen.set(key, cloned);
+          const idx = deduped.indexOf(kept);
+          if (idx !== -1) deduped[idx] = cloned;
         }
         duplicates.push({ url: r.url, duplicateOf: seen.get(key)!.url })
       } else {
@@ -103,6 +104,15 @@ export function dedupeEvidence(
       if (!r || typeof r.url !== "string") throw new Error("malformed result: missing url")
       const nUrl = normalizeUrl(r.url)
       if (seenUrls.has(nUrl)) {
+        const kept = seenUrls.get(nUrl)!;
+        if (!(kept as unknown as Record<string, unknown>).timestamp && (r as unknown as Record<string, unknown>).timestamp) {
+          const cloned = { ...kept, timestamp: (r as unknown as Record<string, unknown>).timestamp } as SearchResult;
+          seenUrls.set(nUrl, cloned);
+          const idx = deduped.indexOf(kept);
+          if (idx !== -1) deduped[idx] = cloned;
+          const snip = seenSnippets.find((s) => s.result === kept);
+          if (snip) snip.result = cloned;
+        }
         duplicates.push({ url: r.url, reason: "duplicate_url", duplicateOf: seenUrls.get(nUrl)!.url })
         continue
       }

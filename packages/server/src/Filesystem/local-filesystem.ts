@@ -181,9 +181,9 @@ export class LocalFilesystem {
             return {
               name: entry.name,
               path: normalizePath(join(path, entry.name)),
-              type: entry.isDirectory() ? "directory" : "file",
+              type: stat.isDirectory() ? "directory" : "file",
               size: stat.size,
-              mimeType: entry.isFile() ? guessMimeType(entry.name) : null,
+              mimeType: stat.isFile() ? guessMimeType(entry.name) : null,
               updatedAt: stat.mtime,
             };
           } catch {

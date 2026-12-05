@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 config();
 
 type ApprovalRepo = typeof import("./approval-repository.js");
-type RunsRepo = typeof import("../runs/runs-repository.js");
+type RunsRepo = typeof import("../Runs/runs-repository.js");
 
 interface DbProbe { ok: boolean; sql: postgres.Sql | null; }
 
@@ -55,7 +55,7 @@ let runsRepo: RunsRepo | null = null;
 beforeAll(async () => {
   if (!probe.ok) return;
   approvalRepo = await import("./approval-repository.js");
-  runsRepo = await import("../runs/runs-repository.js");
+  runsRepo = await import("../Runs/runs-repository.js");
 });
 
 afterAll(async () => {

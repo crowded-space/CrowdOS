@@ -243,4 +243,71 @@ describe("browser session close", () => {
     await expect(enqueueCommand("ws-ctx-close", async (p) => p.title())).resolves.toBe("Launch-2");
     expect(launches).toBe(2);
   });
+
+  it("does not launch a ghost browser if session is closed while queued without a handle", async () => {
+    let opens = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    let firstStarted!: () => void;
+    const started = new Promise<void>((r) => {
+      firstStarted = r;
+    });
+
+    setBrowserLauncherForTests(async () => {
+      opens += 1;
+      return {
+        page: fakePage({
+          goto: async () => {
+            firstStarted();
+            await firstGate;
+            throw new Error("nav failed");
+          },
+        }),
+        close: async () => {},
+      };
+    });
+
+    const first = enqueueCommand("ws-ghost", async (p) => p.goto("https://a.example"));
+    await started;
+    // Simulate handle cleared before close (e.g. page crashed) while second command is queued
+    const second = enqueueCommand("ws-ghost", async (p) => p.title());
+    const closing = closeWorkspaceSession("ws-ghost");
+    releaseFirst();
+
+    await expect(first).rejects.toThrow("nav failed");
+    await expect(second).resolves.toBe("Fake");
+    await closing;
+    expect(opens).toBe(1);
+  });
+
+  it("awaits in-flight closeWorkspaceSession before launching a new browser", async () => {
+    const events: string[] = [];
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((r) => {
+      releaseClose = r;
+    });
+    setBrowserLauncherForTests(async () => {
+      events.push("launch");
+      return {
+        page: fakePage(),
+        close: async () => {
+          events.push("close-start");
+          await closeGate;
+          events.push("close-end");
+        },
+      };
+    });
+
+    await enqueueCommand("ws-serialize-close", async (p) => p.title());
+    const closing = closeWorkspaceSession("ws-serialize-close");
+    await sleep(5);
+    const next = enqueueCommand("ws-serialize-close", async (p) => p.title());
+    await sleep(5);
+    expect(events).toEqual(["launch", "close-start"]);
+    releaseClose();
+    await Promise.all([closing, next]);
+    expect(events).toEqual(["launch", "close-start", "close-end", "launch"]);
+  });
 });

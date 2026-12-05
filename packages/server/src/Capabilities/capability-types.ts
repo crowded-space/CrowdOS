@@ -10,7 +10,7 @@
 //   discoverable  -> VisibleCapability   (id + domain + one-line summary)
 //   lazily expanded -> ExpandedCapability (full tool schemas, on request)
 
-import type { LLMToolDefinition } from "../runtime/types.js";
+import type { LLMToolDefinition } from "../Runtime/types.js";
 
 /** The eight operational domains named in §21. */
 export type CapabilityDomain =

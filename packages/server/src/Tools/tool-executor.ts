@@ -1,12 +1,13 @@
+import fsp from "node:fs/promises";
 import path from "node:path";
 import { Guard } from "./safety/guard.js";
 import { toolRegistry, resolveToolRoot } from "./tool-registry.js";
-import { skillsGate } from "../skills/skills-gate.js";
+import { skillsGate } from "../Skills/skills-gate.js";
 import { timeAsync, recordTiming } from "../shared/core/perf-metrics.js";
 import type { ToolResult, ToolExecutionContext, ToolEffectClass } from "./tool-types.js";
 import { ToolTimeoutError } from "./tool-types.js";
-import { approvalGate, APPROVAL_REUSABLE_TTL_MS } from "../approvals/approval-gate.js";
-import { runsGate } from "../runs/runs-gate.js";
+import { approvalGate, APPROVAL_REUSABLE_TTL_MS } from "../Approvals/approval-gate.js";
+import { runsGate } from "../Runs/runs-gate.js";
 
 /**
  * PERF-8 static read/write classifier. Registration metadata (ToolDefinition /
@@ -81,7 +82,7 @@ function waitForApprovalDecision(opts: {
   onPoll?: () => void;
   agentDb?: unknown;
   runWithDb?: (db: unknown, fn: () => Promise<ApprovalRow>) => Promise<ApprovalRow>;
-}): Promise<ApprovalRow> {
+}): Promise<{ row: ApprovalRow; fromBroker: boolean }> {
   const { pendingId, pendingTtl, startWait, abortSignal, partialCtx, onPoll, agentDb, runWithDb } = opts;
   const readApproval = (): Promise<ApprovalRow> =>
     agentDb && runWithDb
@@ -98,14 +99,14 @@ function waitForApprovalDecision(opts: {
     if (timer) clearTimeout(timer);
   };
 
-  return new Promise<ApprovalRow>((resolve) => {
+  return new Promise<{ row: ApprovalRow; fromBroker: boolean }>((resolve) => {
     if (abortSignal?.aborted) {
-      resolve(null);
+      resolve({ row: null, fromBroker: false });
       return;
     }
     const onAbort = () => {
       cleanup();
-      resolve(null);
+      resolve({ row: null, fromBroker: false });
     };
     abortSignal?.addEventListener('abort', onAbort, { once: true });
 
@@ -118,14 +119,10 @@ function waitForApprovalDecision(opts: {
         // Shared instance for the fast-path subscription: subscribing
         // on a fresh EventBroker would never see the decision event.
         // No shared broker → poll-only (no orphan subscription).
-        const sharedMod = !evtBroker?.on ? await import("../event-broker/event-broker-gate.js").then(m => (m as any).getSharedBroker?.() ?? null).catch(() => null) : null;
+        const sharedMod = !evtBroker?.on ? await import("../EventBroker/event-broker-gate.js").then(m => (m as any).getSharedBroker?.() ?? null).catch(() => null) : null;
         const targetBroker = evtBroker?.on ? evtBroker : (sharedMod as any)?.on ? sharedMod : null;
         if (targetBroker && typeof targetBroker.on === 'function') {
           const handler = (payload: any) => {
-            // Broker delivers the ENVELOPE {eventId, type, channelId,
-            // payload, timestamp} — reading approvalId off the envelope
-            // itself always missed, so the "fast path" never fired and
-            // every decision waited for the poll fallback.
             const pid =
               payload?.payload?.approvalId ?? payload?.payload?.id ??
               payload?.approvalId ?? payload?.id ?? payload?.eventId;
@@ -133,8 +130,7 @@ function waitForApprovalDecision(opts: {
             if (settled) return;
             cleanup();
             abortSignal?.removeEventListener('abort', onAbort);
-            // Fast path: fetch decided row once
-            readApproval().then(r => resolve(r)).catch(() => resolve(null));
+            readApproval().then(r => resolve({ row: r, fromBroker: true })).catch(() => resolve({ row: null, fromBroker: true }));
           };
           try {
             const subId = targetBroker.on('approval.decided', undefined, handler as any);
@@ -158,7 +154,7 @@ function waitForApprovalDecision(opts: {
       if (settled) return;
       if (abortSignal?.aborted) {
         cleanup();
-        resolve(null);
+        resolve({ row: null, fromBroker: false });
         return;
       }
       // ponytail: sweeper-only expiry — executor never writes expire, resolves locally and lets sweeper persist.
@@ -166,7 +162,10 @@ function waitForApprovalDecision(opts: {
         const after = await readApproval().catch(() => null);
         cleanup();
         abortSignal?.removeEventListener('abort', onAbort);
-        resolve(after && after.status !== "pending" ? after : after ? ({ ...after, status: "expired" as const } as ApprovalRow) : null);
+        resolve({
+          row: after && after.status !== "pending" ? after : after ? ({ ...after, status: "expired" as const } as ApprovalRow) : null,
+          fromBroker: false,
+        });
         return;
       }
       const current = await readApproval().catch(() => null);
@@ -174,19 +173,19 @@ function waitForApprovalDecision(opts: {
       if (!current) {
         cleanup();
         abortSignal?.removeEventListener('abort', onAbort);
-        resolve(null);
+        resolve({ row: null, fromBroker: false });
         return;
       }
       if (current.status === 'approved' || current.status === 'denied' || current.status === 'expired') {
         cleanup();
         abortSignal?.removeEventListener('abort', onAbort);
-        resolve(current);
+        resolve({ row: current, fromBroker: false });
         return;
       }
       if (current.expiresAt && Date.now() >= new Date(current.expiresAt).getTime()) {
         cleanup();
         abortSignal?.removeEventListener('abort', onAbort);
-        resolve({ ...current, status: 'expired' as const } as ApprovalRow);
+        resolve({ row: { ...current, status: 'expired' as const } as ApprovalRow, fromBroker: false });
         return;
       }
       timer = setTimeout(poll, pollBackoff);
@@ -325,7 +324,7 @@ export class ToolExecutor {
     const startTime = Date.now();
     const __runId = (partialCtx as unknown as { runId?: string | null })?.runId ?? null;
     const __channelId = (partialCtx as unknown as { channelId?: string })?.channelId ?? "general";
-    const __obsMod: typeof import("../observability/observability-gate.js") | null = await import("../observability/observability-gate.js").catch(() => null);
+    const __obsMod: typeof import("../Observability/observability-gate.js") | null = await import("../Observability/observability-gate.js").catch(() => null);
     const __tracing = __obsMod?.observabilityGate ?? null;
     const __span = __tracing ? __tracing.startSpan("tool", { runId: __runId, channelId: __channelId, agentId, attributes: { tool: toolId } }) : null;
 
@@ -340,7 +339,7 @@ export class ToolExecutor {
       let agentDb: unknown = null;
       if (ctxWorkspaceId) {
         try {
-          const { getWorkspaceDb } = await import("../workspace/workspace-gate.js");
+          const { getWorkspaceDb } = await import("../Workspace/workspace-gate.js");
           const resolved = await getWorkspaceDb(ctxWorkspaceId);
           if (resolved?.db) agentDb = resolved.db;
         } catch {
@@ -375,7 +374,7 @@ export class ToolExecutor {
         }
       }
       if (!agent) {
-        const { agentGate } = await import("../agents/agent-gate.js");
+        const { agentGate } = await import("../Agents/agent-gate.js");
         agent = await agentGate.getById(agentId, agentDb as any, ctxWorkspaceId);
       }
 
@@ -393,7 +392,7 @@ export class ToolExecutor {
         agentDb
           ? (runWithDb as (db: unknown, cb: () => Promise<T>) => Promise<T>)(agentDb, fn)
           : fn();
-      const { skillsGate } = await import("../skills/skills-gate.js");
+      const { skillsGate } = await import("../Skills/skills-gate.js");
       const allowedTools = await withAgentDb(() =>
         skillsGate.getResolvedToolsForAgent(agentId, ctxWorkspaceId),
       );
@@ -473,15 +472,25 @@ export class ToolExecutor {
               });
               // Emit audit events for the auto-approved path (fire-and-forget)
               try {
-                const { emitDecided } = await import("../approvals/approval-gate.js");
-                const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+                const { emitDecided } = await import("../Approvals/approval-gate.js");
+                const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
                 const { globalBroker } = await import("../shared/sockets/register-socket-server.js").catch(() => ({ globalBroker: null }));
                 const emitVia = ((partialCtx as unknown as { broker?: unknown })?.broker as { emit: (t: string, p: unknown, o?: unknown) => void } | undefined) ?? (globalBroker as unknown as { emit: (t: string, p: unknown, o?: unknown) => void } | null) ?? (getSharedBroker() as unknown as { emit: (t: string, p: unknown, o?: unknown) => void } | null);
                 const payloadRequested = { runId, approvalId: autoRow.id, tool: toolId, argsPreview, riskClass, scope: scopeHash, autoApproved: true };
                 try {
                   (emitVia as { emit?: (t: string, p: unknown, o?: unknown) => void } | null)?.emit?.("approval.requested" as never, payloadRequested as never, { channelId: channelIdForEvent } as never);
                 } catch {}
-                emitDecided(emitVia, { runId, approvalId: autoRow.id, tool: toolId, decision: "approved", decidedBy: autoRow.decidedBy, scope: scopeHash, autoApproved: true, channelId: channelIdForEvent });
+                emitDecided(emitVia, {
+                  runId,
+                  approvalId: autoRow.id,
+                  tool: toolId,
+                  decision: "approved",
+                  decidedBy: autoRow.decidedBy,
+                  scope: scopeHash,
+                  autoApproved: true,
+                  channelId: channelIdForEvent,
+                  workspaceId: partialCtx?.workspaceId ?? undefined,
+                });
               } catch {}
               // Fall through to handler execution — approval granted via reusable grant
             } catch (e) {
@@ -516,7 +525,7 @@ export class ToolExecutor {
 
             // Emit approval.requested (room-scoped)
             try {
-              const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+              const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
               const { globalBroker } = await import("../shared/sockets/register-socket-server.js").catch(() => ({ globalBroker: null }));
               const emitVia = ((partialCtx as unknown as { broker?: unknown })?.broker as { emit?: (t: string, p: unknown, o?: unknown) => void } | undefined) ?? (globalBroker as unknown as { emit?: (t: string, p: unknown, o?: unknown) => void } | null) ?? (getSharedBroker() as unknown as { emit?: (t: string, p: unknown, o?: unknown) => void } | null);
               const payload = { runId, approvalId: pendingRow.id, tool: toolId, argsPreview, riskClass, scope: scopeHash, requestedBy, expiresAt: expiresAt.toISOString(), workspaceId: workspaceIdForEvent };
@@ -557,33 +566,36 @@ export class ToolExecutor {
               recordTiming("approval.wait_ms", Date.now() - startWait);
               recordTiming("approval.wait_polls", approvalWaitPolls);
             } catch {}
-            if (abortSignal?.aborted || awaited === null) {
+            if (abortSignal?.aborted || awaited.row === null) {
               // Distinguish abort vs disappeared
-              const check = awaited === null && abortSignal?.aborted ? 'approval_cancelled' : 'approval_not_found';
+              const check = awaited.row === null && abortSignal?.aborted ? 'approval_cancelled' : 'approval_not_found';
               try { await runsGate.transition(runId, "running", check); } catch (terr: any) { console.warn(`[ToolExecutor] transition to running failed for run ${runId}:`, terr?.message ?? terr); }
               if (abortSignal?.aborted) throw new Error(`Tool "${toolId}" approval wait cancelled by user.`);
               throw new Error(`Approval ${pendingRow.id} disappeared — denying command.`);
             }
-            decidedRow = awaited;
+            decidedRow = awaited.row;
 
-            // Emit approval.decided for observers (both grant and deny paths)
-            try {
-              const { emitDecided } = await import("../approvals/approval-gate.js");
-              const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
-              const { globalBroker } = await import("../shared/sockets/register-socket-server.js").catch(() => ({ globalBroker: null }));
-              const emitVia = ((partialCtx as unknown as { broker?: unknown })?.broker as { emit: (t: string, p: unknown, o?: unknown) => void } | undefined) ?? (globalBroker as unknown as { emit: (t: string, p: unknown, o?: unknown) => void } | null) ?? (getSharedBroker() as unknown as { emit: (t: string, p: unknown, o?: unknown) => void } | null);
-              const decidedStatus = decidedRow!.status;
-              emitDecided(emitVia, {
-                runId,
-                approvalId: pendingRow.id,
-                tool: toolId,
-                decision: decidedStatus === "approved" ? "approved" : decidedStatus === "denied" ? "denied" : "expired",
-                decidedBy: (decidedRow as unknown as { decidedBy?: string | null })?.decidedBy ?? null,
-                scope: scopeHash,
-                riskClass,
-                channelId: channelIdForEvent,
-              });
-            } catch {}
+            // Emit approval.decided for observers unless already delivered by a live broker event
+            if (!awaited.fromBroker) {
+              try {
+                const { emitDecided } = await import("../Approvals/approval-gate.js");
+                const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
+                const { globalBroker } = await import("../shared/sockets/register-socket-server.js").catch(() => ({ globalBroker: null }));
+                const emitVia = ((partialCtx as unknown as { broker?: unknown })?.broker as { emit: (t: string, p: unknown, o?: unknown) => void } | undefined) ?? (globalBroker as unknown as { emit: (t: string, p: unknown, o?: unknown) => void } | null) ?? (getSharedBroker() as unknown as { emit: (t: string, p: unknown, o?: unknown) => void } | null);
+                const decidedStatus = decidedRow!.status;
+                emitDecided(emitVia, {
+                  runId,
+                  approvalId: pendingRow.id,
+                  tool: toolId,
+                  decision: decidedStatus === "approved" ? "approved" : decidedStatus === "denied" ? "denied" : "expired",
+                  decidedBy: (decidedRow as unknown as { decidedBy?: string | null })?.decidedBy ?? null,
+                  scope: scopeHash,
+                  riskClass,
+                  channelId: channelIdForEvent,
+                  workspaceId: partialCtx?.workspaceId ?? undefined,
+                });
+              } catch {}
+            }
 
             if (decidedRow!.status === "approved") {
               // Resume run RUNNING and fall through to handler execution
@@ -618,53 +630,77 @@ export class ToolExecutor {
           try {
             const chId = (partialCtx as unknown as { channelId?: string })?.channelId;
             const wsId = (partialCtx as unknown as { workspaceId?: string })?.workspaceId;
-            if (chId) {
-              try {
-                const { getDb } = await import("../shared/config/database.js");
-                const { channelSettings, workspaceSafetySettings } = await import("../db/schema.js");
-                const { eq, and } = await import("drizzle-orm");
-                const db = getDb();
-                const toPolicy = (raw: any): FsPolicy | null =>
-                  raw?.requireApprovalFor
-                    ? { requireApprovalFor: raw.requireApprovalFor, autoAllowPaths: raw.autoAllowPaths ?? [], blockPaths: raw.blockPaths ?? [] }
-                    : null;
-                // §30: channel_settings is keyed by (channel_id, workspace_id),
-                // so the read is scoped to this run's workspace.
-                const chRow = await db.query.channelSettings.findFirst({
-                  where: and(
-                    eq(channelSettings.channelId, chId),
-                    eq(channelSettings.workspaceId, wsId ?? "default"),
-                  ),
-                });
-                const chPolicy = toPolicy(chRow?.fsPolicy as any);
-                if (chPolicy) return chPolicy;
-                if (wsId) {
-                  const wsRow = await db.query.workspaceSafetySettings.findFirst({ where: eq(workspaceSafetySettings.workspaceId, wsId) });
-                  const wsPolicy = toPolicy(wsRow?.fsPolicy as any);
-                  if (wsPolicy) return wsPolicy;
-                }
-              } catch {}
+            const { getDb } = await import("../shared/config/database.js");
+            const { channelSettings, workspaceSafetySettings } = await import("../db/schema.js");
+            const { eq, and } = await import("drizzle-orm");
+            const db = getDb();
+            const toPolicy = (raw: any): FsPolicy | null => {
+              if (!raw || typeof raw !== "object") return null;
+              if (!("requireApprovalFor" in raw) && !("autoAllowPaths" in raw) && !("blockPaths" in raw)) return null;
+              return {
+                requireApprovalFor: Array.isArray(raw.requireApprovalFor) ? raw.requireApprovalFor : defaults.requireApprovalFor,
+                autoAllowPaths: Array.isArray(raw.autoAllowPaths) ? raw.autoAllowPaths : [],
+                blockPaths: Array.isArray(raw.blockPaths) ? raw.blockPaths : [],
+              };
+            };
+            const wsPolicy = wsId
+              ? toPolicy((await db.query.workspaceSafetySettings.findFirst({ where: eq(workspaceSafetySettings.workspaceId, wsId) }))?.fsPolicy as any)
+              : null;
+            const chPolicy = chId
+              ? toPolicy(
+                  (
+                    await db.query.channelSettings.findFirst({
+                      where: and(
+                        eq(channelSettings.channelId, chId),
+                        eq(channelSettings.workspaceId, wsId ?? "default"),
+                      ),
+                    })
+                  )?.fsPolicy as any,
+                )
+              : null;
+            if (chPolicy && wsPolicy) {
+              return {
+                requireApprovalFor: chPolicy.requireApprovalFor,
+                autoAllowPaths: chPolicy.autoAllowPaths,
+                blockPaths: Array.from(new Set([...wsPolicy.blockPaths, ...chPolicy.blockPaths])),
+              };
             }
+            return chPolicy ?? wsPolicy ?? defaults;
+          } catch {
             return defaults;
-          } catch { return defaults; }
+          }
         });
         const requiresApprovalFor = fsPolicy.requireApprovalFor;
         const toolOp = toolId === "delete_file" ? "delete" : toolId === "write_file" || toolId === "edit_file" ? "write" : "general";
         const targetPath = String((args as any)?.path ?? "");
-        let pathInList: (list: string[]) => boolean = () => false;
+        const resolveRealOrParent = async (p: string): Promise<string> => {
+          try {
+            return await fsp.realpath(p);
+          } catch {
+            const parent = path.dirname(p);
+            try {
+              return path.join(await fsp.realpath(parent), path.basename(p));
+            } catch {
+              return path.resolve(p);
+            }
+          }
+        };
+        let pathInList: (list: string[]) => Promise<boolean> = async () => false;
         if (targetPath) {
           try {
             const root = await resolveToolRoot({
               channelId: (partialCtx as unknown as { channelId?: string })?.channelId,
               workspaceId: (partialCtx as unknown as { workspaceId?: string })?.workspaceId,
             });
-            const abs = path.resolve(root, targetPath);
-            pathInList = (list) =>
-              list.some((entry) => {
-                if (typeof entry !== "string" || !entry) return false;
-                const e = path.resolve(root, entry);
-                return abs === e || Guard.isInsideRoot(abs, e);
-              });
+            const abs = await resolveRealOrParent(path.resolve(root, targetPath));
+            pathInList = async (list) => {
+              for (const entry of list) {
+                if (typeof entry !== "string" || !entry) continue;
+                const e = await resolveRealOrParent(path.resolve(root, entry));
+                if (abs === e || Guard.isInsideRoot(abs, e)) return true;
+              }
+              return false;
+            };
           } catch (rootErr) {
             // Fail closed when operator-configured blockPaths cannot be checked against a resolved root.
             if (fsPolicy.blockPaths.length > 0) {
@@ -674,14 +710,12 @@ export class ToolExecutor {
             }
           }
         }
-        // blockPaths = hard deny, checked before the approval flow: an operator-blocked
-        // path must fail outright, never open a grantable approval request.
-        if (fsPolicy.blockPaths.length > 0 && targetPath && pathInList(fsPolicy.blockPaths)) {
+        // blockPaths = hard deny, checked before the approval flow.
+        if (fsPolicy.blockPaths.length > 0 && targetPath && (await pathInList(fsPolicy.blockPaths))) {
           throw new Error(`Safety DENY: FS ${toolOp} on "${targetPath}" hits fsPolicy.blockPaths — path blocked by operator policy.`);
         }
-        // autoAllowPaths skips the approval flow only; blacklist/jail checks in the
-        // handler (Guard.validatePath) still apply.
-        const autoAllowed = fsPolicy.autoAllowPaths.length > 0 && !!targetPath && pathInList(fsPolicy.autoAllowPaths);
+        // autoAllowPaths skips the approval flow only; Guard.validatePath still applies.
+        const autoAllowed = fsPolicy.autoAllowPaths.length > 0 && !!targetPath && (await pathInList(fsPolicy.autoAllowPaths));
         const needsApproval = !autoAllowed && requiresApprovalFor.includes(toolOp as any);
         if (needsApproval) {
           // Check hierarchical grants first (channel > workspace > global)
@@ -717,14 +751,24 @@ export class ToolExecutor {
                   expiresAt: new Date(Date.now() + APPROVAL_REUSABLE_TTL_MS),
                 });
                 try {
-                  const { emitDecided } = await import("../approvals/approval-gate.js");
-                  const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+                  const { emitDecided } = await import("../Approvals/approval-gate.js");
+                  const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
                   const { globalBroker } = await import("../shared/sockets/register-socket-server.js").catch(() => ({ globalBroker: null }));
                   const emitVia = ((partialCtx as unknown as { broker?: unknown })?.broker as { emit: (t: string, p: unknown, o?: unknown) => void } | undefined) ?? (globalBroker as unknown as { emit: (t: string, p: unknown, o?: unknown) => void } | null) ?? (getSharedBroker() as unknown as { emit: (t: string, p: unknown, o?: unknown) => void } | null);
                   try {
                     (emitVia as { emit?: (t: string, p: unknown, o?: unknown) => void } | null)?.emit?.("approval.requested" as never, { runId, approvalId: autoRow.id, tool: toolId, argsPreview, riskClass: autoRow.riskClass, scope: scopeHash, autoApproved: true } as never, { channelId: channelIdForEvent } as never);
                   } catch {}
-                  emitDecided(emitVia, { runId, approvalId: autoRow.id, tool: toolId, decision: "approved", decidedBy: autoRow.decidedBy, scope: scopeHash, autoApproved: true, channelId: channelIdForEvent });
+                  emitDecided(emitVia, {
+                    runId,
+                    approvalId: autoRow.id,
+                    tool: toolId,
+                    decision: "approved",
+                    decidedBy: autoRow.decidedBy,
+                    scope: scopeHash,
+                    autoApproved: true,
+                    channelId: channelIdForEvent,
+                    workspaceId: partialCtx?.workspaceId ?? undefined,
+                  });
                 } catch {}
               } catch (e) {
                 console.warn(`[ToolExecutor] reusable grant audit failed for ${toolId}:`, (e as Error)?.message || e);
@@ -752,7 +796,7 @@ export class ToolExecutor {
             try { await runsGate.transition(runId, "waiting_for_approval", `approval_required:${toolId}:${riskClass}`); } catch (terr: any) { console.warn(`[ToolExecutor] transition to waiting_for_approval failed for run ${runId}:`, terr?.message ?? terr); }
             // Emit approval.requested
             try {
-              const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+              const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
               const { globalBroker } = await import("../shared/sockets/register-socket-server.js").catch(() => ({ globalBroker: null }));
               const emitVia = ((partialCtx as unknown as { broker?: unknown })?.broker as { emit?: (t: string, p: unknown, o?: unknown) => void } | undefined) ?? (globalBroker as unknown as { emit?: (t: string, p: unknown, o?: unknown) => void } | null) ?? (getSharedBroker() as unknown as { emit?: (t: string, p: unknown, o?: unknown) => void } | null);
               const payload = { runId, approvalId: pendingRow.id, tool: toolId, argsPreview, riskClass, scope: scopeHash, requestedBy, expiresAt: expiresAt.toISOString(), workspaceId: workspaceIdForEvent };
@@ -765,7 +809,7 @@ export class ToolExecutor {
             // poll fallback (same implementation as the bash path).
             const abortSignal = (partialCtx as unknown as { abortSignal?: AbortSignal })?.abortSignal;
             const startWait = Date.now();
-            const decidedRow: ApprovalRow = await waitForApprovalDecision({
+            const awaitedFs = await waitForApprovalDecision({
               pendingId: pendingRow.id,
               pendingTtl,
               startWait,
@@ -774,17 +818,30 @@ export class ToolExecutor {
               agentDb,
               runWithDb: runWithDb as unknown as (db: unknown, fn: () => Promise<ApprovalRow>) => Promise<ApprovalRow>,
             });
+            const decidedRow: ApprovalRow = awaitedFs.row;
             if (abortSignal?.aborted || !decidedRow) {
               try { await runsGate.transition(runId, "running", abortSignal?.aborted ? "approval_cancelled" : "approval_not_found"); } catch (terr: any) { console.warn(`[ToolExecutor] transition to running failed for run ${runId}:`, terr?.message ?? terr); }
               throw new Error(decidedRow === null && abortSignal?.aborted ? `Tool "${toolId}" approval wait cancelled by user.` : `Approval ${pendingRow.id} disappeared — denying FS operation.`);
             }
-            try {
-              const { emitDecided } = await import("../approvals/approval-gate.js");
-              const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
-              const { globalBroker } = await import("../shared/sockets/register-socket-server.js").catch(() => ({ globalBroker: null }));
-              const emitVia = ((partialCtx as unknown as { broker?: unknown })?.broker as { emit: (t: string, p: unknown, o?: unknown) => void } | undefined) ?? (globalBroker as unknown as { emit: (t: string, p: unknown, o?: unknown) => void } | null) ?? (getSharedBroker() as unknown as { emit: (t: string, p: unknown, o?: unknown) => void } | null);
-              emitDecided(emitVia, { runId, approvalId: pendingRow.id, tool: toolId, decision: decidedRow.status === "approved" ? "approved" : decidedRow.status === "denied" ? "denied" : "expired", decidedBy: (decidedRow as any)?.decidedBy ?? null, scope: scopeHash, riskClass, channelId: channelIdForEvent });
-            } catch {}
+            if (!awaitedFs.fromBroker) {
+              try {
+                const { emitDecided } = await import("../Approvals/approval-gate.js");
+                const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
+                const { globalBroker } = await import("../shared/sockets/register-socket-server.js").catch(() => ({ globalBroker: null }));
+                const emitVia = ((partialCtx as unknown as { broker?: unknown })?.broker as { emit: (t: string, p: unknown, o?: unknown) => void } | undefined) ?? (globalBroker as unknown as { emit: (t: string, p: unknown, o?: unknown) => void } | null) ?? (getSharedBroker() as unknown as { emit: (t: string, p: unknown, o?: unknown) => void } | null);
+                emitDecided(emitVia, {
+                  runId,
+                  approvalId: pendingRow.id,
+                  tool: toolId,
+                  decision: decidedRow.status === "approved" ? "approved" : decidedRow.status === "denied" ? "denied" : "expired",
+                  decidedBy: (decidedRow as any)?.decidedBy ?? null,
+                  scope: scopeHash,
+                  riskClass,
+                  channelId: channelIdForEvent,
+                  workspaceId: partialCtx?.workspaceId ?? undefined,
+                });
+              } catch {}
+            }
             if (decidedRow.status === "approved") {
               try { await runsGate.transition(runId, "running", "approval_granted"); } catch (terr: any) { console.warn(`[ToolExecutor] transition to running failed for run ${runId}:`, terr?.message ?? terr); }
             } else {
@@ -808,6 +865,7 @@ export class ToolExecutor {
         // The field exists on the type but was never set here, so those paths
         // silently saw null on every call.
         runId: partialCtx?.runId ?? null,
+        stateless: partialCtx?.stateless,
         abortSignal: partialCtx?.abortSignal,
         logger: partialCtx?.logger || {
           info: (msg, meta) => console.log(`[ToolExecutor:${toolId}]`, msg, meta ?? ""),
@@ -856,7 +914,7 @@ export class ToolExecutor {
       // Give handler the combined abortSignal so shell/process/fetch can actually stop (per TO_DO.md Phase 3)
       const executionCtx: ToolExecutionContext = { ...ctx, abortSignal: timeoutSignal };
 
-      const executionPromise = toolDef.handler(args, executionCtx);
+      const executionPromise = withAgentDb(() => toolDef.handler(args, executionCtx));
 
       // Swallow-and-log the race loser so timed-out work never surfaces as an orphaned rejection;
       // the loser has already been aborted via abortController above.

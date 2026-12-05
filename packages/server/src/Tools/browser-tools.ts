@@ -233,6 +233,7 @@ export function registerBrowserTools(registry: ToolRegistry): void {
     },
     dangerLevel: "safe",
     authLevelRequired: 1,
+    timeoutMs: 65_000,
     handler: async (args, ctx) => {
       try {
         const selector = typeof args?.selector === "string" ? args.selector.trim() : "";
@@ -242,7 +243,17 @@ export function registerBrowserTools(registry: ToolRegistry): void {
           args?.loadState === "networkidle"
             ? args.loadState
             : undefined;
-        const timeoutMs = typeof args?.timeoutMs === "number" ? args.timeoutMs : undefined;
+        let timeoutMs: number | undefined;
+        if (args?.timeoutMs !== undefined) {
+          if (typeof args.timeoutMs !== "number" || !Number.isFinite(args.timeoutMs) || args.timeoutMs < 0) {
+            return {
+              success: false,
+              output: "",
+              error: "browser_wait timeoutMs must be a non-negative finite number.",
+            };
+          }
+          timeoutMs = Math.min(60_000, args.timeoutMs);
+        }
         if (!selector && !loadState) {
           return {
             success: false,

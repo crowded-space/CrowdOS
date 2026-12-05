@@ -13,7 +13,7 @@ afterAll(() => {
   (env as any).DATABASE_URL = prevDatabaseUrl;
 });
 
-import { localUpsertAgent } from "../agents/agent-local-store.js";
+import { localUpsertAgent } from "../Agents/agent-local-store.js";
 import { ToolExecutor } from "./tool-executor.js";
 
 let dir: string;
@@ -43,7 +43,7 @@ async function seedLocalAgent() {
 }
 
 async function seedLocalChannel() {
-  const { channelGate } = await import("../channels/channel-gate.js");
+  const { channelGate } = await import("../Channels/channel-gate.js");
   const cat = await channelGate.createCategory({
     name: "General",
     workspaceId: "ws-local-tools",
@@ -93,14 +93,14 @@ describe("tool dispatch without DATABASE_URL", () => {
     // handlers' own filesystem-jail behavior stays covered by the
     // filesystem suites. The regression is that dispatch itself must not
     // fail with the database error before a handler runs.
-    const { localUpsertToolkitModule } = await import("../modules/module-local-store.js");
+    const { localUpsertToolkitModule } = await import("../Modules/module-local-store.js");
     const now = new Date();
     await localUpsertToolkitModule(
       { id: "tk-local-tools", label: "local", tools: ["read_file", "write_file", "execute_bash"], createdAt: now, updatedAt: now } as any,
       "ws-local-tools",
     );
-    const { localUpsertAgent } = await import("../agents/agent-local-store.js");
-    const { skillsGate } = await import("../skills/skills-gate.js");
+    const { localUpsertAgent } = await import("../Agents/agent-local-store.js");
+    const { skillsGate } = await import("../Skills/skills-gate.js");
     await localUpsertAgent({
       id: agent.id,
       workspaceId: "ws-local-tools",

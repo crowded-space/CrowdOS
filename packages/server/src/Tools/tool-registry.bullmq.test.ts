@@ -25,7 +25,7 @@ describe("TOOL-1 · system_scheduler — bullmq path (mocked queue)", () => {
   it("bullmq delayed job enqueues via scheduler queue and returns job id", async () => {
     process.env.QUEUE_MODE = "bullmq";
     process.env.REDIS_URL = "redis://localhost:6379";
-    vi.doMock("../skills/skills-gate.js", () => ({
+    vi.doMock("../Skills/skills-gate.js", () => ({
       skillsGate: { getResolvedToolsForAgent: async () => ["system_scheduler", "query_database"] },
     }));
     vi.doMock("../shared/config/database.js", () => ({
@@ -44,7 +44,7 @@ describe("TOOL-1 · system_scheduler — bullmq path (mocked queue)", () => {
     const added: Array<{ name: string; data: unknown; opts: unknown }> = [];
     const upserted: Array<{ id: string; pattern: string; name: string; data: unknown }> = [];
 
-    vi.doMock("../queue/queue-gate.js", () => ({
+    vi.doMock("../Queue/queue-gate.js", () => ({
       queueGate: {
         mode: () => "bullmq",
         getSchedulerQueue: () => ({
@@ -90,7 +90,7 @@ describe("TOOL-1 · system_scheduler — bullmq path (mocked queue)", () => {
   it("bullmq cron repeatable uses upsertJobScheduler", async () => {
     process.env.QUEUE_MODE = "bullmq";
     process.env.REDIS_URL = "redis://localhost:6379";
-    vi.doMock("../skills/skills-gate.js", () => ({
+    vi.doMock("../Skills/skills-gate.js", () => ({
       skillsGate: { getResolvedToolsForAgent: async () => ["system_scheduler"] },
     }));
     vi.doMock("../shared/config/database.js", () => ({
@@ -107,7 +107,7 @@ describe("TOOL-1 · system_scheduler — bullmq path (mocked queue)", () => {
     vi.doMock("../shared/core/ulid.js", () => ({ monotonicUlid: () => "ulid-cron" }));
 
     const upserted: Array<{ id: string; pattern: string }> = [];
-    vi.doMock("../queue/queue-gate.js", () => ({
+    vi.doMock("../Queue/queue-gate.js", () => ({
       queueGate: {
         mode: () => "bullmq",
         getSchedulerQueue: () => ({
@@ -145,7 +145,7 @@ describe("TOOL-1 · system_scheduler — bullmq path (mocked queue)", () => {
   it("deactivates the persisted row when bullmq booking fails (cron and one-shot)", async () => {
     process.env.QUEUE_MODE = "bullmq";
     process.env.REDIS_URL = "redis://localhost:6379";
-    vi.doMock("../skills/skills-gate.js", () => ({
+    vi.doMock("../Skills/skills-gate.js", () => ({
       skillsGate: { getResolvedToolsForAgent: async () => ["system_scheduler"] },
     }));
     vi.doMock("../shared/config/database.js", () => ({
@@ -163,7 +163,7 @@ describe("TOOL-1 · system_scheduler — bullmq path (mocked queue)", () => {
 
     const rows = new Map<string, { id: string; workspaceId: string; isActive: boolean }>();
     const deactivated: Array<{ id: string; workspaceId?: string | null }> = [];
-    vi.doMock("../queue/queue-gate.js", () => ({
+    vi.doMock("../Queue/queue-gate.js", () => ({
       queueGate: {
         mode: () => "bullmq",
         getSchedulerQueue: () => null,
@@ -191,7 +191,7 @@ describe("TOOL-1 · system_scheduler — bullmq path (mocked queue)", () => {
     }));
 
     const { ToolExecutor } = await import("./tool-executor.js");
-    const { queueGate } = await import("../queue/queue-gate.js");
+    const { queueGate } = await import("../Queue/queue-gate.js");
 
     const oneShot = await ToolExecutor.execute("agent-probe", "system_scheduler", {
       delaySeconds: 5,

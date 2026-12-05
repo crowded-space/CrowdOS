@@ -28,7 +28,14 @@ import {
   APPROVAL_REUSABLE_TTL_MS,
 } from "./approval-types.js";
 
-export type { ApprovalRow, ApprovalRequest, ApprovalRiskClass, ApprovalStatus, CreateApprovalInput, DecideApprovalInput };
+import {
+  sweepApprovalsOnce,
+  startApprovalSweeper,
+  stopApprovalSweeper,
+} from "./approval-sweeper.js";
+import { emitDecided, type ApprovalDecidedPayload } from "./approval-events.js";
+
+export type { ApprovalRow, ApprovalRequest, ApprovalRiskClass, ApprovalStatus, CreateApprovalInput, DecideApprovalInput, ApprovalDecidedPayload };
 export {
   isApprovalsEnabled,
   computeScopeHash,
@@ -36,6 +43,10 @@ export {
   argsPreviewFromCommand,
   APPROVAL_PENDING_TTL_MS,
   APPROVAL_REUSABLE_TTL_MS,
+  emitDecided,
+  sweepApprovalsOnce,
+  startApprovalSweeper,
+  stopApprovalSweeper,
 };
 
 export const approvalGate = {
@@ -50,46 +61,11 @@ export const approvalGate = {
   decide,
   expirePendingApprovals,
   sweepExpired,
-  sweepOnce: sweepOnce,
+  sweepOnce: sweepApprovalsOnce,
+  startSweeper: startApprovalSweeper,
+  stopSweeper: stopApprovalSweeper,
   isEnabled: isApprovalsEnabled,
   computeScopeHash,
   mapRisk: mapVerdictToRiskClass,
   argsPreview: argsPreviewFromCommand,
 };
-
-// ponytail: dynamic import avoids gate→sweeper→gate static cycle; worker calls gate port
-export async function sweepOnce(broker?: unknown): Promise<number> {
-  const m = await import("./approval-sweeper.js");
-  return m.sweepApprovalsOnce(broker);
-}
-
-export type ApprovalDecidedPayload = {
-  runId: string;
-  approvalId: string;
-  tool: string;
-  decision: "approved" | "denied" | "expired";
-  decidedBy: string | null;
-  scope?: string | null;
-  riskClass?: string;
-  channelId?: string;
-  workspaceId?: string;
-  autoApproved?: boolean;
-};
-
-// ponytail: single emit — sweeper + REST/socket + executor share one shape, warn-and-skip when unregistered.
-export function emitDecided(
-  broker: any,
-  payload: ApprovalDecidedPayload,
-): void {
-  if (!broker || typeof broker.emit !== "function") {
-    console.warn("[approvals] dropped approval.decided: no shared broker registered");
-    return;
-  }
-  try {
-    broker.emit(
-      "approval.decided" as never,
-      payload as never,
-      payload.channelId ? ({ channelId: payload.channelId } as never) : (undefined as never),
-    );
-  } catch {}
-}

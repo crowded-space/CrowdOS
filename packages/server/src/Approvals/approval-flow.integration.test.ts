@@ -2,12 +2,12 @@ import postgres from "postgres";
 import { config } from "dotenv";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { EventBroker } from "../event-broker/event-broker-gate.js";
+import { EventBroker } from "../EventBroker/event-broker-gate.js";
 
 config();
 
 type ApprovalRepo = typeof import("./approval-repository.js");
-type RunsRepo = typeof import("../runs/runs-repository.js");
+type RunsRepo = typeof import("../Runs/runs-repository.js");
 
 async function probeDevDb(): Promise<{ ok: boolean; sql: postgres.Sql | null }> {
   if (!process.env.DATABASE_URL) return { ok: false, sql: null };
@@ -33,7 +33,7 @@ let runsRepo: RunsRepo | null = null;
 beforeAll(async () => {
   if (!probe.ok) return;
   approvalRepo = await import("./approval-repository.js");
-  runsRepo = await import("../runs/runs-repository.js");
+  runsRepo = await import("../Runs/runs-repository.js");
 });
 
 afterAll(async () => {
@@ -81,7 +81,7 @@ describe.skipIf(!probe.ok)("Approvals APR-1 ToolExecutor pause flow (e2e with re
   it("risky bash → approval row + WAITING_FOR_APPROVAL + event; grant → executes", async () => {
     const runId = await createRunningRun();
     const agent = await getAgentForTool();
-    const { toolRegistry } = await import("../tools/tool-registry.js");
+    const { toolRegistry } = await import("../Tools/tool-registry.js");
     const original = toolRegistry.get("execute_bash");
     let handlerCalled = false;
     const mockHandler = async () => { handlerCalled = true; return { success: true, output: "mocked ok after grant" }; };
@@ -89,7 +89,7 @@ describe.skipIf(!probe.ok)("Approvals APR-1 ToolExecutor pause flow (e2e with re
     else toolRegistry.register({ id: "execute_bash", name: "execute_bash", displayName: "x", description: "x", category: "terminal", sourceType: "native", dangerLevel: "dangerous", authLevelRequired: 3, parameters: { type:"object", properties:{command:{type:"string"}}, required:["command"] }, handler: mockHandler as never });
 
     // Ensure agent allowed to use execute_bash (mock skillsGate)
-    const { skillsGate } = await import("../skills/skills-gate.js");
+    const { skillsGate } = await import("../Skills/skills-gate.js");
     const origSkills = skillsGate.getResolvedToolsForAgent;
     const skillsSpy = vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockResolvedValue(["execute_bash", "read_file"]);
 
@@ -101,7 +101,7 @@ describe.skipIf(!probe.ok)("Approvals APR-1 ToolExecutor pause flow (e2e with re
 
     // Need to hook broker via globalBroker so ToolExecutor's fallback finds it? But ToolExecutor will use partialCtx.broker if provided.
     // So we will pass broker explicitly.
-    const { ToolExecutor } = await import("../tools/tool-executor.js");
+    const { ToolExecutor } = await import("../Tools/tool-executor.js");
 
     // Start execution (will block waiting for approval)
     const execPromise = ToolExecutor.execute(agent.id, "execute_bash", { command: "npm install left-pad" }, { channelId: "ch-1", workspaceId: "default", runId, broker } as never);
@@ -149,17 +149,17 @@ describe.skipIf(!probe.ok)("Approvals APR-1 ToolExecutor pause flow (e2e with re
   it("deny → tool fails safely, run continues (does not cancel)", async () => {
     const runId = await createRunningRun();
     const agent = await getAgentForTool();
-    const { toolRegistry } = await import("../tools/tool-registry.js");
+    const { toolRegistry } = await import("../Tools/tool-registry.js");
     const original = toolRegistry.get("execute_bash");
     let handlerCalled = false;
     const mockHandler = async () => { handlerCalled = true; return { success: true, output: "should not reach" }; };
     if (original) toolRegistry.register({ ...original, handler: mockHandler as never });
     else toolRegistry.register({ id: "execute_bash", name:"execute_bash", displayName:"x", description:"x", category:"terminal", sourceType:"native", dangerLevel:"dangerous", authLevelRequired:3, parameters:{type:"object", properties:{command:{type:"string"}}, required:["command"]}, handler: mockHandler as never });
-    const { skillsGate } = await import("../skills/skills-gate.js");
+    const { skillsGate } = await import("../Skills/skills-gate.js");
     const skillsSpy = vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockResolvedValue(["execute_bash"]);
 
     const broker = new EventBroker();
-    const { ToolExecutor } = await import("../tools/tool-executor.js");
+    const { ToolExecutor } = await import("../Tools/tool-executor.js");
     const execPromise = ToolExecutor.execute(agent.id, "execute_bash", { command: "curl http://example.com" }, { channelId: "ch-2", workspaceId: "default", runId, broker } as never);
 
     let pendingRow: import("./approval-repository.js").ApprovalRow | null = null;
@@ -198,15 +198,15 @@ describe.skipIf(!probe.ok)("Approvals APR-1 ToolExecutor pause flow (e2e with re
     const runId1 = await createRunningRun();
     const runId2 = await createRunningRun();
     const agent = await getAgentForTool();
-    const { toolRegistry } = await import("../tools/tool-registry.js");
+    const { toolRegistry } = await import("../Tools/tool-registry.js");
     const original = toolRegistry.get("execute_bash");
     let callCount = 0;
     const mockHandler = async () => { callCount++; return { success: true, output: `call ${callCount}` }; };
     if (original) toolRegistry.register({ ...original, handler: mockHandler as never });
     else toolRegistry.register({ id:"execute_bash", name:"execute_bash", displayName:"x", description:"x", category:"terminal", sourceType:"native", dangerLevel:"dangerous", authLevelRequired:3, parameters:{type:"object",properties:{command:{type:"string"}},required:["command"]}, handler: mockHandler as never });
-    const { skillsGate } = await import("../skills/skills-gate.js");
+    const { skillsGate } = await import("../Skills/skills-gate.js");
     const skillsSpy = vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockResolvedValue(["execute_bash"]);
-    const { ToolExecutor } = await import("../tools/tool-executor.js");
+    const { ToolExecutor } = await import("../Tools/tool-executor.js");
 
     const cmd = "git push origin main";
     const broker1 = new EventBroker();
@@ -251,15 +251,15 @@ describe.skipIf(!probe.ok)("Approvals APR-1 ToolExecutor pause flow (e2e with re
     vi.stubEnv("APPROVAL_TTL_MS", "1200"); // 1.2s for fast expiry
     const runId = await createRunningRun();
     const agent = await getAgentForTool();
-    const { toolRegistry } = await import("../tools/tool-registry.js");
+    const { toolRegistry } = await import("../Tools/tool-registry.js");
     const original = toolRegistry.get("execute_bash");
     let handlerCalled = false;
     const mockHandler = async () => { handlerCalled = true; return { success:true, output:"should not run" }; };
     if (original) toolRegistry.register({ ...original, handler: mockHandler as never });
     else toolRegistry.register({ id:"execute_bash", name:"execute_bash", displayName:"x", description:"x", category:"terminal", sourceType:"native", dangerLevel:"dangerous", authLevelRequired:3, parameters:{type:"object", properties:{command:{type:"string"}}, required:["command"]}, handler: mockHandler as never });
-    const { skillsGate } = await import("../skills/skills-gate.js");
+    const { skillsGate } = await import("../Skills/skills-gate.js");
     const skillsSpy = vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockResolvedValue(["execute_bash"]);
-    const { ToolExecutor } = await import("../tools/tool-executor.js");
+    const { ToolExecutor } = await import("../Tools/tool-executor.js");
     const broker = new EventBroker();
     // Use an ASK-class command (not DENY) so approval flow triggers and TTL can expire
     const execPromise = ToolExecutor.execute(agent.id, "execute_bash", { command: "curl http://example.com/should-expire" }, { channelId:"ch-4", workspaceId:"default", runId, broker } as never);

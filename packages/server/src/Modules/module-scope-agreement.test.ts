@@ -67,4 +67,11 @@ describe("module scope agreement (local tier)", () => {
     expect(await moduleGate.constraints.get(cons.id, null)).toMatchObject({ id: cons.id });
     expect(await moduleGate.capabilities.get(caps.id, null)).toMatchObject({ id: caps.id });
   });
+
+  it("unscoped updateInstructionModule writes back to owner folder without stranding", async () => {
+    const instr: any = await moduleGate.instruction.create({ label: "instr-owner", base: ["v1"], runtimePatchable: false } as any, "ws-A");
+    const updated: any = await moduleGate.instruction.update(instr.id, { base: ["v2"] } as any, null);
+    expect(updated).toMatchObject({ id: instr.id, base: ["v2"] });
+    expect(await moduleGate.instruction.get(instr.id, "ws-A")).toMatchObject({ base: ["v2"] });
+  });
 });

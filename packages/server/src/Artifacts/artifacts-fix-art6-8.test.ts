@@ -50,8 +50,8 @@ vi.mock("../shared/config/database.js", async (importOriginal) => {
   return { ...actual, getDb: () => fakeDb };
 });
 
-vi.mock("../workspace/workspace-gate.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../workspace/workspace-gate.js")>();
+vi.mock("../Workspace/workspace-gate.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../Workspace/workspace-gate.js")>();
   return {
     ...actual,
     resolveWorkspaceFolder: async () => h.folder,

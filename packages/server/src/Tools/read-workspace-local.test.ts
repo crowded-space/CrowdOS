@@ -26,7 +26,7 @@ const agentRow = vi.hoisted(() => ({
   isOmniscient: false,
 }));
 
-vi.mock("../skills/skills-gate.js", () => ({
+vi.mock("../Skills/skills-gate.js", () => ({
   skillsGate: { getResolvedToolsForAgent: async () => ["read_workspace_local"] },
 }));
 

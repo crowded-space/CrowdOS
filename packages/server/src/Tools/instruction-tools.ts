@@ -1,13 +1,4 @@
-// ─── Instruction tools ──────────────────────────────────────────────────
-// The Tools domain owns the agent-facing verbs; the instruction modules and
-// the agent's stack belong to the Modules/Agents domains and are reached
-// through their gates.
-//
-// Mounting is DELIBERATE and agent-driven. CrowdOS hosts many agents with
-// distinct roles, so a brief is never auto-injected: an agent mounts a
-// markdown file as its own operating instructions, and only for itself. The
-// agent's identity (name, title, tier persona) comes from a different
-// context block and is never touched here.
+// Instruction tools: agent-driven mounting of markdown instruction files via Modules/Agents gates.
 
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -20,23 +11,14 @@ const MAX_INSTRUCTION_CHARS = 20000;
 /** Read ceiling for the source file before it is truncated to the char cap. */
 const MAX_SOURCE_BYTES = 1_048_576;
 
-/**
- * The instruction modules and the agent's stack live in the Modules/Agents
- * domains. Their gates are loaded lazily: the registry is imported by every
- * process that boots the server, and the agents+modules graph must not be
- * dragged into that import.
- */
+/** Lazy gate import so server boot does not pull in agents+modules up front. */
 async function loadInstructionGates() {
-  const { agentGate } = await import("../agents/agent-gate.js");
-  const { moduleGate } = await import("../modules/module-gate.js");
+  const { agentGate } = await import("../Agents/agent-gate.js");
+  const { moduleGate } = await import("../Modules/module-gate.js");
   return { agentGate, moduleGate };
 }
 
-/**
- * Label for a mounted file: `<repo>/<relative path>`. The repo folder keeps
- * two mounted repositories from colliding on the same relative filename, and
- * the label stays readable in the Agent Studio.
- */
+/** Label for a mounted file: `<repo>/<relative path>`. */
 function mountLabel(root: string, requested: string): string {
   const rel = path.relative(root, requested).split(path.sep).join("/");
   const repo = path.basename(root);

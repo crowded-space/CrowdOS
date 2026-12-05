@@ -1,24 +1,5 @@
-// CrowdOS §21 capability vocabulary — the built-in descriptor catalog.
-//
-// Mapping policy (the part the document leaves to the implementation):
-//   * The IDS are the document’s, verbatim, grouped into its eight domains.
-//   * A descriptor lists the registry tool ids that ALREADY realize it.
-//   * A descriptor whose tools are all absent from the live registry is filtered
-//     out of discovery (capability-service), so the §21 vocabulary can be
-//     declared here in full without advertising vapor. As tools land, the same
-//     descriptor becomes real with no vocabulary change.
-//
-// This is the mechanism that replaces wholesale tool-schema injection: the
-// agent sees ~a dozen one-line capability summaries instead of every tool’s
-// full JSON schema, and expands only the one it needs (§21 token economy).
-//
-// NOTE: descriptors with `tools: []` are intentionally vocabulary-only — the
-// §21 id is declared so the vocabulary tracks the document, but the
-// availability filter keeps them out of discovery until a tool realizes them.
-// NOTE: the `open_detail` capability id collides with the `open_detail` tool
-// id (same string, different namespaces). Not renamed: the vocabulary test
-// pins document ids verbatim and agents may already pass it as capability_id.
-// Rename (e.g. to `tool.detail`) is a follow-up requiring a test + rollout plan.
+// CrowdOS §21 built-in capability vocabulary; descriptors with no live tools are filtered out by capability-service.
+// Note: `open_detail` capability id collides with the `open_detail` tool id (kept verbatim for §21 compatibility).
 
 import type { CapabilityDescriptor } from "./capability-types.js";
 
@@ -244,9 +225,6 @@ export const BUILTIN_CAPABILITIES: readonly CapabilityDescriptor[] = [
   },
 ];
 
-// Shallow-freeze the vocabulary array so no consumer can add/remove descriptors
-// via the shared ref (descriptors themselves are deep-copied on return).
-// CAP-002: deep-freeze descriptors (was array-only; consumers could mutate
-// shared catalog entries and change merge input).
+// Deep-freeze descriptors so consumers cannot mutate shared catalog entries.
 for (const entry of BUILTIN_CAPABILITIES) Object.freeze(entry);
 Object.freeze(BUILTIN_CAPABILITIES);

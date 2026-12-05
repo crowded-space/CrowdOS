@@ -141,7 +141,19 @@ export function createPlaywrightLauncher(): browserLauncher {
         },
         close: () => context.close(),
         onClose: (cb) => {
-          context.on("close", cb);
+          if (typeof page.on === "function") {
+            let notified = false;
+            const notifyClose = () => {
+              if (notified) return;
+              notified = true;
+              cb();
+            };
+            context.on("close", notifyClose);
+            page.on("close", notifyClose);
+            page.on("crash", notifyClose);
+          } else {
+            context.on("close", cb);
+          }
         },
       };
     } catch (err) {

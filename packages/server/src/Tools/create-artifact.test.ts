@@ -21,7 +21,7 @@ const created = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
 }));
 
-vi.mock("../skills/skills-gate.js", () => ({
+vi.mock("../Skills/skills-gate.js", () => ({
   skillsGate: { getResolvedToolsForAgent: async () => ["create_artifact"] },
 }));
 
@@ -32,7 +32,7 @@ vi.mock("../shared/config/database.js", () => ({
   isDatabaseConfigured: () => true,
 }));
 
-vi.mock("../artifacts/artifacts-gate.js", () => ({
+vi.mock("../Artifacts/artifacts-gate.js", () => ({
   artifactsGate: {
     create: async (input: Record<string, unknown>) => {
       const row = {
@@ -59,7 +59,7 @@ vi.mock("../artifacts/artifacts-gate.js", () => ({
 import { ToolExecutor, classifyToolEffect } from "./tool-executor.js";
 import { toolRegistry } from "./tool-registry.js";
 import { UNIVERSAL_TOOL_IDS } from "./tools-gate.js";
-import { BUILTIN_CAPABILITIES } from "../capabilities/capabilities-gate.js";
+import { BUILTIN_CAPABILITIES } from "../Capabilities/capabilities-gate.js";
 
 describe("create_artifact · Zone A artifact verb", () => {
   beforeEach(() => {

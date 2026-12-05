@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ToolExecutor } from "./tool-executor.js";
 import { toolRegistry } from "./tool-registry.js";
-import { queueGate } from "../queue/queue-gate.js";
-import { EventBroker, setSharedBroker, resetSharedBrokerForTests } from "../event-broker/event-broker-gate.js";
-import * as workspaceGateMod from "../workspace/workspace-gate.js";
+import { queueGate } from "../Queue/queue-gate.js";
+import { EventBroker, setSharedBroker, resetSharedBrokerForTests } from "../EventBroker/event-broker-gate.js";
+import * as workspaceGateMod from "../Workspace/workspace-gate.js";
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
 import * as databaseMod from "../shared/config/database.js";
 import * as seqMod from "../shared/core/sequence-number.js";
@@ -16,7 +16,7 @@ import * as ulidMod from "../shared/core/ulid.js";
 (globalThis as unknown as { __honestQueries: string[] }).__honestQueries = [];
 (globalThis as unknown as { __fakeRows: unknown[] }).__fakeRows = [];
 
-vi.mock("../skills/skills-gate.js", () => ({
+vi.mock("../Skills/skills-gate.js", () => ({
   skillsGate: {
     getResolvedToolsForAgent: async () =>
       [

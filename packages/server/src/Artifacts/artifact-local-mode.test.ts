@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
-import { setRegistryFilePathForTests } from "../workspace/workspace-registry.js";
+import { setRegistryFilePathForTests } from "../Workspace/workspace-registry.js";
 import { env } from "../shared/config/env.js";
 
 const prevDatabaseUrl = env.DATABASE_URL;
@@ -18,8 +18,8 @@ afterAll(() => {
 });
 
 import { artifactsGate } from "./artifacts-gate.js";
-import { localUpsertAgent } from "../agents/agent-local-store.js";
-import { ToolExecutor } from "../tools/tool-executor.js";
+import { localUpsertAgent } from "../Agents/agent-local-store.js";
+import { ToolExecutor } from "../Tools/tool-executor.js";
 
 const WS = "ws-local-artifacts";
 
@@ -29,7 +29,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "crowdos-artifacts-local-"));
   setLocalStoreDirForTests(dir);
   setRegistryFilePathForTests(join(dir, "workspaces.json"));
-  const { saveWorkspaceRecord } = await import("../workspace/workspace-gate.js");
+  const { saveWorkspaceRecord } = await import("../Workspace/workspace-gate.js");
   const now = new Date().toISOString();
   await saveWorkspaceRecord({
     id: WS,

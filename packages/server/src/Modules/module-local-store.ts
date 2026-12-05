@@ -110,17 +110,34 @@ async function findInFile<T extends { id: string }>(
   return null;
 }
 
-/** Owner folder of a model row: the folder that holds it, or the caller
- * scope when it holds nothing. Exported for the service update path so an
- * unscoped or cross-scope update writes back where the row lives instead
- * of stranding a second copy under the caller scope. */
-export async function localModelModuleOwnerScope(
+async function localModuleOwnerScope<T extends { id: string }>(
+  file: string,
   id: string,
   workspaceId?: string | null,
 ): Promise<string | null> {
-  const found = await findInFile<Serialized<ModelModule>>(MODEL_FILE, id, workspaceId);
+  const found = await findInFile<T>(file, id, workspaceId);
   if (found) return found.scope;
   return workspaceId?.trim() || null;
+}
+
+export async function localModelModuleOwnerScope(id: string, workspaceId?: string | null): Promise<string | null> {
+  return localModuleOwnerScope<Serialized<ModelModule>>(MODEL_FILE, id, workspaceId);
+}
+
+export async function localInstructionModuleOwnerScope(id: string, workspaceId?: string | null): Promise<string | null> {
+  return localModuleOwnerScope<Serialized<InstructionModule>>(INSTRUCTION_FILE, id, workspaceId);
+}
+
+export async function localToolkitModuleOwnerScope(id: string, workspaceId?: string | null): Promise<string | null> {
+  return localModuleOwnerScope<Serialized<ToolkitModule>>(TOOLKIT_FILE, id, workspaceId);
+}
+
+export async function localConstraintsModuleOwnerScope(id: string, workspaceId?: string | null): Promise<string | null> {
+  return localModuleOwnerScope<Serialized<ConstraintsModule>>(CONSTRAINTS_FILE, id, workspaceId);
+}
+
+export async function localCapabilitiesModuleOwnerScope(id: string, workspaceId?: string | null): Promise<string | null> {
+  return localModuleOwnerScope<Serialized<CapabilitiesModule>>(CAPABILITIES_FILE, id, workspaceId);
 }
 
 /**

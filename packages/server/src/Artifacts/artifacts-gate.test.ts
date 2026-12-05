@@ -41,13 +41,13 @@ const probe = await probeDb();
 const createdArtifactIds: string[] = [];
 const createdRunIds: string[] = [];
 let gate: typeof import("./artifacts-gate.js").artifactsGate | null = null;
-let runsRepo: typeof import("../runs/runs-repository.js") | null = null;
+let runsRepo: typeof import("../Runs/runs-repository.js") | null = null;
 
 beforeAll(async () => {
   if (!probe.ok) return;
   const mod = await import("./artifacts-gate.js");
   gate = mod.artifactsGate;
-  runsRepo = await import("../runs/runs-repository.js");
+  runsRepo = await import("../Runs/runs-repository.js");
 });
 
 afterAll(async () => {
@@ -192,10 +192,10 @@ describe.skipIf(!probe.ok)("Artifacts gate — coding run integration (ART-1)", 
     const expectedAfterHash = createHash("sha256").update(edited).digest("hex");
     const expectedBeforeHash = createHash("sha256").update(original).digest("hex");
 
-    const { CodingRuntime } = await import("../runtime/runtimes/coding-runtime.js");
-    const { ProviderRegistry } = await import("../runtime/providers/provider-registry.js");
-    const { EventBroker } = await import("../event-broker/event-broker-gate.js");
-    const { runsGate } = await import("../runs/runs-gate.js");
+    const { CodingRuntime } = await import("../Runtime/runtimes/coding-runtime.js");
+    const { ProviderRegistry } = await import("../Runtime/providers/provider-registry.js");
+    const { EventBroker } = await import("../EventBroker/event-broker-gate.js");
+    const { runsGate } = await import("../Runs/runs-gate.js");
 
     // Create a run row to attach artifacts to
     const run = await runsRepo!.createRun({ agentId: agent.id, channelId: channel.id, workspaceId: wsId, runtimeType: "coding" });

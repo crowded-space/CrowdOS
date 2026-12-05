@@ -67,14 +67,14 @@ vi.mock("../shared/config/database.js", () => ({
   closeDatabaseConnection: async () => {},
 }));
 
-vi.mock("../runs/runs-gate.js", () => ({
+vi.mock("../Runs/runs-gate.js", () => ({
   runsGate: {
     getById: async (id: string) => h.runs.get(id) ?? null,
     transition: async () => null,
   },
 }));
 
-vi.mock("../state/state-gate.js", () => ({
+vi.mock("../State/state-gate.js", () => ({
   stateGate: {
     applyRunTransition: async (input: Record<string, unknown>) => {
       // Models runsRepository.applyTransition's CAS (WHERE status = from) plus
@@ -100,7 +100,7 @@ vi.mock("../state/state-gate.js", () => ({
 }));
 
 // Zero workspace DB targets: single-DB mode (the AP-003 failure mode).
-vi.mock("../workspace/workspace-gate.js", () => ({
+vi.mock("../Workspace/workspace-gate.js", () => ({
   forEachWorkspaceDb: async (_fn: unknown) => {
     h.fanoutCalls += 1;
   },
@@ -108,8 +108,9 @@ vi.mock("../workspace/workspace-gate.js", () => ({
 
 vi.mock("../shared/sockets/register-socket-server.js", () => ({ globalBroker: null }));
 
-import { EventBroker, resetSharedBrokerForTests, setSharedBroker } from "../event-broker/event-broker-gate.js";
+import { EventBroker, resetSharedBrokerForTests, setSharedBroker } from "../EventBroker/event-broker-gate.js";
 import { approvalGate } from "./approval-gate.js";
+import * as approvalRepo from "./approval-repository.js";
 import { sweepApprovalsOnce } from "./approval-sweeper.js";
 import { approvalsRoutes } from "../routes/approvals.js";
 
@@ -139,6 +140,7 @@ beforeEach(() => {
   h.casBarrier.release = undefined;
   h.casBarrier.promise = undefined;
   h.fanoutCalls = 0;
+  vi.spyOn(approvalRepo, "findPendingByRun").mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -155,7 +157,7 @@ describe("AP-003 sweepOnce single-DB fan-out", () => {
   it("expires ambient-DB pendings when the registry exposes zero workspace DBs", async () => {
     queueExpiredRow("ap003-row-1", "ap003-run-1");
     const expireSpy = vi
-      .spyOn(approvalGate, "expirePendingApprovals")
+      .spyOn(approvalRepo, "expirePendingApprovals")
       .mockImplementation(async () => h.expiredRows as never);
     const broker = new EventBroker();
     const decided = captureDecided(broker);
@@ -180,7 +182,7 @@ describe("AP-004 POST /api/approvals/sweep", () => {
   it("resumes the waiting run and emits expired instead of a flip-only sweep", async () => {
     queueExpiredRow("ap004-row-1", "ap004-run-1");
     const expireSpy = vi
-      .spyOn(approvalGate, "expirePendingApprovals")
+      .spyOn(approvalRepo, "expirePendingApprovals")
       .mockImplementation(async () => h.expiredRows as never);
     const flipOnly = vi.spyOn(approvalGate, "sweepExpired");
     const broker = new EventBroker();
@@ -220,7 +222,7 @@ describe("AP-016 concurrent sweeps converge", () => {
     queueExpiredRow("ap016-row-1", "ap016-run-1");
     queueExpiredRow("ap016-row-2", "ap016-run-1");
     h.pendingRows.push(...h.expiredRows);
-    vi.spyOn(approvalGate, "expirePendingApprovals").mockImplementation(async () => {
+    vi.spyOn(approvalRepo, "expirePendingApprovals").mockImplementation(async () => {
       const taken = h.pendingRows.splice(0, 1); // atomic UPDATE ... RETURNING
       h.claimedIds.push(...taken.map((r) => r.id));
       return taken as never;
@@ -260,5 +262,23 @@ describe("AP-016 concurrent sweeps converge", () => {
     expect(decided).toHaveLength(2);
     expect(decided.map((d) => d.approvalId).sort()).toEqual(["ap016-row-1", "ap016-row-2"]);
     expect(decided.every((d) => d.decision === "expired")).toBe(true);
+  });
+
+  it("does not resume waiting_for_approval run when another pending approval remains", async () => {
+    queueExpiredRow("ap-a1", "run-two-approvals");
+    vi.spyOn(approvalRepo, "expirePendingApprovals").mockImplementation(async () => h.expiredRows as never);
+    vi.spyOn(approvalRepo, "findPendingByRun").mockResolvedValue([
+      { id: "ap-a2", runId: "run-two-approvals", status: "pending" } as never,
+    ]);
+    const broker = new EventBroker();
+    const decided = captureDecided(broker);
+
+    const count = await sweepApprovalsOnce(broker);
+
+    expect(count).toBe(1);
+    expect(h.transitions).toHaveLength(0);
+    expect(h.runs.get("run-two-approvals")?.status).toBe("waiting_for_approval");
+    expect(decided).toHaveLength(1);
+    expect(decided[0]).toMatchObject({ approvalId: "ap-a1", decision: "expired" });
   });
 });

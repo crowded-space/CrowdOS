@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
-import { setRegistryFilePathForTests } from "../workspace/workspace-registry.js";
+import { setRegistryFilePathForTests } from "../Workspace/workspace-registry.js";
 import { env } from "../shared/config/env.js";
 import { setBrowserLauncherForTests } from "../Browser/browser-launcher.js";
 import { resetBrowserSessionsForTests } from "../Browser/browser-session.js";
@@ -28,7 +28,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "crowdos-browser-tools-"));
   setLocalStoreDirForTests(dir);
   setRegistryFilePathForTests(join(dir, "workspaces.json"));
-  const { saveWorkspaceRecord } = await import("../workspace/workspace-gate.js");
+  const { saveWorkspaceRecord } = await import("../Workspace/workspace-gate.js");
   const now = new Date().toISOString();
   await saveWorkspaceRecord({
     id: WS,

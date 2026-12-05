@@ -4,7 +4,7 @@ import path from "node:path";
 import fs from "node:fs";
 import type { ChildProcess } from "node:child_process";
 
-vi.mock("../skills/skills-gate.js", () => ({
+vi.mock("../Skills/skills-gate.js", () => ({
   skillsGate: {
     getResolvedToolsForAgent: async () => ["sec3_timeout_probe", "sec3_fast_probe"],
   },

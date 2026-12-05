@@ -10,6 +10,7 @@
 // Hermetic: the DB boundary is mocked, so this runs without DATABASE_URL or a
 // live PG (the pre-existing integration files remain DB-gated).
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 const h = vi.hoisted(() => {
   type Row = {
@@ -23,7 +24,7 @@ const h = vi.hoisted(() => {
     decidedAt: Date | null;
   };
   const rows = new Map<string, Row>();
-  return { rows, currentClaimId: null as string | null };
+  return { rows, currentClaimId: null as string | null, lastWhereSql: "" };
 });
 
 vi.mock("../shared/config/database.js", () => ({
@@ -35,15 +36,23 @@ vi.mock("../shared/config/database.js", () => ({
     const tx = {
       update: () => ({
         set: (patch: Record<string, unknown>) => ({
-          where: () => ({
-            returning: async () => {
-              const id = h.currentClaimId;
-              const row = id ? h.rows.get(id) : undefined;
-              if (!row) return [];
-              Object.assign(row, patch);
-              return [{ ...row }];
-            },
-          }),
+          where: (cond: any) => {
+            if (cond) {
+              try {
+                h.lastWhereSql = new PgDialect().sqlToQuery(cond).sql;
+              } catch {}
+            }
+            return {
+              returning: async () => {
+                const id = h.currentClaimId;
+                const row = id ? h.rows.get(id) : undefined;
+                if (!row) return [];
+                if (row.expiresAt && row.expiresAt.getTime() <= Date.now()) return [];
+                Object.assign(row, patch);
+                return [{ ...row }];
+              },
+            };
+          },
         }),
       }),
     };
@@ -115,5 +124,13 @@ describe("AP-005 explicit reuse mode owns the reusable-TTL extension", () => {
     // One-off grant: expiry cleared, so findReusableGrant (expiresAt > now)
     // can never match the row and the identical next call re-asks.
     expect(row?.expiresAt).toBeNull();
+  });
+
+  it("rejects expired pending approvals in the atomic WHERE predicate", async () => {
+    const expiredAt = new Date(Date.now() - 10_000);
+    seedPendingRow("ap-expired", "scope-hash-exp", expiredAt);
+    const row = await decide("ap-expired", { decision: "approved", decidedBy: "op", reuse: true });
+    expect(row).toBeNull();
+    expect(h.lastWhereSql).toMatch(/expires_at/i);
   });
 });

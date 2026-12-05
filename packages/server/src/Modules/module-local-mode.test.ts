@@ -17,7 +17,7 @@ afterAll(() => {
 
 import { listAllModules, moduleGate } from "./module-gate.js";
 import { localUpsertModelModule } from "./module-local-store.js";
-import { localUpsertAgent } from "../agents/agent-local-store.js";
+import { localUpsertAgent } from "../Agents/agent-local-store.js";
 
 let dir: string;
 

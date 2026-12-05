@@ -7,10 +7,10 @@ import fs from "node:fs/promises";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
-import { setRegistryFilePathForTests } from "../workspace/workspace-registry.js";
+import { setRegistryFilePathForTests } from "../Workspace/workspace-registry.js";
 import { env } from "../shared/config/env.js";
-import { agentGate } from "../agents/agent-gate.js";
-import { moduleGate } from "../modules/module-gate.js";
+import { agentGate } from "../Agents/agent-gate.js";
+import { moduleGate } from "../Modules/module-gate.js";
 import { ToolRegistry } from "./tool-registry.js";
 import { resolveToolRoot } from "./tool-root.js";
 
@@ -83,7 +83,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "crowdos-instruction-tools-"));
   setLocalStoreDirForTests(dir);
   setRegistryFilePathForTests(join(dir, "workspaces.json"));
-  const { saveWorkspaceRecord } = await import("../workspace/workspace-gate.js");
+  const { saveWorkspaceRecord } = await import("../Workspace/workspace-gate.js");
   const now = new Date().toISOString();
   await saveWorkspaceRecord({
     id: WS,

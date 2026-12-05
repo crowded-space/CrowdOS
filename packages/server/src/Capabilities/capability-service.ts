@@ -1,34 +1,10 @@
 // Capability service — externalize / discover / lazily expand (§21).
-//
-// Design notes:
-//
-// 1. AVAILABILITY FILTER. A descriptor whose tools are all absent from the live
-//    registry is NOT discoverable. §21 lists a vocabulary larger than today’s
-//    implementation; surfacing an unrealized capability would invite the model to
-//    plan around a tool that cannot run. The vocabulary stays declared in full
-//    (capability-catalog.ts) and becomes real automatically as tools land.
-//
-// 2. AGENT SCOPING. `visibleFor` intersects each capability with the tools the
-//    agent is actually authorized for, reusing skillsGate.getResolvedToolsForAgent
-//    — the SAME resolver ToolExecutor authorizes against — and then applies the
-//    executor's authority-level rule (agent.authorityLevel vs the tool's
-//    authLevelRequired, fail-closed `?? 0` default and omniscient bypass
-//    included) via agentGate.getById.
-//    Discovery therefore cannot drift from enforcement: a capability is
-//    advertised only when the agent could really invoke it. A capability whose
-//    tools all fail either gate is excluded; a partially authorized one is
-//    advertised with only the authorized subset.
-//
-// 3. MANIFEST OVERLAY. A workspace may add/override/hide capabilities via
-//    <workspaceFolder>/vfs/.crowdos/capabilities.json (the §17 JSON-on-disk
-//    config rule; canon path from mock-structure-polished). The overlay is
-//    applied per workspace, so two workspaces can expose different
-//    vocabularies over the same built-in set (§30 isolation).
+// Filters to live + agent-authorized tools and applies per-workspace vfs/.crowdos/capabilities.json (§30 isolation).
 
 import { readJsonObject } from "../shared/core/local-file.js";
-import { toolsGate } from "../tools/tools-gate.js";
-import { skillsGate } from "../skills/skills-gate.js";
-import { agentGate } from "../agents/agent-gate.js";
+import { toolsGate } from "../Tools/tools-gate.js";
+import { skillsGate } from "../Skills/skills-gate.js";
+import { agentGate } from "../Agents/agent-gate.js";
 import { BUILTIN_CAPABILITIES } from "./capability-catalog.js";
 import { CAPABILITY_DOMAINS } from "./capability-types.js";
 import type {
@@ -92,13 +68,7 @@ function sanitizeManifest(raw: Record<string, unknown>): CapabilityManifest {
   return out;
 }
 
-/**
- * Merge the workspace manifest over the built-in vocabulary.
- *
- * Manifest entries override by id; `disabled` removes ids entirely. A malformed
- * manifest degrades to the built-in vocabulary rather than throwing — capability
- * discovery must never be the reason a run cannot start.
- */
+/** Merge the workspace manifest over the built-in vocabulary; malformed entries degrade gracefully. */
 export function mergeManifest(
   builtins: readonly CapabilityDescriptor[],
   manifest: CapabilityManifest | null,
@@ -176,12 +146,7 @@ export async function listDescriptors(workspaceId?: string | null): Promise<Capa
   });
 }
 
-/**
- * The agent's authority tier for the executor's authLevel rule, or null when
- * the profile cannot be resolved (unknown agent / lookup failed). Mirrors
- * ToolExecutor step 4: `authorityLevel > (authLevelRequired ?? 0)` rejects
- * unless the agent is omniscient — a tool with no declared level is L0-only.
- */
+/** Agent authority tier matching ToolExecutor step 4 (fail-closed `?? 0`, omniscient bypass). */
 type agentAuthority = { authorityLevel: number; isOmniscient: boolean };
 
 async function resolveAuthority(agentId: string, workspaceId?: string | null): Promise<agentAuthority | null> {
@@ -202,12 +167,7 @@ function usableBy(toolId: string, authority: agentAuthority): boolean {
   return authority.isOmniscient || authority.authorityLevel <= required;
 }
 
-/**
- * Discovery-first view for an agent: capability ids, domains, one-line summaries.
- *
- * This is what replaces wholesale tool-schema injection. Argument schemas are
- * deliberately absent — expanding them is `expand()` below.
- */
+/** Discovery-first view for an agent without argument schemas (see `expand()`). */
 export async function visibleFor(agentId: string, workspaceId?: string | null): Promise<VisibleCapability[]> {
   if (typeof agentId !== "string" || !agentId.trim()) return [];
   let authorized: string[] = [];
@@ -233,14 +193,7 @@ export async function visibleFor(agentId: string, workspaceId?: string | null): 
   return out;
 }
 
-/**
- * Lazy expansion: full tool schemas for ONE capability, scoped to the agent.
- *
- * Returns null when the capability is unknown, hidden by the manifest, or has
- * no live AND authority-authorized tool for this agent — the same conditions
- * under which it was never advertised, so an agent cannot expand its way past
- * the availability filter.
- */
+/** Lazy expansion: full tool schemas for one capability, scoped to the agent's live + authorized tools. */
 export async function expand(
   agentId: string,
   capabilityId: string,

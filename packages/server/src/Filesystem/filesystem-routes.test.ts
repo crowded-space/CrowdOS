@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { validatorCompiler } from "../shared/core/validation.js";
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
-import { createWorkspaceRecord, removeWorkspaceRecord } from "../workspace/workspace-gate.js";
+import { createWorkspaceRecord, removeWorkspaceRecord } from "../Workspace/workspace-gate.js";
 import { filesystemRoutes } from "../routes/filesystem.js";
 
 let sandboxDir: string;

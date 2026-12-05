@@ -11,7 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { toolRegistry } from "./tools-gate.js";
-import { skillsGate } from "../skills/skills-gate.js";
+import { skillsGate } from "../Skills/skills-gate.js";
 import {
   expandedToolSchemas,
   expandedCapabilities,
@@ -26,7 +26,7 @@ const PROBE_SCHEMA = {
 
 beforeEach(() => {
   resetToolExpansionsForTests();
-  vi.doMock("../capabilities/capabilities-gate.js", () => ({
+  vi.doMock("../Capabilities/capabilities-gate.js", () => ({
     capabilitiesGate: {
       visibleFor: async () => [
         { id: "filesystem.read", domain: "workspace", summary: "Read files.", available: true },

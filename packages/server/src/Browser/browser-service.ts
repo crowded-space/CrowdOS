@@ -5,7 +5,7 @@
 // Control verbs ride the same per-workspace queue; the state read is the one
 // exception that must never open a browser to answer.
 
-import { artifactsGate } from "../artifacts/artifacts-gate.js";
+import { artifactsGate } from "../Artifacts/artifacts-gate.js";
 import { isSafeHttpUrl } from "../shared/core/url-guard.js";
 import { enqueueCommand, enqueueIfOpen } from "./browser-session.js";
 import type { browserLoadState } from "./browser-types.js";

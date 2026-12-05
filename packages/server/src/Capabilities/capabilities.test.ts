@@ -53,7 +53,7 @@ function mockTiers(opts: {
 }
 
 beforeAll(async () => {
-  vi.doMock("../tools/tools-gate.js", () => ({
+  vi.doMock("../Tools/tools-gate.js", () => ({
     toolsGate: {
       has: (id: string) => tierState.liveTools.includes(id),
       get: (id: string) =>
@@ -67,7 +67,7 @@ beforeAll(async () => {
           : undefined,
     },
   }));
-  vi.doMock("../skills/skills-gate.js", () => ({
+  vi.doMock("../Skills/skills-gate.js", () => ({
     skillsGate: {
       getResolvedToolsForAgent: async () => {
         if (tierState.resolverThrows) throw new Error("NO_DATABASE");
@@ -75,7 +75,7 @@ beforeAll(async () => {
       },
     },
   }));
-  vi.doMock("../agents/agent-gate.js", () => ({
+  vi.doMock("../Agents/agent-gate.js", () => ({
     agentGate: {
       getById: async () => tierState.agent,
     },
