@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, RefreshCw, Search, ShieldCheck, ToggleLeft, ToggleRight, Wrench } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import { fetchJsonOrThrow } from '@/src/api/client';
 import { useToast } from '@/components/ui/ToastProvider';
 

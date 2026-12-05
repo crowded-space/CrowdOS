@@ -11,7 +11,7 @@
 // caller's fallbackRuntime (the caller passes
 // prev?.runtime ?? runRuntimeByRun[runId] ?? null), else null; firstSeenAt
 // is sticky so elapsedMs stays honest wall-clock observation.
-import type { jobRow } from './crowdOsStore';
+import type { jobRow } from './crowd-os-store';
 
 export function projectJobStatusEvent(
   prev: jobRow | undefined,

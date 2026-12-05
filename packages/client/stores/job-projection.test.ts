@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { projectJobStatusEvent } from './job-projection';
-import type { jobRow } from './crowdOsStore';
+import type { jobRow } from './crowd-os-store';
 
 // Pure unit tests for the shared jobs-slice projection: the SAME row model
 // live socket ingestion and reconnect gap replay must build through (never a

@@ -14,7 +14,7 @@ vi.mock("../src/config/socket", () => ({
   refreshSocketPin: () => {},
 }));
 
-import { useCrowdOSStore } from "./crowdOsStore";
+import { useCrowdOSStore } from "./crowd-os-store";
 
 // UI audit §2.15/#22: a search-result click used to be just
 // setActiveChannel + onClose — the channel opened at its latest messages with

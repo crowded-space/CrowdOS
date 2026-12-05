@@ -1,4 +1,4 @@
-import type { Message } from '../types/crowdOs';
+import type { Message } from '../types/crowd-os';
 
 export interface PageCursor {
   before: {

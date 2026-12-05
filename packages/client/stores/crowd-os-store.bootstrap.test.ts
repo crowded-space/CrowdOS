@@ -14,7 +14,7 @@ vi.mock("../src/config/socket", () => ({
   refreshSocketPin: () => {},
 }));
 
-import { useCrowdOSStore } from "./crowdOsStore";
+import { useCrowdOSStore } from "./crowd-os-store";
 
 // UI audit §1: the store restores activeWorkspaceId synchronously from
 // localStorage, so on a reload after a workspace was deleted the shell's

@@ -26,7 +26,7 @@ vi.mock("../src/config/socket", () => ({
 import { setActiveApiKey, setActivePin, setActiveWorkspaceId } from "../src/api/client";
 import { applyDeepLink } from "../src/config/deep-link";
 import { setPin } from "../src/config/pin";
-import { useCrowdOSStore } from "./crowdOsStore";
+import { useCrowdOSStore } from "./crowd-os-store";
 
 function makeLocalStorage(initial: Record<string, string> = {}) {
   const data = new Map<string, string>(Object.entries(initial));
@@ -252,7 +252,7 @@ describe("cold start, leave reload, and hash hydration", () => {
     vi.stubGlobal("history", { replaceState, pushState });
 
     vi.resetModules();
-    const { useCrowdOSStore: freshStore } = await import("./crowdOsStore");
+    const { useCrowdOSStore: freshStore } = await import("./crowd-os-store");
 
     const state = freshStore.getState();
     expect(state.activeWorkspaceId).toBeNull();
@@ -279,7 +279,7 @@ describe("cold start, leave reload, and hash hydration", () => {
     vi.stubGlobal("history", { replaceState: vi.fn(), pushState });
 
     vi.resetModules();
-    let storeMod = await import("./crowdOsStore");
+    let storeMod = await import("./crowd-os-store");
     expect(storeMod.useCrowdOSStore.getState().activeWorkspaceId).toBe("ws-seed");
 
     storeMod.useCrowdOSStore.getState().leaveWorkspace();
@@ -288,7 +288,7 @@ describe("cold start, leave reload, and hash hydration", () => {
 
     // Simulate reload after leaveWorkspace
     vi.resetModules();
-    storeMod = await import("./crowdOsStore");
+    storeMod = await import("./crowd-os-store");
     expect(storeMod.useCrowdOSStore.getState().activeWorkspaceId).toBeNull();
     expect(storeMod.useCrowdOSStore.getState().activeChannelId).toBeNull();
   });
@@ -342,7 +342,7 @@ describe("cold start, leave reload, and hash hydration", () => {
     );
 
     vi.resetModules();
-    const { useCrowdOSStore: freshStore } = await import("./crowdOsStore");
+    const { useCrowdOSStore: freshStore } = await import("./crowd-os-store");
     expect(freshStore.getState().activeWorkspaceId).toBe("ws-hash");
 
     await freshStore.getState().fetchWorkspaces();

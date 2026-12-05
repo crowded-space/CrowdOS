@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '@/src/api/client';
 import type { MountInfoDto, MountScopeDto } from '@/src/api/client';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import FolderMountPicker from './FolderMountPicker';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import { sourceHint, sourceLabel } from './explorer-model';

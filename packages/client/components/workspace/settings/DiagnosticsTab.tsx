@@ -1,6 +1,6 @@
 import React from 'react';
 import { Activity, Copy, Check, AlertTriangle } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useReducedMotion } from 'motion/react';
 

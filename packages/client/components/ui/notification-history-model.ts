@@ -3,22 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// Notification history journal + DND schedule (Phase G, local-only).
-//
-// The live toast stack stays per-ToastProvider mount (max 3 stacked, quiet
-// role=status vs assertive role=alert). This module is the persisted record
-// behind the notification center: every toast() call plus every real
-// dispatch projection (approvals, run completions/failures, mentions) lands
-// here newest-first, capped, in localStorage. No server endpoint, no second
-// run/approval model: rows only reference channel/run/approval ids owned by
-// the store, and the center routes back to them via applyDeepLink.
-//
-// DND is a local quiet-hours schedule (crowdos_notification_dnd). It gates
-// the center badge only. The store OS-notify path (run.status_changed ->
-// new Notification) is mute-aware but not DND-aware, and window.crowdos
-// exposes invoke/on + pickDirectory only, so there is no renderer->main
-// tray/badge path for an OS tray count. Both are recorded as honest gaps
-// in the Toasts flow doc, never invented here.
+// Local-only notification history journal + DND schedule (crowdos_notification_history / crowdos_notification_dnd).
 
 export type notificationKind = 'approval' | 'failure' | 'mention' | 'run' | 'toast';
 

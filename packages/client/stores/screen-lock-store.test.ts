@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearPin, getPin, setPin } from "../src/config/pin";
 import { refreshSocketPin, socket } from "../src/config/socket";
-import { useCrowdOSStore } from "./crowdOsStore";
-import { isScreenlockError, useScreenLockStore } from "./screenLockStore";
+import { useCrowdOSStore } from "./crowd-os-store";
+import { isScreenlockError, useScreenLockStore } from "./screen-lock-store";
 
 vi.mock("../src/config/socket", () => {
   const connect = vi.fn();
@@ -13,7 +13,7 @@ vi.mock("../src/config/socket", () => {
   };
 });
 
-vi.mock("./crowdOsStore", () => {
+vi.mock("./crowd-os-store", () => {
   const state: { workspaceError: string | null; fetchWorkspaces: (...a: any[]) => Promise<void> } = {
     workspaceError: null,
     fetchWorkspaces: async () => {},

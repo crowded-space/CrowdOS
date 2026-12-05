@@ -1,5 +1,5 @@
 import React from 'react';
-import { Message, AgentLevel } from '@/types/crowdOs';
+import { Message, AgentLevel } from '@/types/crowd-os';
 import HumanMessage from './HumanMessage';
 import AgentMessage from './AgentMessage';
 import SystemMessage from './SystemMessage';
@@ -11,7 +11,7 @@ interface MessageRouterProps {
   message: Message;
   agentLevel?: AgentLevel;
   key?: string;
-  toolExecutions?: import('@/types/crowdOs').ToolExecution[];
+  toolExecutions?: import('@/types/crowd-os').ToolExecution[];
 }
 
 export function MessageRouter({ message, agentLevel = 3, toolExecutions }: MessageRouterProps) {

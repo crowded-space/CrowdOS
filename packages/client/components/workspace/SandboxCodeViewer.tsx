@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Database } from 'lucide-react';
 import { apiClient } from '@/src/api/client';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import { highlightCode, languageFromPath } from './code-highlight';
 import { isWorkspaceLocalRoot, sandboxRootLabel, type sandboxRoot } from './explorer-model';
 
@@ -25,6 +25,7 @@ export default function SandboxCodeViewer({ path, workspaceId, channelId, root }
     let cancelled = false;
     setIsLoading(true);
     setLoadError(null);
+    setSaveError(null);
     apiClient
       .getWorkspaceFileContent(path, workspaceId || 'default', channelId, effectiveRoot)
       .then((text) => {

@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { Pencil, Check, X, History } from 'lucide-react';
 import MentionParser from './MentionParser';
 import AttachmentsView from './AttachmentsView';
-import { Attachment } from '@/types/crowdOs';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { Attachment } from '@/types/crowd-os';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 
 interface HumanMessageProps {
   id?: string;

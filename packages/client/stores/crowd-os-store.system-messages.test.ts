@@ -18,7 +18,7 @@ vi.mock("../src/config/socket", () => ({
   refreshSocketPin: () => {},
 }));
 
-import { useCrowdOSStore } from "./crowdOsStore";
+import { useCrowdOSStore } from "./crowd-os-store";
 
 // SYSMSG-001: server rows with authorType 'system' (e.g. "System Warning"
 // escalations) must arrive in the store as type 'system' so the renderer

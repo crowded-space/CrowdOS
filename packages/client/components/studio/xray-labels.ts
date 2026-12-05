@@ -1,4 +1,4 @@
-import type { ModelModule } from '@/types/crowdOs';
+import type { ModelModule } from '@/types/crowd-os';
 
 // UI audit §2.10 (minor #12): the X-Ray "Provider" card rendered the raw
 // provider type ("custom") while the model card for the same profile showed

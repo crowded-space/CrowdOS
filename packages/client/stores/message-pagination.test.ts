@@ -5,8 +5,8 @@ import {
   prependOlderMessages,
   capMessagesMirror,
   MESSAGE_MIRROR_CAP_PER_CHANNEL
-} from "./messagePagination";
-import type { Message } from "../types/crowdOs";
+} from "./message-pagination";
+import type { Message } from "../types/crowd-os";
 
 function makeMessage(channelId: string, n: number): Message {
   return {

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Globe, Send } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import { fetchJsonOrThrow, resolveApiUrl } from '@/src/api/client';
 
 const BTN =

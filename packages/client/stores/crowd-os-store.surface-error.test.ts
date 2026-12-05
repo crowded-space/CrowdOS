@@ -14,7 +14,7 @@ vi.mock("../src/config/socket", () => ({
   refreshSocketPin: () => {},
 }));
 
-import { useCrowdOSStore } from "./crowdOsStore";
+import { useCrowdOSStore } from "./crowd-os-store";
 
 // UI audit §3 (major #9): workspaceError is global store state written by
 // workspace-scoped operations (agent/module mutation failures, settings

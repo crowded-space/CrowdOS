@@ -6,18 +6,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { socket } from '@/src/config/socket';
 import { CheckCircle2, ChevronDown, Clock, Database, RotateCcw, Send, TriangleAlert, Wifi, WifiOff, X } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
-import type { outboxEntry } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import type { outboxEntry } from '@/stores/crowd-os-store';
 import { useShallow } from 'zustand/react/shallow';
 
-// Distinguishes API-down (socket disconnected + fetch failing) from
-// DB-degraded (connected, workspace.database.configured === false).
-// Offline center (UX guideline section 7): the strip stays a single
-// hairline summary with one context-appropriate recovery action; Details
-// expands works-now vs waits (real transports only) plus the real outbox
-// queue in queuedAt order with will-send copy. No mock rows: every queue
-// row traces to the store outbox mirror (crowdos_outbox); an empty outbox
-// renders honest empty copy. Static panel, no motion.
+// Distinguishes API-down (socket disconnected) from DB-degraded (workspace.database.configured === false).
 interface OfflineBannerProps {
   dbDegraded: boolean;
   onOpenDatabaseSettings: () => void;
@@ -70,7 +63,7 @@ export default function OfflineBanner({ dbDegraded, onOpenDatabaseSettings, queu
   const [browserOnline, setBrowserOnline] = useState(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine,
   );
-  const [socketDown, setSocketDown] = useState(false);
+  const [socketDown, setSocketDown] = useState(() => !socket.connected);
   const [forcedOffline, setForcedOffline] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
 

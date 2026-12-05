@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Sparkles, MessageCircle, Bot, Terminal, Telescope, Network, Pin, Check, ChevronDown } from 'lucide-react';
-import type { ComposerMode } from '../../types/crowdOs';
-import { COMPOSER_MODE_META } from '../../types/crowdOs';
+import type { ComposerMode } from '../../types/crowd-os';
+import { COMPOSER_MODE_META } from '../../types/crowd-os';
 
 export interface ModeSelectorProps {
   value: ComposerMode;

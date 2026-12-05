@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Attachment } from '@/types/crowdOs';
+import { Attachment } from '@/types/crowd-os';
 import { File, Eye, Download, FileText, Image as ImageIcon, X } from 'lucide-react';
 
 interface AttachmentsViewProps {

@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { Hash, X, Plus } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import { useShallow } from 'zustand/react/shallow';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useOverlayFocus } from '@/components/ui/use-overlay-focus';
 
@@ -13,7 +14,11 @@ interface InlineChannelModalProps {
 }
 
 export default function InlineChannelModal({ open, categoryId, onClose }: InlineChannelModalProps) {
-  const { createChannel, workspaces, activeWorkspaceId } = useCrowdOSStore();
+  const { createChannel, workspaces, activeWorkspaceId } = useCrowdOSStore(useShallow(s => ({
+    createChannel: s.createChannel,
+    workspaces: s.workspaces,
+    activeWorkspaceId: s.activeWorkspaceId,
+  })));
   const { showSuccess, showError } = useToast();
 
   const activeWS = workspaces.find(w => w.id === activeWorkspaceId);

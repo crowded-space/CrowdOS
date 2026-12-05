@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ArrowRight, ClipboardList, FileCode2, RotateCcw, Square, Terminal } from 'lucide-react';
-import { useCrowdOSStore, type jobRow } from '@/stores/crowdOsStore';
+import { useCrowdOSStore, type jobRow } from '@/stores/crowd-os-store';
 import { useShallow } from 'zustand/react/shallow';
 import { isStoppableRunStatus } from './run-stoppability';
 

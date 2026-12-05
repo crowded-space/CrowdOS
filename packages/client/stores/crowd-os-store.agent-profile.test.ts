@@ -8,7 +8,7 @@ vi.mock("../src/config/socket", () => ({
   refreshSocketPin: () => {},
 }));
 
-import { useCrowdOSStore } from "./crowdOsStore";
+import { useCrowdOSStore } from "./crowd-os-store";
 
 function jsonResponse(ok: boolean, status: number, body: unknown) {
   return { ok, status, json: async () => body };

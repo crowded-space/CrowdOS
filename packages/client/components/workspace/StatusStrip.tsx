@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Clock, Coins, Cpu, FolderGit2, Gauge, Pin, TriangleAlert } from 'lucide-react';
-import type { ComposerMode } from '../../types/crowdOs';
-import { COMPOSER_MODE_META } from '../../types/crowdOs';
+import type { ComposerMode } from '../../types/crowd-os';
+import { COMPOSER_MODE_META } from '../../types/crowd-os';
 
 /** Mount segment of the status strip (strings precomputed by the parent). */
 export interface statusStripMount { shortPath: string; sourceLabel: string; sourceHint: string; onOpen: () => void }

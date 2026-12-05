@@ -8,12 +8,14 @@ import {
   Terminal, FileCode2, ClipboardList, BarChart3, Globe, ArrowDown, Sparkles, Square, Menu,
   Maximize2, Minimize2, FolderOpen, Telescope, CalendarDays
 } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import { useShallow } from 'zustand/react/shallow';
+import { socket } from '@/src/config/socket';
 import MessageRouter from './messages/MessageRouter';
 import MentionParser from './messages/MentionParser';
 import { useStickToBottom } from './messages/use-stick-to-bottom';
 import PresenceIndicator from './ui/PresenceIndicator';
-import { Attachment, Agent, Message, ToolExecution } from '@/types/crowdOs';
+import { Attachment, Agent, Message, ToolExecution } from '@/types/crowd-os';
 import { useToast } from '@/components/ui/ToastProvider';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import EmojiPickerPopover from './EmojiPickerPopover';
@@ -106,6 +108,7 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
     openAgentProfileModal,
     selectedMode,
     isPinned,
+    pinnedModeByChannel,
     setMode,
     togglePin,
     reconnectDigest,
@@ -116,13 +119,49 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
     artifactsByRun,
     jobsByRun,
     draftByChannel,
+    draftExpandNonce,
     setDraft,
     clearDraft,
     outbox,
     queueSend,
     appliesTo,
     setAppliesTo
-  } = useCrowdOSStore();
+  } = useCrowdOSStore(useShallow(s => ({
+    workspaces: s.workspaces,
+    activeWorkspaceId: s.activeWorkspaceId,
+    activeChannelId: s.activeChannelId,
+    messages: s.messages,
+    agents: s.agents,
+    addMessage: s.addMessage,
+    clearChannelMessages: s.clearChannelMessages,
+    messageLocateTarget: s.messageLocateTarget,
+    clearMessageLocate: s.clearMessageLocate,
+    rightPanelView: s.rightPanelView,
+    setRightPanelView: s.setRightPanelView,
+    selectedSandboxFile: s.selectedSandboxFile,
+    setSelectedSandboxFile: s.setSelectedSandboxFile,
+    openAgentProfileModal: s.openAgentProfileModal,
+    selectedMode: s.selectedMode,
+    isPinned: s.isPinned,
+    pinnedModeByChannel: s.pinnedModeByChannel,
+    setMode: s.setMode,
+    togglePin: s.togglePin,
+    reconnectDigest: s.reconnectDigest,
+    clearReconnectDigest: s.clearReconnectDigest,
+    cancelRun: s.cancelRun,
+    cancellingByAgent: s.cancellingByAgent,
+    approvalRequests: s.approvalRequests,
+    artifactsByRun: s.artifactsByRun,
+    jobsByRun: s.jobsByRun,
+    draftByChannel: s.draftByChannel,
+    draftExpandNonce: s.draftExpandNonce,
+    setDraft: s.setDraft,
+    clearDraft: s.clearDraft,
+    outbox: s.outbox,
+    queueSend: s.queueSend,
+    appliesTo: s.appliesTo,
+    setAppliesTo: s.setAppliesTo,
+  })));
 
   const { showSuccess, showInfo, showError } = useToast();
   const shouldReduceMotion = useReducedMotion();
@@ -253,10 +292,19 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
     } else {
       setSelectedMentions([]);
     }
-    if (draft?.runtime === 'chat' || draft?.runtime === 'agentic' || draft?.runtime === 'coding' || draft?.runtime === 'research' || draft?.runtime === 'swarm' || draft?.runtime === 'auto') {
+    if (
+      !isPinned &&
+      !pinnedModeByChannel[activeChannelId] &&
+      (draft?.runtime === 'chat' || draft?.runtime === 'agentic' || draft?.runtime === 'coding' || draft?.runtime === 'research' || draft?.runtime === 'swarm' || draft?.runtime === 'auto')
+    ) {
       setMode(draft.runtime as any, activeChannelId);
     }
   }, [activeChannelId]);
+  useEffect(() => {
+    if (!activeChannelId || !draftExpandNonce) return;
+    const draft = useCrowdOSStore.getState().draftByChannel[activeChannelId];
+    if (typeof draft?.text === 'string') setInputText(draft.text);
+  }, [draftExpandNonce, activeChannelId]);
   useEffect(() => {
     if (!activeChannelId || draftLoadedRef.current !== activeChannelId) return;
     const timer = setTimeout(() => {
@@ -485,6 +533,12 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
   // wheel/touch handlers (the `scroll` event also fires for programmatic
   // pins and must never cancel follow mode). rAF-throttled + passive-safe.
   const scrollRafRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+  }, []);
   const handleScroll = () => {
     if (scrollRafRef.current) return;
     scrollRafRef.current = requestAnimationFrame(() => {
@@ -587,7 +641,7 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
     // Phase E: offline queue. No connection means queue with will-send copy
     // (flushOutbox emits after gap replay on reconnect); the composer keeps
     // its text so nothing is silently lost.
-    if (typeof navigator !== 'undefined' && navigator.onLine === false && activeChannelId) {
+    if (((typeof navigator !== 'undefined' && navigator.onLine === false) || !socket.connected) && activeChannelId) {
       queueSend({
         channelId: activeChannelId,
         content: inputText,

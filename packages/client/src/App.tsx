@@ -4,14 +4,14 @@
  */
 
 import { lazy, Suspense, useEffect, useState, useCallback } from 'react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import { useShallow } from 'zustand/react/shallow';
 import WorkspacePortal from '@/components/portal/WorkspacePortal';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import ErrorBoundary from '@/components/ui/ErrorBoundary';
 import OfflineBanner from '@/components/ui/OfflineBanner';
 import { CrowSigil } from '@/components/ui/CrowSigil';
-import { useScreenLockStore, SCREENLOCK_IDLE_MS } from '@/stores/screenLockStore';
+import { useScreenLockStore, SCREENLOCK_IDLE_MS } from '@/stores/screen-lock-store';
 
 // Route-level + overlay code splitting: keep heavy workspace shell modules
 // (syntax highlighting, diff viewer, file explorer, chat engine) out of the

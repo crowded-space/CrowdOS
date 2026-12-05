@@ -1,43 +1,6 @@
 // Renderer storage split for desktop (P1c, Zero-Auth: PIN stays in localStorage).
-//
-// Grep inventory (packages/client/stores/crowdOsStore.ts + packages/client/src,
-// 2026-09-03; `localStorage.getItem|setItem|removeItem` + `crowdos_` prefix sweep):
-//
-// | #  | key                              | kind     | notes                                                        |
-// |----|----------------------------------|----------|--------------------------------------------------------------|
-// | 1  | crowdos_pin                      | ui-pref  | Zero-Auth PIN (src/config/pin.ts). MUST stay in localStorage |
-// | 2  | crowdos_active_channel           | ui-pref  | last open channel (store + src/config/socket.ts)             |
-// | 3  | crowdos_active_workspace         | ui-pref  | last open workspace                                          |
-// | 4  | crowdos_pinned_modes             | ui-pref  | §6 per-channel runtime pin mirror { channelId: mode }        |
-// | 5  | crowdos_selected_mode            | legacy   | pre-§6 GLOBAL mode; superseded by crowdos_pinned_modes       |
-// | 5b | crowdos_is_pinned                | legacy   | pre-§6 GLOBAL pin flag; superseded by crowdos_pinned_modes   |
-// | 6  | crowdos_muted_channels           | ui-pref  | mute map JSON (store + MainChatArea.tsx)                     |
-// | 7  | crowdos_mute_<channelId>         | ui-pref  | legacy per-channel flag (`crowdos_mute_` prefix scan)        |
-// | 8  | crowdos_quick_access             | ui-pref  | capped (8) portal recents                                    |
-// | 9  | crowdos_seq_cursors              | cursor   | channelId -> last seq; gap/digest resume                     |
-// | 10 | crowdos_messages                 | cursor   | capped per-channel message mirror (largest; evict first)     |
-// | 11 | (reconnectDigest)                | cursor*  | in-memory only today — no localStorage key; future cursors.json |
-// | 12 | crowdos_workspaces               | unknown  | server-mirror cache, refetchable via fetchWorkspaces         |
-// | 13 | crowdos_agents                   | unknown  | server-mirror cache (roster / runtime:snapshot)              |
-// | 14 | crowdos_model_profiles           | unknown  | module cache, refetchable                                    |
-// | 15 | crowdos_instruction_modules      | unknown  | module cache, refetchable                                    |
-// | 16 | crowdos_model_modules            | unknown  | module cache, refetchable                                    |
-// | 17 | crowdos_toolkit_modules          | unknown  | module cache, refetchable                                    |
-// | 18 | crowdos_constraints_modules      | unknown  | module cache, refetchable                                    |
-// | 19 | crowdos_capabilities_modules     | unknown  | module cache, refetchable                                    |
-// | 20 | crowdos_drafts                   | cursor   | Phase E slice 1 per-channel drafts (text+mentions+runtime+mount) |
-// | 21 | crowdos_outbox                   | cursor   | Phase E slice 1 queued offline sends, restart-survival        |
-// | —  | theme/sidebar keys               | ui-pref* | none found in grep; reserved — append here if added later    |
-//
-// Classification: `ui-pref` = tiny prefs that stay in localStorage and are
-// never auto-evicted. `cursor` = restart-survival state that will move to main
-// userData (cursors.json) in a later phase; for now localStorage with quota
-// guard (evictable). `unknown` = server-mirror caches; safe to drop, not
-// auto-evicted by safeSet today.
-//
-// TODO (later phase): async persistence of CURSOR_KEYS to main userData via
-// window.crowdos (userData/cursors.json). This module stays sync/localStorage
-// only and must NOT depend on window.crowdos.
+// `ui-pref` stays in localStorage; `cursor` is quota-guarded/evictable; `unknown` is refetchable cache.
+// Keep this module sync/localStorage-only (must NOT depend on window.crowdos).
 
 export type StorageKind = 'ui-pref' | 'cursor' | 'unknown';
 

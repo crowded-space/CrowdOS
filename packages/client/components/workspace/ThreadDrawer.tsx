@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { MessageSquare, X, Clock, Archive, Plus, Send, GitBranch } from 'lucide-react';
 import { socket } from '@/src/config/socket';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
-import type { Message } from '@/types/crowdOs';
+import { resolveApiUrl } from '@/src/api/client';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import type { Message } from '@/types/crowd-os';
 import { loadOperatorProfile } from './operator-profile-model';
 import { DiffViewer } from './DiffViewer';
 import ApprovalCard from './messages/ApprovalCard';
@@ -114,7 +115,7 @@ export default function ThreadDrawer({ channelId, open, onClose, onOpenThread, r
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/channels/${channelId}/threads`);
+      const res = await fetch(resolveApiUrl(`/api/channels/${channelId}/threads`));
       if (!res.ok) throw new Error('Failed to load threads.');
       const data = await res.json();
       setThreads(data.threads ?? []);
@@ -126,20 +127,21 @@ export default function ThreadDrawer({ channelId, open, onClose, onOpenThread, r
     setLoading(false);
   }
 
-  useEffect(() => { if (open) fetchThreads(); }, [channelId, open]);
+  useEffect(() => { if (open && !isRunMode) void fetchThreads(); }, [channelId, open, isRunMode]);
 
   useEffect(() => {
     setSelectedThread(null);
     setThreadMessages([]);
     setThreadInput('');
     setError(null);
-  }, [channelId]);
+  }, [channelId, runId]);
 
   useEffect(() => {
-    if (!selectedThread) return;
+    if (!open || !selectedThread) return;
+    const threadId = selectedThread.id;
     const handleThreadMessage = (raw: any) => {
       const message = raw?.payload ?? raw;
-      if (!message || message.threadId !== selectedThread.id) return;
+      if (!message || message.threadId !== threadId) return;
       setThreadMessages(prev => prev.some(existing => existing.id === message.id)
         ? prev
         : [...prev, {
@@ -151,8 +153,11 @@ export default function ThreadDrawer({ channelId, open, onClose, onOpenThread, r
           }]);
     };
     socket.on('message:new', handleThreadMessage as any);
-    return () => { socket.off('message:new', handleThreadMessage as any); };
-  }, [selectedThread]);
+    return () => {
+      socket.off('message:new', handleThreadMessage as any);
+      try { socket.emit('thread:leave' as any, { threadId }); } catch {}
+    };
+  }, [open, selectedThread]);
 
   async function openThread(thread: Thread) {
     setSelectedThread(thread);
@@ -161,7 +166,7 @@ export default function ThreadDrawer({ channelId, open, onClose, onOpenThread, r
     onOpenThread?.(thread.id);
     try { socket.emit('thread:join' as any, { threadId: thread.id }); } catch {}
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(thread.id)}/messages`);
+      const res = await fetch(resolveApiUrl(`/api/threads/${encodeURIComponent(thread.id)}/messages`));
       if (!res.ok) throw new Error('Failed to load thread messages.');
       const data = await res.json();
       setThreadMessages((data.messages ?? []).map((message: any) => ({
@@ -185,7 +190,7 @@ export default function ThreadDrawer({ channelId, open, onClose, onOpenThread, r
     setCreating(true);
     setError(null);
     try {
-      const res = await fetch(`/api/channels/${channelId}/threads`, {
+      const res = await fetch(resolveApiUrl(`/api/channels/${channelId}/threads`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: newTitle || null, createdBy: 'local-user', isEphemeral: true, ttlHours: 24 }),
@@ -208,7 +213,7 @@ export default function ThreadDrawer({ channelId, open, onClose, onOpenThread, r
     setThreadSending(true);
     setError(null);
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(selectedThread.id)}/messages`, {
+      const res = await fetch(resolveApiUrl(`/api/threads/${encodeURIComponent(selectedThread.id)}/messages`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content, authorId: 'local-user', authorName: loadOperatorProfile().name || 'User', authorTag: loadOperatorProfile().tag || 'Human' }),

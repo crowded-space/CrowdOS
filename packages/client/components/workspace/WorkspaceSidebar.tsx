@@ -1,8 +1,8 @@
 import { useState, useCallback, useMemo } from 'react';
 import { Clock, Hash, ChevronRight, ChevronDown, Plus, Search, Settings2, Star, Database } from 'lucide-react';
-import type { Channel } from '@/types/crowdOs';
+import type { Channel } from '@/types/crowd-os';
 import { safeGet, safeSet } from '@/src/config/desktop-storage';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import { useShallow } from 'zustand/react/shallow';
 import WorkspaceDropdown from './WorkspaceDropdown';
 import InlineChannelModal from './modals/InlineChannelModal';

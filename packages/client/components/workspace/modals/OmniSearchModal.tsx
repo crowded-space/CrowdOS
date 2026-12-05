@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Search, Hash, Users, Hammer, MessageSquare, X, ArrowRight } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import { useShallow } from 'zustand/react/shallow';
+import { resolveApiUrl } from '@/src/api/client';
 import { useOverlayFocus } from '@/components/ui/use-overlay-focus';
 import { buildVerbs, filterVerbs, recordVerbUse, type paletteVerb } from './palette-verbs';
 
@@ -26,7 +28,16 @@ export default function OmniSearchModal({ open, onClose }: OmniSearchModalProps)
     setActiveChannel, 
     openAgentProfileModal,
     openMessageAt
-  } = useCrowdOSStore();
+  } = useCrowdOSStore(useShallow(s => ({
+    workspaces: s.workspaces,
+    activeWorkspaceId: s.activeWorkspaceId,
+    agents: s.agents,
+    tools: s.tools,
+    messages: s.messages,
+    setActiveChannel: s.setActiveChannel,
+    openAgentProfileModal: s.openAgentProfileModal,
+    openMessageAt: s.openMessageAt,
+  })));
 
   const [query, setQuery] = useState('');
   const [serverResults, setServerResults] = useState<{
@@ -103,7 +114,7 @@ export default function OmniSearchModal({ open, onClose }: OmniSearchModalProps)
 
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}&limit=20`);
+        const res = await fetch(resolveApiUrl(`/api/search?q=${encodeURIComponent(trimmed)}&limit=20`));
         if (res.ok && active) {
           const data = await res.json();
           setServerResults({

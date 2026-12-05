@@ -16,7 +16,7 @@ const seed = vi.hoisted(() => ({
   cancellingByAgent: {} as Record<string, unknown>,
   setRightPanelView: vi.fn(),
 }));
-vi.mock('../../stores/crowdOsStore', () => ({
+vi.mock('../../stores/crowd-os-store', () => ({
   useCrowdOSStore: (selector: (s: typeof seed) => unknown) => selector(seed),
 }));
 

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Settings, ChevronDown, ChevronUp, Cpu, Timer, Copy, Check } from 'lucide-react';
-import { ToolExecution } from '@/types/crowdOs';
+import { ToolExecution } from '@/types/crowd-os';
 import { RedactedText } from './RedactedText';
 
 interface ToolExecutionMessageProps {
@@ -94,7 +94,7 @@ export default function ToolExecutionMessage({ toolExecution, timestamp, inline 
           <Settings 
             size={13} 
             className={`${settingsColor}`} 
-            style={!isWorking ? { animation: 'spin 4s linear infinite' } : undefined} 
+            style={isWorking ? { animation: 'spin 4s linear infinite' } : undefined} 
           />
           <div>
             <span className="font-semibold text-zinc-300">Tool</span>

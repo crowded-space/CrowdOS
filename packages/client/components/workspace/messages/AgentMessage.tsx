@@ -4,8 +4,8 @@ import MentionParser from './MentionParser';
 import { StreamingMention } from './MentionParser';
 import AttachmentsView from './AttachmentsView';
 import ToolExecutionMessage from './ToolExecutionMessage';
-import { AgentLevel, Attachment, AgentTurnStep, AgentTurnStatus, ToolExecution } from '@/types/crowdOs';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { AgentLevel, Attachment, AgentTurnStep, AgentTurnStatus, ToolExecution } from '@/types/crowd-os';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import AgentAvatar from '@/components/ui/AgentAvatar';
 
 interface AgentMessageProps {
@@ -47,7 +47,8 @@ export default function AgentMessage({
   const { openAgentProfileModal, activeChannelId, cancellingByAgent, cancelRun, regenerate, retryRun } = useCrowdOSStore();
   const timeStr = new Date(timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const canRegenerate = !!id && !isStreaming;
-  const canRetry = turnStatus === 'failed' || isCancelled || (metadata as any)?.status === 'failed' || (metadata as any)?.status === 'cancelled';
+  const realRunId = (metadata as any)?.runId || (metadata as any)?.run_id || null;
+  const canRetry = !!realRunId && (turnStatus === 'failed' || isCancelled || (metadata as any)?.status === 'failed' || (metadata as any)?.status === 'cancelled');
   const runtimeBadge = (metadata as any)?.runtimeType || (metadata as any)?.runtime || (metadata as any)?.runId ? String((metadata as any)?.runtimeType || (metadata as any)?.runtime || '').toLowerCase() : null;
   const runtimeLabel = runtimeBadge ? runtimeBadge.charAt(0).toUpperCase() + runtimeBadge.slice(1) : null;
   const isCancelling = activeChannelId ? !!(cancellingByAgent[`${activeChannelId}:${authorId}`] || cancellingByAgent[`${activeChannelId}:*`]) : false;
@@ -320,8 +321,7 @@ export default function AgentMessage({
           <div className="pt-1">
             <button
               onClick={() => {
-                const runId = (metadata as any)?.runId || (metadata as any)?.run_id || id;
-                if (runId) void retryRun(runId);
+                if (realRunId) void retryRun(realRunId);
               }}
               className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
             >
@@ -346,8 +346,7 @@ export default function AgentMessage({
           {canRetry && (
             <button
               onClick={() => {
-                const runId = (metadata as any)?.runId || (metadata as any)?.run_id || id;
-                if (runId) void retryRun(runId);
+                if (realRunId) void retryRun(realRunId);
               }}
               className="w-7 h-7 rounded-lg bg-amber-600 hover:bg-amber-500 text-white flex items-center justify-center transition cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30"
               title="Retry — fresh run"

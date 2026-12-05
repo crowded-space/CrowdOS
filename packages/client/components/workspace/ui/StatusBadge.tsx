@@ -1,4 +1,4 @@
-import { AgentStatus } from '@/types/crowdOs';
+import { AgentStatus } from '@/types/crowd-os';
 
 interface StatusBadgeProps {
   status: AgentStatus;

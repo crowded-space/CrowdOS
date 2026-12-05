@@ -6,8 +6,8 @@ import {
   Layers, Brain, Wrench, Edit, Save, RotateCcw, FileCode, GripVertical, Check,
   Copy, Download, Upload, Coins, Lock, ScrollText, HardDrive
 } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
-import { AgentLevel, AgentStatus } from '@/types/crowdOs';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import { AgentLevel, AgentStatus } from '@/types/crowd-os';
 import ModelCardsTab from '../settings/ModelCardsTab';
 import { WorkspaceDatabaseField, initialDatabaseState, resolveDatabaseUrl } from '@/components/portal/WorkspaceManageDialogs';
 import CrowIcon from '@/components/ui/CrowIcon';

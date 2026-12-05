@@ -1,6 +1,6 @@
 ﻿import React, { useState } from 'react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
-import { ModelModule, ProviderType, ApiEndpointType, ThinkingLevelType } from '@/types/crowdOs';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import { ModelModule, ProviderType, ApiEndpointType, ThinkingLevelType } from '@/types/crowd-os';
 import { Plus, Trash2, CheckCircle2, AlertCircle, RefreshCw, Cpu, RotateCcw } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';

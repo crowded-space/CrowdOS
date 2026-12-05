@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileCode2, X, Pin, Eye } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import SandboxCodeViewer from './SandboxCodeViewer';
 const DiffViewer = React.lazy(() => import('./DiffViewer'));
 
@@ -118,6 +118,7 @@ export function BottomDrawer(): React.JSX.Element | null {
   const latestRunId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
+      if (activeChannelId && m.channelId !== activeChannelId) continue;
       const rid =
         (m as unknown as { metadata?: { runId?: string; run_id?: string }; runId?: string }).metadata?.runId ||
         (m as unknown as { metadata?: { runId?: string; run_id?: string } }).metadata?.run_id ||
@@ -125,11 +126,11 @@ export function BottomDrawer(): React.JSX.Element | null {
       if (rid) return rid;
     }
     return null;
-  }, [messages]);
+  }, [messages, activeChannelId]);
 
   useEffect(() => {
-    if (latestRunId) void fetchArtifacts(latestRunId);
-  }, [latestRunId, fetchArtifacts]);
+    if (open && latestRunId) void fetchArtifacts(latestRunId);
+  }, [open, latestRunId, fetchArtifacts]);
 
   const channelLog = useMemo(
     () => messages.filter(m => m.channelId === activeChannelId).slice(-100),

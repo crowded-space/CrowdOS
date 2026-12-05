@@ -1,6 +1,6 @@
 import React, { useState, useMemo, memo } from 'react';
 import { Copy, Check, ChevronDown, ChevronUp, Code2 } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import { stripToolCalls } from '@crowdspace/shared';
 import { highlightCode } from '../code-highlight';
 import { RedactedText } from './RedactedText';

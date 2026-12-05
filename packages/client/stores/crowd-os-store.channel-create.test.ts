@@ -14,7 +14,7 @@ vi.mock("../src/config/socket", () => ({
   refreshSocketPin: () => {},
 }));
 
-import { useCrowdOSStore } from "./crowdOsStore";
+import { useCrowdOSStore } from "./crowd-os-store";
 
 // Audit §2.14: createChannel accepted a description parameter but the POST
 // body never included it — the topic typed into the create modal was

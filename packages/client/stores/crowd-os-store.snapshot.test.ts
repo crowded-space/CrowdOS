@@ -16,7 +16,7 @@ vi.mock("../src/config/socket", () => ({
   refreshSocketPin: () => {},
 }));
 
-import { useCrowdOSStore } from "./crowdOsStore";
+import { useCrowdOSStore } from "./crowd-os-store";
 
 const tenantAgent = { id: "agent-owl", name: "Owl" };
 const foreignAgent = { id: "agent-x", name: "audit_spark" };

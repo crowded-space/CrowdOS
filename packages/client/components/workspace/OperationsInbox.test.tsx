@@ -34,7 +34,7 @@ const seed = vi.hoisted(() => {
   return state;
 });
 
-vi.mock('../../stores/crowdOsStore', () => ({
+vi.mock('../../stores/crowd-os-store', () => ({
   useCrowdOSStore: (selector: (s: typeof seed) => unknown) => selector(seed),
 }));
 

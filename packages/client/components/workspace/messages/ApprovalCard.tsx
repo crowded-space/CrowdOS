@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ShieldAlert, Check, X, Clock } from 'lucide-react';
-import { useCrowdOSStore, type ApprovalRequest } from '@/stores/crowdOsStore';
+import { useCrowdOSStore, type ApprovalRequest } from '@/stores/crowd-os-store';
 
 function truncateJson(value: Record<string, unknown> | null, max = 300): string {
   if (!value) return '-';
@@ -28,16 +28,18 @@ function riskBadgeClass(risk: string): string {
 export function ApprovalCard({ approval }: { approval: ApprovalRequest }) {
   const decideApproval = useCrowdOSStore(s => s.decideApproval);
   const [deciding, setDeciding] = useState<string | null>(null);
+  const [decisionError, setDecisionError] = useState<string | null>(null);
   const isPending = approval.status === 'pending';
   const preview = truncateJson(approval.argsPreview);
 
   async function handleDecision(decision: 'approved' | 'denied', scope?: string | null) {
     if (!isPending || deciding) return;
     setDeciding(decision + (scope || ''));
+    setDecisionError(null);
     try {
       await decideApproval(approval.id, decision, scope ?? null);
-    } catch {
-      setDeciding(null);
+    } catch (err: any) {
+      setDecisionError(err?.message || 'Failed to submit approval decision.');
     } finally {
       setDeciding(null);
     }
@@ -79,6 +81,12 @@ export function ApprovalCard({ approval }: { approval: ApprovalRequest }) {
             {preview}
           </pre>
         </div>
+
+        {decisionError && (
+          <div role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
+            {decisionError}
+          </div>
+        )}
 
         {isPending ? (
           <div className="flex items-center gap-2 pt-1">

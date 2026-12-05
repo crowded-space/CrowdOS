@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronUp, Coins, FileCode2, MessageSquare } from 'lucide-react';
-import { useCrowdOSStore, type ArtifactRow, type jobRow } from '@/stores/crowdOsStore';
+import { useCrowdOSStore, type ArtifactRow, type jobRow } from '@/stores/crowd-os-store';
 import { useShallow } from 'zustand/react/shallow';
 
 export interface runCardProps {

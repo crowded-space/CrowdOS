@@ -1,6 +1,6 @@
 import React, { useCallback } from 'react';
 import { Activity, Hash, ShieldAlert } from 'lucide-react';
-import type { Channel } from '@/types/crowdOs';
+import type { Channel } from '@/types/crowd-os';
 
 interface Props {
   channel: Channel;

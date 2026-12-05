@@ -6,7 +6,8 @@
  * API client are separate modules, each <800 lines.
  */
 
-import { getRegisteredWorkspaceId } from '../config/pin';
+import { getRegisteredWorkspaceId, setBackendOriginForPin } from '../config/pin';
+import { setSocketBackendUrl } from '../config/socket';
 
 const BACKEND_URL = '';
 
@@ -18,17 +19,25 @@ export function getBackendBaseUrl(): string {
 
 export function setBackendBaseUrl(url: string): void {
   dynamicBackendUrl = url ? url.replace(/\/+$/, '') : '';
+  setBackendOriginForPin(dynamicBackendUrl || null);
+  if (dynamicBackendUrl) setSocketBackendUrl(dynamicBackendUrl);
 }
 
-// Auto-detect dynamic Electron embedded backend
+// Auto-detect dynamic Electron embedded backend (with 2s safety timeout if IPC hangs)
+let hasCrowdosBridge = false;
+let backendUrlReady: Promise<void> = Promise.resolve();
 if (typeof window !== 'undefined') {
   const bridge = (window as unknown as { crowdos?: { invoke: (c: string) => Promise<any> } }).crowdos;
   if (bridge && typeof bridge.invoke === 'function') {
-    void bridge.invoke('crowdos:config:get').then((cfg) => {
-      if (cfg?.backendBaseUrl) {
-        setBackendBaseUrl(cfg.backendBaseUrl);
-      }
-    }).catch(() => {});
+    hasCrowdosBridge = true;
+    backendUrlReady = Promise.race([
+      bridge.invoke('crowdos:config:get').then((cfg) => {
+        if (cfg?.backendBaseUrl) {
+          setBackendBaseUrl(cfg.backendBaseUrl);
+        }
+      }).catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, 2000)),
+    ]);
   }
 }
 
@@ -137,6 +146,7 @@ export function apiErrorStatus(error: unknown): number | null {
 }
 
 export async function fetchJsonOrThrow<T>(url: string, init: RequestInit = {}, fallback: string): Promise<T> {
+  if (hasCrowdosBridge) await backendUrlReady;
   const headers = buildHeaders(init.headers, !!init.body);
   const fullUrl = resolveApiUrl(url);
   const response = await fetch(fullUrl, { ...init, headers });
@@ -145,6 +155,7 @@ export async function fetchJsonOrThrow<T>(url: string, init: RequestInit = {}, f
 }
 
 export async function fetchNoContentOrThrow(url: string, init: RequestInit = {}, fallback: string): Promise<void> {
+  if (hasCrowdosBridge) await backendUrlReady;
   const headers = buildHeaders(init.headers);
   const fullUrl = resolveApiUrl(url);
   const response = await fetch(fullUrl, { ...init, headers });
@@ -305,8 +316,15 @@ export const apiClient = {
   },
 
   async provisionWorkspaceDatabase(databaseUrl: string): Promise<{ success: boolean; message?: string; migrationsApplied?: number }> {
-    const res = await this.testWorkspaceDatabase(databaseUrl);
-    return { success: true, message: `Connected to ${res.host} (${res.database})`, migrationsApplied: 0 };
+    return fetchJsonOrThrow<{ success: boolean; message?: string; migrationsApplied?: number }>(
+      `${BACKEND_URL}/api/workspaces/database/provision`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ databaseUrl }),
+      },
+      'Failed to provision workspace database'
+    );
   },
 
   async testWorkspaceDatabase(databaseUrl: string): Promise<{ success: boolean; host: string; port: number | null; database: string }> {
@@ -467,16 +485,17 @@ export const apiClient = {
       'Failed to retry run'
     );
   },
-  async applyFileContent(path: string, content: string, workspaceId: string) {
+  async applyFileContent(path: string, content: string, workspaceId: string, channelId?: string | null) {
     return fetchJsonOrThrow(
       `${BACKEND_URL}/api/workspace/files/content`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, content, workspaceId }) },
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, content, workspaceId, channelId: channelId ?? undefined }) },
       'Failed to apply diff'
     );
   },
-  async deleteFile(path: string, workspaceId: string) {
+  async deleteFile(path: string, workspaceId: string, channelId?: string | null) {
+    const chQs = channelId ? `&channelId=${encodeURIComponent(channelId)}` : '';
     return fetchNoContentOrThrow(
-      `${BACKEND_URL}/api/workspace/files?path=${encodeURIComponent(path)}&workspaceId=${encodeURIComponent(workspaceId)}`,
+      `${BACKEND_URL}/api/workspace/files?path=${encodeURIComponent(path)}&workspaceId=${encodeURIComponent(workspaceId)}${chQs}`,
       { method: 'DELETE' },
       'Failed to delete file'
     );

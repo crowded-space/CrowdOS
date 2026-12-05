@@ -4,7 +4,9 @@ import {
   X, MessageSquare, ShieldAlert, Cpu, Hammer, FileText, 
   ArrowUp, ArrowDown, ChevronDown, ChevronRight, Plus, Trash2, Layers 
 } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import { useShallow } from 'zustand/react/shallow';
+import { loadOperatorProfile } from '../operator-profile-model';
 import PresenceIndicator from '../ui/PresenceIndicator';
 import StatusBadge from '../ui/StatusBadge';
 import { useToast } from '@/components/ui/ToastProvider';
@@ -31,7 +33,25 @@ export default function AgentProfileModal() {
     toggleRuntimeOverride,
     tools,
     updateAgent
-  } = useCrowdOSStore();
+  } = useCrowdOSStore(useShallow(s => ({
+    selectedAgentId: s.selectedAgentId,
+    agentProfileModalOpen: s.agentProfileModalOpen,
+    closeAgentProfileModal: s.closeAgentProfileModal,
+    agents: s.agents,
+    addMessage: s.addMessage,
+    activeChannelId: s.activeChannelId,
+    instructionModules: s.instructionModules,
+    modelModules: s.modelModules,
+    toolkitModules: s.toolkitModules,
+    constraintsModules: s.constraintsModules,
+    capabilitiesModules: s.capabilitiesModules,
+    runtimeOverrides: s.runtimeOverrides,
+    addRuntimeOverride: s.addRuntimeOverride,
+    deleteRuntimeOverride: s.deleteRuntimeOverride,
+    toggleRuntimeOverride: s.toggleRuntimeOverride,
+    tools: s.tools,
+    updateAgent: s.updateAgent,
+  })));
 
   const { showSuccess, showError } = useToast();
   const [dmText, setDmText] = useState('');
@@ -85,12 +105,13 @@ export default function AgentProfileModal() {
 
   const handleSendDM = () => {
     if (!dmText.trim() || !activeChannelId || !agent) return;
+    const operator = loadOperatorProfile();
 
     addMessage({
       type: 'human',
       content: `@${agent.name} ${dmText}`,
-      authorId: 'user-01',
-      authorName: 'Juan Hamzah',
+      authorId: 'local-operator',
+      authorName: operator.name || 'Local operator',
       channelId: activeChannelId
     });
 

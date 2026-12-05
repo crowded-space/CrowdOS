@@ -8,8 +8,8 @@ import {
   prependOlderMessages,
   capMessagesMirror,
   MESSAGE_MIRROR_CAP_PER_CHANNEL
-} from './messagePagination';
-import type { PageCursor } from './messagePagination';
+} from './message-pagination';
+import type { PageCursor } from './message-pagination';
 import {
   apiClient,
   getActiveApiKey,
@@ -21,7 +21,7 @@ import {
 import { getPin, setActiveWorkspaceIdGetter, withTenantHeaders } from '../src/config/pin';
 import { applyDeepLink, registerDeepLinkHandler } from '../src/config/deep-link';
 import type { DeepLinkParsed } from '../src/config/deep-link';
-import { isScreenlockError, useScreenLockStore } from './screenLockStore';
+import { isScreenlockError, useScreenLockStore } from './screen-lock-store';
 import { loadOperatorProfile } from '../components/workspace/operator-profile-model';
 import { projectJobStatusEvent } from './job-projection';
 import { jobFailureItems } from './inbox-projection';
@@ -68,7 +68,7 @@ import {
   composerModeToRuntime,
   runtimeToComposerMode,
   rightPanelView
-} from '../types/crowdOs';
+} from '../types/crowd-os';
 
 export interface ApprovalRequest {
   id: string;
@@ -171,8 +171,6 @@ export interface outboxEntry {
 // Phase E slice 1: follow-up scope while a run is active. 'current' targets
 // the in-flight run, 'next' the following turn. Default is 'next'.
 export type appliesTo = 'current' | 'next';
-
-const BACKEND_URL = '';
 
 function loadSeqCursors(): Record<string, number> {
   if (typeof localStorage === 'undefined') return {};
@@ -824,6 +822,8 @@ interface CrowdOSState {
   draftByChannel: Record<string, draftRow>;
   setDraft: (channelId: string, patch: Partial<Omit<draftRow, 'updatedAt'>>) => void;
   clearDraft: (channelId: string) => void;
+  draftExpandNonce: number;
+  bumpDraftExpandNonce: () => void;
 
   // Phase E slice 1: offline outbox. queueSend appends a queued row;
   // flushOutbox emits queued rows in queuedAt order after gap replay
@@ -845,7 +845,7 @@ interface CrowdOSState {
   retryRun: (runId: string) => Promise<void>;
 }
 
-import { initialTools, initialRoles, initialModelProfiles, initialInstructionModules, initialModelModules, initialToolkitModules, initialAgents, defaultWorkspaces, initialMessages } from './initialData';
+import { initialTools, initialRoles, initialModelProfiles, initialInstructionModules, initialModelModules, initialToolkitModules, initialAgents, defaultWorkspaces, initialMessages } from './initial-data';
 
 export const useCrowdOSStore = create<CrowdOSState>((set, get) => {
   // Read initial workspace state from localStorage if available
@@ -1060,6 +1060,7 @@ const initialSelectedMode: ComposerMode = (() => {
         persistJobsByRun(get().jobsByRun as Record<string, jobRow>);
       }
       if (jobsOnly) return;
+      if (get().activeChannelId !== channelId) return;
       if (msgsToAdd.length > 0) {
         set((state: any) => {
           const existingIds = new Set(state.messages.map((m: Message) => m.id));
@@ -1087,7 +1088,7 @@ const initialSelectedMode: ComposerMode = (() => {
     } catch {}
   }
 
-  socket.on('connect', async () => {
+  const onConnect = async () => {
     const activeCh = get().activeChannelId;
     if (!activeCh) {
       wasDisconnected = false;
@@ -1106,27 +1107,45 @@ const initialSelectedMode: ComposerMode = (() => {
       emitChannelJoinDebounced(activeCh);
       wasDisconnected = false;
     }
-    // Phase E slice 1: outbox flush runs AFTER gap replay (wasDisconnected
-    // branch) so replayed history lands first; on a fresh connect the
-    // setActiveChannel refetch already covered history, so flush here too
-    // — otherwise restart-queued rows would wait a full disconnect cycle.
-    // flushOutbox dedupes by entry id within the flush and marks emit
-    // failures failed (never silent loss).
+    // Flush outbox after gap replay so replayed history lands first.
     try { get().flushOutbox(); } catch {}
-  });
+  };
+  socket.on('connect', onConnect);
 
-  socket.on('disconnect', () => {
+  const onDisconnect = () => {
     wasDisconnected = true;
-    // Offline banner (auto-clears on reconnect)
     set({ reconnectDigest: { message: 'Offline. Reconnecting…', visible: true } } as any);
-  });
-  socket.on('connect_error' as any, () => {
+  };
+  socket.on('disconnect', onDisconnect);
+
+  const onConnectError = () => {
     set({ reconnectDigest: { message: 'Connection error. Retrying…', visible: true } } as any);
-  });
-  // HMR cleanup: avoid duplicate listeners on hot reload (store recreated)
+  };
+  socket.on('connect_error' as any, onConnectError);
+
+  const pruneTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [aid, ts] of Object.entries(lastTurnFinishedAt)) {
+      if (now - ts > 15000) delete lastTurnFinishedAt[aid];
+    }
+  }, 30000);
+  pruneTimer.unref?.();
+
+  // HMR cleanup: remove only this store's listener references and clear the prune timer.
   if (typeof import.meta !== 'undefined' && (import.meta as any).hot) {
     (import.meta as any).hot.dispose(() => {
-      try { socket.off('connect'); socket.off('disconnect'); socket.off('message:new'); socket.off('message:stream'); socket.off('tool:start'); socket.off('tool:complete'); socket.off('agent:status'); socket.off('agent:thinking'); } catch {}
+      try {
+        clearInterval(pruneTimer);
+        socket.off('connect', onConnect);
+        socket.off('disconnect', onDisconnect);
+        socket.off('connect_error' as any, onConnectError);
+        socket.off('message:new');
+        socket.off('message:stream');
+        socket.off('tool:start');
+        socket.off('tool:complete');
+        socket.off('agent:status');
+        socket.off('agent:thinking');
+      } catch {}
     });
   }
 
@@ -1233,13 +1252,7 @@ const initialSelectedMode: ComposerMode = (() => {
       streamCoalesceTimer = setTimeout(() => flushStreamCoalesced(), 32);
     }
   }
-  // Prune stale streamParsers/lastTurnFinishedAt to avoid leak (TTL 15s)
-  setInterval(() => {
-    const now = Date.now();
-    for (const [aid, ts] of Object.entries(lastTurnFinishedAt)) {
-      if (now - ts > 15000) delete lastTurnFinishedAt[aid];
-    }
-  }, 30000).unref?.();
+  // Prune timer moved above HMR dispose.
 
   socket.on('message:new', (raw: any) => {
     const { payload: msg, seq } = unwrapEnvelope(raw);
@@ -2086,6 +2099,7 @@ const initialSelectedMode: ComposerMode = (() => {
     // Phase E slice 1: drafts + outbox + follow-up scope. Store is source;
     // crowdos_drafts / crowdos_outbox mirrors are write-through caches.
     draftByChannel: parsedDraftByChannel,
+    draftExpandNonce: 0,
     outbox: parsedOutbox,
     appliesTo: {},
 
@@ -2388,11 +2402,11 @@ const initialSelectedMode: ComposerMode = (() => {
         // on stale rows; a timeout lands in the catch below (cleared + error).
         const tenantSignal = AbortSignal.timeout(30_000);
         const [catRes, chanRes, agentRes, moduleRes, profRes] = await Promise.all([
-          fetch(`${BACKEND_URL}/api/categories`, { headers: reqHeaders, signal: tenantSignal }),
-          fetch(`${BACKEND_URL}/api/channels`, { headers: reqHeaders, signal: tenantSignal }),
-          fetch(`${BACKEND_URL}/api/agents`, { headers: reqHeaders, signal: tenantSignal }),
-          fetch(`${BACKEND_URL}/api/modules`, { headers: reqHeaders, signal: tenantSignal }),
-          fetch(`${BACKEND_URL}/api/providers/generation`, { headers: reqHeaders, signal: tenantSignal }),
+          fetch(resolveApiUrl('/api/categories'), { headers: reqHeaders, signal: tenantSignal }),
+          fetch(resolveApiUrl('/api/channels'), { headers: reqHeaders, signal: tenantSignal }),
+          fetch(resolveApiUrl('/api/agents'), { headers: reqHeaders, signal: tenantSignal }),
+          fetch(resolveApiUrl('/api/modules'), { headers: reqHeaders, signal: tenantSignal }),
+          fetch(resolveApiUrl('/api/providers/generation'), { headers: reqHeaders, signal: tenantSignal }),
         ]);
 
         for (const res of [catRes, chanRes, agentRes, moduleRes, profRes]) {
@@ -2692,9 +2706,9 @@ const initialSelectedMode: ComposerMode = (() => {
       let createdDto: any = null;
       try {
         const trimmedDbUrl = (dbUrl ?? "").trim();
-        const res = await fetch(`${BACKEND_URL}/api/workspaces`, {
+        const res = await fetch(resolveApiUrl('/api/workspaces'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...buildStoreAuthHeaders(get().activeWorkspaceId) },
           // ponytail: creation must surface, never spin forever (server-side
           // stalls previously left the portal on "Provisioning" with no error).
           signal: AbortSignal.timeout(120_000),
@@ -2787,9 +2801,9 @@ const initialSelectedMode: ComposerMode = (() => {
       })();
 
       try {
-        const res = await fetch(`${BACKEND_URL}/api/workspaces/${encodeURIComponent(id)}`, {
+        const res = await fetch(resolveApiUrl(`/api/workspaces/${encodeURIComponent(id)}`), {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...buildStoreAuthHeaders(get().activeWorkspaceId) },
           body: JSON.stringify(patch),
         });
 
@@ -2915,8 +2929,9 @@ const initialSelectedMode: ComposerMode = (() => {
     deleteWorkspace: async (id, opts) => {
       try {
         const qs = opts?.flush ? '?flush=true' : '';
-        await fetch(`${BACKEND_URL}/api/workspaces/${encodeURIComponent(id)}${qs}`, {
+        await fetch(resolveApiUrl(`/api/workspaces/${encodeURIComponent(id)}${qs}`), {
           method: 'DELETE',
+          headers: buildStoreAuthHeaders(get().activeWorkspaceId),
         });
       } catch {}
 
@@ -3108,8 +3123,10 @@ const initialSelectedMode: ComposerMode = (() => {
           resolveApiUrl(`/api/channels/${id}/messages`),
           { headers: buildStoreAuthHeaders(get().activeWorkspaceId) },
         );
+        if (get().activeChannelId !== id) return;
         if (msgRes.ok) {
           const payload = await msgRes.json();
+          if (get().activeChannelId !== id) return;
           const { chronological, cursor } = parseMessagesEnvelope(payload);
           const mappedMessages = chronological.map(mapBackendMessage);
           set({
@@ -3127,6 +3144,7 @@ const initialSelectedMode: ComposerMode = (() => {
         const afterSeq = seqCursors[id] ?? 0;
         if (afterSeq > 0) {
           await fetchGapAndDigest(id, afterSeq);
+          if (get().activeChannelId !== id) return;
         }
       } catch {}
 
@@ -3152,8 +3170,15 @@ const initialSelectedMode: ComposerMode = (() => {
           resolveApiUrl(`/api/channels/${channelId}/messages?before=${encodeURIComponent(encodeBeforeParam(cursor))}`),
           { headers: buildStoreAuthHeaders(get().activeWorkspaceId) },
         );
-        if (!msgRes.ok) return;
+        if (!msgRes.ok) {
+          set({ isLoadingOlder: false });
+          return;
+        }
         const payload = await msgRes.json();
+        if (get().activeChannelId !== channelId) {
+          set({ isLoadingOlder: false });
+          return;
+        }
         const { chronological, cursor: nextCursor } = parseMessagesEnvelope(payload);
         const olderPage = chronological.map(mapBackendMessage);
 
@@ -3257,7 +3282,7 @@ const initialSelectedMode: ComposerMode = (() => {
           status: toBackendAgentStatus(agent.status) || 'idle'
         };
 
-        await fetchJsonOrThrow<Agent>(`${BACKEND_URL}/api/agents`, {
+        await fetchJsonOrThrow<Agent>(`/api/agents`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body)
@@ -3303,7 +3328,7 @@ const initialSelectedMode: ComposerMode = (() => {
         // Permissions are advisory-only here; the backend merges partial
         // updates over the existing deny-by-default blob. Never force-grant.
 
-        await fetchJsonOrThrow<Agent>(`${BACKEND_URL}/api/agents/${id}`, {
+        await fetchJsonOrThrow<Agent>(`/api/agents/${id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body)
@@ -3319,7 +3344,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     deleteAgent: async (id) => {
       try {
-        await fetchNoContentOrThrow(`${BACKEND_URL}/api/agents/${id}`, {
+        await fetchNoContentOrThrow(`/api/agents/${id}`, {
           method: 'DELETE'
         }, 'Failed to delete agent.');
         const updated = get().agents.filter(ag => ag.id !== id);
@@ -3347,9 +3372,9 @@ const initialSelectedMode: ComposerMode = (() => {
     // Model Profile CRUD actions
     addModelProfile: async (profile) => {
       try {
-        const res = await fetch(`${BACKEND_URL}/api/providers/generation`, {
+        const res = await fetch(resolveApiUrl('/api/providers/generation'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...buildStoreAuthHeaders(get().activeWorkspaceId) },
           body: JSON.stringify({
             label: profile.label,
             provider: profile.provider,
@@ -3386,9 +3411,9 @@ const initialSelectedMode: ComposerMode = (() => {
         if (patch.apiKey !== undefined) body.apiKey = patch.apiKey;
         if (patch.baseUrl !== undefined) body.endpointUrl = patch.baseUrl;
 
-        const res = await fetch(`${BACKEND_URL}/api/providers/generation/${id}`, {
+        const res = await fetch(resolveApiUrl(`/api/providers/generation/${id}`), {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...buildStoreAuthHeaders(get().activeWorkspaceId) },
           body: JSON.stringify(body)
         });
         if (res.ok) {
@@ -3407,8 +3432,9 @@ const initialSelectedMode: ComposerMode = (() => {
 
     deleteModelProfile: async (id) => {
       try {
-        const res = await fetch(`${BACKEND_URL}/api/providers/generation/${id}`, {
-          method: 'DELETE'
+        const res = await fetch(resolveApiUrl(`/api/providers/generation/${id}`), {
+          method: 'DELETE',
+          headers: buildStoreAuthHeaders(get().activeWorkspaceId),
         });
         if (res.ok) {
           const updated = get().modelProfiles.filter(prof => prof.id !== id);
@@ -3432,7 +3458,7 @@ const initialSelectedMode: ComposerMode = (() => {
     // Module management CRUD
     addInstructionModule: async (mod) => {
       try {
-        await fetchJsonOrThrow<InstructionModule>(`${BACKEND_URL}/api/modules/instruction`, {
+        await fetchJsonOrThrow<InstructionModule>(`/api/modules/instruction`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3450,7 +3476,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     updateInstructionModule: async (id, patch) => {
       try {
-        await fetchJsonOrThrow<InstructionModule>(`${BACKEND_URL}/api/modules/instruction/${id}`, {
+        await fetchJsonOrThrow<InstructionModule>(`/api/modules/instruction/${id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3467,7 +3493,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     deleteInstructionModule: async (id) => {
       try {
-        await fetchNoContentOrThrow(`${BACKEND_URL}/api/modules/instruction/${id}`, {
+        await fetchNoContentOrThrow(`/api/modules/instruction/${id}`, {
           method: 'DELETE'
         }, 'Failed to delete InstructionModule.');
         const updated = get().instructionModules.filter(m => m.id !== id);
@@ -3481,7 +3507,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     addModelModule: async (mod) => {
       try {
-        await fetchJsonOrThrow<ModelModule>(`${BACKEND_URL}/api/modules/model`, {
+        await fetchJsonOrThrow<ModelModule>(`/api/modules/model`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3528,7 +3554,7 @@ const initialSelectedMode: ComposerMode = (() => {
         if (patch.maxRecentMessages != null && Number.isFinite(patch.maxRecentMessages)) body.maxRecentMessages = patch.maxRecentMessages;
         if (patch.enableCompression !== undefined) body.enableCompression = patch.enableCompression;
         if (patch.compressionThreshold != null && Number.isFinite(patch.compressionThreshold)) body.compressionThreshold = patch.compressionThreshold;
-        await fetchJsonOrThrow<ModelModule>(`${BACKEND_URL}/api/modules/model/${id}`, {
+        await fetchJsonOrThrow<ModelModule>(`/api/modules/model/${id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body)
@@ -3542,7 +3568,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     deleteModelModule: async (id) => {
       try {
-        await fetchNoContentOrThrow(`${BACKEND_URL}/api/modules/model/${id}`, {
+        await fetchNoContentOrThrow(`/api/modules/model/${id}`, {
           method: 'DELETE'
         }, 'Failed to delete ModelModule.');
         const updated = get().modelModules.filter(m => m.id !== id);
@@ -3556,7 +3582,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     addToolkitModule: async (mod) => {
       try {
-        await fetchJsonOrThrow<ToolkitModule>(`${BACKEND_URL}/api/modules/toolkit`, {
+        await fetchJsonOrThrow<ToolkitModule>(`/api/modules/toolkit`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3573,7 +3599,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     updateToolkitModule: async (id, patch) => {
       try {
-        await fetchJsonOrThrow<ToolkitModule>(`${BACKEND_URL}/api/modules/toolkit/${id}`, {
+        await fetchJsonOrThrow<ToolkitModule>(`/api/modules/toolkit/${id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3590,7 +3616,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     deleteToolkitModule: async (id) => {
       try {
-        await fetchNoContentOrThrow(`${BACKEND_URL}/api/modules/toolkit/${id}`, {
+        await fetchNoContentOrThrow(`/api/modules/toolkit/${id}`, {
           method: 'DELETE'
         }, 'Failed to delete ToolkitModule.');
         const updated = get().toolkitModules.filter(m => m.id !== id);
@@ -3604,7 +3630,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     addConstraintsModule: async (mod) => {
       try {
-        await fetchJsonOrThrow<ConstraintsModule>(`${BACKEND_URL}/api/modules/constraints`, {
+        await fetchJsonOrThrow<ConstraintsModule>(`/api/modules/constraints`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3622,7 +3648,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     updateConstraintsModule: async (id, patch) => {
       try {
-        await fetchJsonOrThrow<ConstraintsModule>(`${BACKEND_URL}/api/modules/constraints/${id}`, {
+        await fetchJsonOrThrow<ConstraintsModule>(`/api/modules/constraints/${id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3640,7 +3666,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     deleteConstraintsModule: async (id) => {
       try {
-        await fetchNoContentOrThrow(`${BACKEND_URL}/api/modules/constraints/${id}`, {
+        await fetchNoContentOrThrow(`/api/modules/constraints/${id}`, {
           method: 'DELETE'
         }, 'Failed to delete ConstraintsModule.');
         const updated = get().constraintsModules.filter(m => m.id !== id);
@@ -3654,7 +3680,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     addCapabilitiesModule: async (mod) => {
       try {
-        await fetchJsonOrThrow<CapabilitiesModule>(`${BACKEND_URL}/api/modules/capabilities`, {
+        await fetchJsonOrThrow<CapabilitiesModule>(`/api/modules/capabilities`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3672,7 +3698,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     updateCapabilitiesModule: async (id, patch) => {
       try {
-        await fetchJsonOrThrow<CapabilitiesModule>(`${BACKEND_URL}/api/modules/capabilities/${id}`, {
+        await fetchJsonOrThrow<CapabilitiesModule>(`/api/modules/capabilities/${id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3690,7 +3716,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     deleteCapabilitiesModule: async (id) => {
       try {
-        await fetchNoContentOrThrow(`${BACKEND_URL}/api/modules/capabilities/${id}`, {
+        await fetchNoContentOrThrow(`/api/modules/capabilities/${id}`, {
           method: 'DELETE'
         }, 'Failed to delete CapabilitiesModule.');
         const updated = get().capabilitiesModules.filter(m => m.id !== id);
@@ -3742,7 +3768,7 @@ const initialSelectedMode: ComposerMode = (() => {
     
     deleteCategory: async (categoryId) => {
       try {
-        await fetchNoContentOrThrow(`${BACKEND_URL}/api/categories/${categoryId}`, {
+        await fetchNoContentOrThrow(`/api/categories/${categoryId}`, {
           method: 'DELETE'
         }, 'Failed to delete category.');
         await get().fetchWorkspaces();
@@ -3756,7 +3782,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     createCategory: async (name) => {
       try {
-        await fetchJsonOrThrow<Category>(`${BACKEND_URL}/api/categories`, {
+        await fetchJsonOrThrow<Category>(`/api/categories`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3785,7 +3811,7 @@ const initialSelectedMode: ComposerMode = (() => {
           position = activeWS?.channels?.length || 0;
         }
 
-        const created = await fetchJsonOrThrow<Channel>(`${BACKEND_URL}/api/channels`, {
+        const created = await fetchJsonOrThrow<Channel>(`/api/channels`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3817,7 +3843,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     deleteChannel: async (channelId) => {
       try {
-        await fetchNoContentOrThrow(`${BACKEND_URL}/api/channels/${channelId}`, {
+        await fetchNoContentOrThrow(`/api/channels/${channelId}`, {
           method: 'DELETE'
         }, 'Failed to delete channel.');
         await get().fetchWorkspaces();
@@ -3831,7 +3857,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
     archiveChannel: async (channelId, archive) => {
       try {
-        await fetchJsonOrThrow<Channel>(`${BACKEND_URL}/api/channels/${channelId}`, {
+        await fetchJsonOrThrow<Channel>(`/api/channels/${channelId}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3867,7 +3893,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
       try {
         await Promise.all(updatedCategories.map((category, position) =>
-          fetchJsonOrThrow<Category>(`${BACKEND_URL}/api/categories/${category.id}`, {
+          fetchJsonOrThrow<Category>(`/api/categories/${category.id}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ position })
@@ -3930,7 +3956,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
       try {
         await Promise.all(updatedChannels.map((channel, position) =>
-          fetchJsonOrThrow<Channel>(`${BACKEND_URL}/api/channels/${channel.id}`, {
+          fetchJsonOrThrow<Channel>(`/api/channels/${channel.id}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ position })
@@ -4018,7 +4044,9 @@ const initialSelectedMode: ComposerMode = (() => {
         // settings flows can still call this directly).
         const activeWs = get().workspaces.find(w => w.id === get().activeWorkspaceId);
         if (!activeWs?.database?.configured) return;
-        const res = await fetch(`${BACKEND_URL}/api/workspace/budget`);
+        const res = await fetch(resolveApiUrl('/api/workspace/budget'), {
+          headers: buildStoreAuthHeaders(get().activeWorkspaceId),
+        });
         if (res.ok) {
           const data = await res.json();
           const perProvider = data.perProviderBudget || {};
@@ -4043,9 +4071,9 @@ const initialSelectedMode: ComposerMode = (() => {
         if (globalSoftCap !== undefined) body.globalSoftCap = globalSoftCap;
         if (perProviderBudget !== undefined) body.perProviderBudget = perProviderBudget;
 
-        const res = await fetch(`${BACKEND_URL}/api/workspace/budget`, {
+        const res = await fetch(resolveApiUrl('/api/workspace/budget'), {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...buildStoreAuthHeaders(get().activeWorkspaceId) },
           body: JSON.stringify(body)
         });
         if (res.ok) {
@@ -4058,8 +4086,9 @@ const initialSelectedMode: ComposerMode = (() => {
 
     resetBudget: async () => {
       try {
-        const res = await fetch(`${BACKEND_URL}/api/workspace/budget/reset`, {
-          method: 'POST'
+        const res = await fetch(resolveApiUrl('/api/workspace/budget/reset'), {
+          method: 'POST',
+          headers: buildStoreAuthHeaders(get().activeWorkspaceId),
         });
         if (res.ok) {
           await get().fetchBudget();
@@ -4070,6 +4099,7 @@ const initialSelectedMode: ComposerMode = (() => {
     },
 
     decideApproval: async (approvalId, decision, scope) => {
+      const prevEntry = get().approvalRequests.find((r: ApprovalRequest) => r.id === approvalId);
       set((state: any) => ({
         approvalRequests: state.approvalRequests.map((r: ApprovalRequest) =>
           r.id === approvalId ? { ...r, status: decision } : r
@@ -4078,6 +4108,13 @@ const initialSelectedMode: ComposerMode = (() => {
       try {
         await apiClient.decideApproval(approvalId, decision, scope ?? null);
       } catch (err) {
+        if (prevEntry) {
+          set((state: any) => ({
+            approvalRequests: state.approvalRequests.map((r: ApprovalRequest) =>
+              r.id === approvalId ? prevEntry : r
+            ),
+          }));
+        }
         console.error('[store] decideApproval failed', err);
         throw err;
       }
@@ -4115,15 +4152,15 @@ const initialSelectedMode: ComposerMode = (() => {
       const art = all.find((a) => a.id === artifactId);
       if (!art || !art.path) return;
       const workspaceId = get().activeWorkspaceId || art.workspaceId || 'default';
-      // ART-1: list rows carry a 500-char contentRef truncation. Fetch the
-      // full row so Apply writes the complete body, never the preview.
+      const channelId = get().activeChannelId;
+      // ART-1: list rows truncate contentRef to 500 chars; fetch full row before applying.
       let content = art.contentRef ?? '';
       try {
         const full = await apiClient.getArtifact(artifactId) as any;
         const row = (full as any)?.artifact ?? full;
         if (typeof (row as any)?.contentRef === 'string') content = (row as any).contentRef;
       } catch { /* fall back to the cached preview */ }
-      await apiClient.applyFileContent(art.path, content, workspaceId);
+      await apiClient.applyFileContent(art.path, content, workspaceId, channelId);
       get().incrementFilesystemRevision();
     },
 
@@ -4132,8 +4169,9 @@ const initialSelectedMode: ComposerMode = (() => {
       const art = all.find((a) => a.id === artifactId);
       if (!art || !art.path) return;
       const workspaceId = get().activeWorkspaceId || art.workspaceId || 'default';
+      const channelId = get().activeChannelId;
       if (!art.beforeHash) {
-        await apiClient.deleteFile(art.path, workspaceId);
+        await apiClient.deleteFile(art.path, workspaceId, channelId);
       } else {
         let before = '';
         if (art.patch) {
@@ -4146,9 +4184,9 @@ const initialSelectedMode: ComposerMode = (() => {
           before = beforeLines.join('\n');
         }
         if (before) {
-          await apiClient.applyFileContent(art.path, before, workspaceId);
+          await apiClient.applyFileContent(art.path, before, workspaceId, channelId);
         } else {
-          await apiClient.deleteFile(art.path, workspaceId);
+          await apiClient.deleteFile(art.path, workspaceId, channelId);
         }
       }
       get().incrementFilesystemRevision();
@@ -4274,6 +4312,10 @@ const initialSelectedMode: ComposerMode = (() => {
       delete next[channelId];
       set({ draftByChannel: next });
       schedulePersistDraftByChannel(next);
+    },
+
+    bumpDraftExpandNonce: () => {
+      set((state: any) => ({ draftExpandNonce: (state.draftExpandNonce || 0) + 1 }));
     },
 
     // Phase E slice 1: offline outbox. queueSend appends a queued row and

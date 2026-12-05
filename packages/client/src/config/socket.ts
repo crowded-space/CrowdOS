@@ -1,10 +1,11 @@
 import { io } from "socket.io-client";
+import { getPin } from "./pin";
 
-// SEC-1 (§19): opt-in API key on the handshake. Read from localStorage at
-// module load so a reconnect after a page reload still authenticates. Absent by
-// default — the loopback desktop flow needs no credential, and the server
-// trusts a keyless loopback handshake.
+let memoryApiKey: string | undefined;
+
+// SEC-1 (§19): opt-in API key + screenlock PIN on the handshake.
 function readStoredApiKey(): string | undefined {
+  if (memoryApiKey !== undefined) return memoryApiKey || undefined;
   try {
     const key = typeof localStorage !== 'undefined' ? localStorage.getItem('crowdos_api_key') : null;
     return key && key.trim() ? key.trim() : undefined;
@@ -13,11 +14,14 @@ function readStoredApiKey(): string | undefined {
   }
 }
 
+const buildSocketAuth = (cb: (data: Record<string, unknown>) => void) =>
+  cb({ key: readStoredApiKey(), pin: getPin() || undefined });
+
 export const socket = io({
   path: '/socket.io',
   autoConnect: true,
   withCredentials: true,
-  auth: (cb: (data: Record<string, unknown>) => void) => cb({ key: readStoredApiKey() }),
+  auth: buildSocketAuth,
   transports: ["websocket", "polling"],
   reconnection: true,
   reconnectionAttempts: Infinity,
@@ -27,11 +31,7 @@ export const socket = io({
   randomizationFactor: 0.5,
 });
 
-// §30: the server keys channel rooms as `ws:<workspaceId>:channel:<channelId>`
-// and derives that workspace from the CHANNEL row (never from this claim). The
-// workspaceId sent here is advisory context only — the server is authoritative.
-// It is still threaded through so the join/leave pair is unambiguous on the
-// wire and the debounce cache is scoped per (workspace, channel).
+// §30: workspaceId is advisory context; the server derives workspace scope from the channel row.
 type JoinPayload = { channelId: string; workspaceId?: string | null };
 
 function joinCacheKey(channelId: string, workspaceId?: string | null): string {
@@ -95,15 +95,6 @@ export function cleanupSocketJoins() {
   pendingJoinIds.clear();
 }
 
-socket.on('connect', () => {
-  try {
-    const active = typeof localStorage !== 'undefined' ? localStorage.getItem('crowdos_active_channel') : null;
-    // §30: re-join the persisted channel within its workspace scope.
-    const activeWorkspace = typeof localStorage !== 'undefined' ? localStorage.getItem('crowdos_active_workspace') : null;
-    if (active) emitChannelJoin(active, activeWorkspace);
-  } catch {}
-});
-
 socket.on('connect_error', (err: any) => {
   // Surface offline without spamming console; store will show banner via socket events
   if (typeof console !== 'undefined' && err?.message) {
@@ -122,16 +113,29 @@ socket.on('reconnect_failed', () => {
 });
 
 export function refreshSocketPin(_pin?: string | null): void {
-  // Socket auth refresh hook
+  try {
+    (socket as any).auth = buildSocketAuth;
+  } catch {}
 }
 
-/**
- * Store the API key for BOTH transports and re-handshake so the new credential
- * takes effect without a page reload. Passing null clears it and returns the
- * client to keyless (loopback) mode.
- */
+export function setSocketBackendUrl(url: string): void {
+  if (!url) return;
+  try {
+    const ioManager = (socket as any).io;
+    if (ioManager && ioManager.uri !== url) {
+      ioManager.uri = url;
+      if (socket.connected || (socket as any).active) {
+        socket.disconnect();
+        socket.connect();
+      }
+    }
+  } catch {}
+}
+
+/** Store the API key and re-handshake without dropping the screenlock PIN. */
 export function setSocketApiKey(key: string | null): void {
   const normalized = key && key.trim() ? key.trim() : null;
+  memoryApiKey = normalized ?? '';
   try {
     if (typeof localStorage !== 'undefined') {
       if (normalized) localStorage.setItem('crowdos_api_key', normalized);
@@ -141,7 +145,7 @@ export function setSocketApiKey(key: string | null): void {
     // Storage unavailable (private mode): the in-memory handshake below still applies.
   }
   try {
-    (socket as any).auth = { key: normalized ?? undefined };
+    (socket as any).auth = buildSocketAuth;
     if (socket.connected) {
       socket.disconnect();
       socket.connect();

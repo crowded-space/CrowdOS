@@ -1,34 +1,24 @@
-// Local screenlock PIN store: explicit opt-in, no hardcoded fallback.
-// Empty string = disabled (no screenlock configured) — requests then carry no
-// PIN headers and a server with nothing configured lets them through.
-//
-// Precedence: in-memory session PIN > localStorage mirror (`crowdos_pin`) >
-// VITE_LOCAL_PIN env override. Plaintext lives only in renderer memory /
-// localStorage (desktop has no safeStorage wiring today — main-process
-// persistence in plaintext config.json is intentionally NOT used).
-//
-// ─── TENANT CHANNEL (x-workspace-id) ─────────────────────────────────
-// The server resolves the workspace tenant ONLY from the x-workspace-id
-// header (create-app.ts onRequest hook). Legacy direct fetch() calls in
-// crowdOsStore.ts (createCategory/createChannel/addAgent, message pages,
-// budget telemetry) bypassed apiClient and sent no tenant header, so every
-// local-mode write fell back to the "default" scope: categories/agents
-// were silently misfiled into <workspaces>/default, and channel creation
-// answered 400 "Category not found" for a category that existed in the
-// active workspace. The patch below injects the ACTIVE workspace id into
-// every local /api/ fetch whose caller did not set an explicit tenant header.
+// Local screenlock PIN store and fetch interceptor for tenant/PIN headers.
 type WorkspaceIdGetter = () => string | null;
 
 const WORKSPACE_GETTER_KEY = '__crowdOsActiveWorkspaceIdGetter';
 const FETCH_PATCHED_KEY = '__pinFetchPatched';
 const globalState = globalThis as typeof globalThis & Record<string, unknown>;
+let backendOriginForPin: string | null = null;
 
-/** Registered by the store at module load so this config layer can scope
- * requests without importing the store (import-cycle guard).
- *
- * Store the getter globally so the installed fetch wrapper does not retain a
- * stale module closure after a Vite hot reload.
- */
+export function setBackendOriginForPin(origin: string | null): void {
+  if (!origin) {
+    backendOriginForPin = null;
+    return;
+  }
+  try {
+    backendOriginForPin = new URL(origin).origin;
+  } catch {
+    backendOriginForPin = null;
+  }
+}
+
+/** Registered globally by the store to scope requests without import cycles or stale HMR closures. */
 export function setActiveWorkspaceIdGetter(getter: WorkspaceIdGetter): void {
   globalState[WORKSPACE_GETTER_KEY] = typeof getter === 'function' ? getter : () => null;
 }
@@ -142,11 +132,14 @@ function getRequestUrl(input: RequestInfo | URL): string {
   return input.url;
 }
 
-/** Only modify same-origin API and Socket.IO requests. */
+/** Only modify same-origin or registered Electron backend API/Socket.IO requests. */
 function isLocalApiRequest(input: RequestInfo | URL): boolean {
   try {
     const url = new URL(getRequestUrl(input), window.location.href);
-    if (url.origin !== window.location.origin) return false;
+    const isAllowedOrigin =
+      url.origin === window.location.origin ||
+      (backendOriginForPin !== null && url.origin === backendOriginForPin);
+    if (!isAllowedOrigin) return false;
 
     return (
       url.pathname === '/api' ||
@@ -159,12 +152,7 @@ function isLocalApiRequest(input: RequestInfo | URL): boolean {
   }
 }
 
-/**
- * Preserve headers carried by a Request object, then apply explicit init
- * headers using native fetch precedence. The old wrapper built headers from
- * init alone, so fetch(new Request(...)) could lose Authorization,
- * Content-Type, and x-workspace-id when the wrapper supplied its own init.
- */
+/** Preserve Request headers and apply explicit init headers before attaching tenant/PIN. */
 function prepareApiRequestInit(input: RequestInfo | URL, init?: RequestInit): RequestInit {
   const requestHeaders =
     typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined;

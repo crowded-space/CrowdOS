@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { useCrowdOSStore } from "./crowdOsStore";
+import { useCrowdOSStore } from "./crowd-os-store";
 import { apiClient } from "../src/api/client";
 
 describe("CrowdOS Mode Selection, Pinning & Channel Reset Store Suite", () => {

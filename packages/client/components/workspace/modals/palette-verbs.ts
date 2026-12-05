@@ -1,8 +1,8 @@
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
-import type { ApprovalRequest } from '@/stores/crowdOsStore';
-import { useScreenLockStore } from '@/stores/screenLockStore';
-import type { jobRow } from '@/stores/crowdOsStore';
-import type { ComposerMode } from '@/types/crowdOs';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import type { ApprovalRequest } from '@/stores/crowd-os-store';
+import { useScreenLockStore } from '@/stores/screen-lock-store';
+import type { jobRow } from '@/stores/crowd-os-store';
+import type { ComposerMode } from '@/types/crowd-os';
 
 export type paletteScope = 'channel' | 'workspace' | 'run' | 'global';
 export type paletteRisk = 'safe' | 'confirm' | 'destructive';

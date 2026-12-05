@@ -20,9 +20,9 @@ vi.mock("../src/config/socket", () => ({
   refreshSocketPin: () => {},
 }));
 
-import { useCrowdOSStore } from "./crowdOsStore";
+import { useCrowdOSStore } from "./crowd-os-store";
 import { clearPin, getPin, setPin } from "../src/config/pin";
-import { useScreenLockStore } from "./screenLockStore";
+import { useScreenLockStore } from "./screen-lock-store";
 
 const SCREENLOCK_401_BODY = {
   message:

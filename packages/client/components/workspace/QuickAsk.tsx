@@ -5,7 +5,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent as ReactChangeEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Maximize2, Sparkles, X } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import { useShallow } from 'zustand/react/shallow';
+import { socket } from '@/src/config/socket';
 import { useOverlayFocus } from '@/components/ui/use-overlay-focus';
 import { useToast } from '@/components/ui/ToastProvider';
 import { shortPath } from './composer-preflight-model';
@@ -17,7 +19,18 @@ interface quickAskProps {
 }
 const MAX_MESSAGE_LEN = 4000;
 export default function QuickAsk({ open, onClose }: quickAskProps) {
-  const { workspaces, activeWorkspaceId, activeChannelId, agents, selectedMode, draftByChannel, addMessage, queueSend, setDraft } = useCrowdOSStore();
+  const { workspaces, activeWorkspaceId, activeChannelId, agents, selectedMode, draftByChannel, addMessage, queueSend, setDraft, bumpDraftExpandNonce } = useCrowdOSStore(useShallow(s => ({
+    workspaces: s.workspaces,
+    activeWorkspaceId: s.activeWorkspaceId,
+    activeChannelId: s.activeChannelId,
+    agents: s.agents,
+    selectedMode: s.selectedMode,
+    draftByChannel: s.draftByChannel,
+    addMessage: s.addMessage,
+    queueSend: s.queueSend,
+    setDraft: s.setDraft,
+    bumpDraftExpandNonce: s.bumpDraftExpandNonce,
+  })));
   const { showInfo, showError } = useToast();
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -53,7 +66,12 @@ export default function QuickAsk({ open, onClose }: quickAskProps) {
     });
   };
   const handleExpand = () => {
-    if (activeChannelId && text.trim()) { try { setDraft(activeChannelId, { text: text.slice(0, MAX_MESSAGE_LEN) }); } catch { /* best-effort */ } }
+    if (activeChannelId && text.trim()) {
+      try {
+        setDraft(activeChannelId, { text: text.slice(0, MAX_MESSAGE_LEN) });
+        bumpDraftExpandNonce();
+      } catch { /* best-effort */ }
+    }
     onClose();
     focusMainComposer();
   };
@@ -65,7 +83,7 @@ export default function QuickAsk({ open, onClose }: quickAskProps) {
     if (finalContent.length > MAX_MESSAGE_LEN) { finalContent = finalContent.slice(0, MAX_MESSAGE_LEN); showError('Message Truncated', 'Content limited to ' + MAX_MESSAGE_LEN + ' characters.'); }
     if (l0Agent) { const prefix = '@' + l0Agent.name; finalContent = finalContent ? prefix + ' ' + finalContent : prefix; }
     if (finalContent.length > MAX_MESSAGE_LEN) { finalContent = finalContent.slice(0, MAX_MESSAGE_LEN); showError('Message Truncated', 'Content limited to ' + MAX_MESSAGE_LEN + ' characters.'); }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if ((typeof navigator !== 'undefined' && navigator.onLine === false) || !socket.connected) {
       queueSend({ channelId: activeChannelId, content: finalContent, mentionIds: l0Agent ? [l0Agent.id] : [], runtimeMode: selectedMode });
       showInfo('Queued offline', 'Will send on reconnect.');
       return;

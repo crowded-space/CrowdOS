@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ChevronDown, Settings, Plus, Copy, LogOut, Layers, Hash, Lock } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
-import { useScreenLockStore } from '@/stores/screenLockStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import { useShallow } from 'zustand/react/shallow';
+import { useScreenLockStore } from '@/stores/screen-lock-store';
 import CrowIcon from '@/components/ui/CrowIcon';
 import { useToast } from '@/components/ui/ToastProvider';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
@@ -26,7 +27,13 @@ export default function WorkspaceDropdown() {
     setSettingsModalOpen, 
     setWorkspaceSettingsTab,
     leaveWorkspace 
-  } = useCrowdOSStore();
+  } = useCrowdOSStore(useShallow(s => ({
+    workspaces: s.workspaces,
+    activeWorkspaceId: s.activeWorkspaceId,
+    setSettingsModalOpen: s.setSettingsModalOpen,
+    setWorkspaceSettingsTab: s.setWorkspaceSettingsTab,
+    leaveWorkspace: s.leaveWorkspace,
+  })));
 
   const activeWS = workspaces.find(ws => ws.id === activeWorkspaceId);
 

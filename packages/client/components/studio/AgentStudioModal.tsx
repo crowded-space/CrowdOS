@@ -5,7 +5,9 @@ import {
   Sparkles, RefreshCw, CheckCircle2, AlertCircle, Plus, 
   Trash2, Eye, Play, Sliders, FileCode, Check
 } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import { useShallow } from 'zustand/react/shallow';
+import { resolveApiUrl } from '@/src/api/client';
 import { useToast } from '@/components/ui/ToastProvider';
 import { xrayModelLabel } from './xray-labels';
 import AgentAvatar from '@/components/ui/AgentAvatar';
@@ -22,8 +24,16 @@ export default function AgentStudioModal({ agentId, open, onClose }: AgentStudio
     modelModules, 
     instructionModules, 
     toolkitModules, 
-    constraintsModules 
-  } = useCrowdOSStore();
+    constraintsModules,
+    fetchWorkspaces,
+  } = useCrowdOSStore(useShallow(s => ({
+    agents: s.agents,
+    modelModules: s.modelModules,
+    instructionModules: s.instructionModules,
+    toolkitModules: s.toolkitModules,
+    constraintsModules: s.constraintsModules,
+    fetchWorkspaces: s.fetchWorkspaces,
+  })));
 
   const { showSuccess, showError, showInfo } = useToast();
 
@@ -44,7 +54,6 @@ export default function AgentStudioModal({ agentId, open, onClose }: AgentStudio
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [availableSkills, setAvailableSkills] = useState<any[]>([]);
   const [resolvedTools, setResolvedTools] = useState<any[]>([]);
-  const [mcpServers, setMcpServers] = useState<any[]>([]);
   const [selectedToolkitId, setSelectedToolkitId] = useState<string>('');
   const [selectedConstraintsId, setSelectedConstraintsId] = useState<string>('');
 
@@ -55,60 +64,55 @@ export default function AgentStudioModal({ agentId, open, onClose }: AgentStudio
 
   const agent = agents.find(a => a.id === agentId);
 
-  // Fetch complete manifest & available skills on modal open
+  // Fetch complete manifest & available skills on modal open or agent switch
   useEffect(() => {
+    setSelectedModelId('');
+    setSelectedInstructionIds([]);
+    setSelectedSkillIds([]);
+    setResolvedTools([]);
+    setSelectedToolkitId('');
+    setSelectedConstraintsId('');
+    setInspectionResult(null);
     if (!open || !agentId) return;
 
+    let cancelled = false;
     const loadData = async () => {
       setLoading(true);
       setLoadError(null);
       try {
-        // 1. Fetch Agent Manifest
-        const manifestRes = await fetch(`/api/studio/agents/${agentId}/manifest`);
+        const manifestRes = await fetch(resolveApiUrl(`/api/studio/agents/${agentId}/manifest`));
         if (!manifestRes.ok) {
           throw new Error('Manifest read failed (HTTP ' + manifestRes.status + ').');
         }
-        {
-          const data = await manifestRes.json();
-          if (data.slots?.model) setSelectedModelId(data.slots.model.id);
-          if (data.slots?.instructionStack) {
-            setSelectedInstructionIds(data.slots.instructionStack.map((s: any) => s.moduleId));
-          }
-          if (data.slots?.skills) {
-            setSelectedSkillIds(data.slots.skills.map((s: any) => s.id));
-          }
-          if (data.slots?.tools) setResolvedTools(data.slots.tools);
-          if (data.slots?.toolkit) setSelectedToolkitId(data.slots.toolkit.id);
-          if (data.slots?.constraints) setSelectedConstraintsId(data.slots.constraints.id);
+        const data = await manifestRes.json();
+        if (cancelled) return;
+        if (data.slots?.model) setSelectedModelId(data.slots.model.id);
+        if (data.slots?.instructionStack) {
+          setSelectedInstructionIds(data.slots.instructionStack.map((s: any) => s.moduleId));
         }
+        if (data.slots?.skills) {
+          setSelectedSkillIds(data.slots.skills.map((s: any) => s.id));
+        }
+        if (data.slots?.tools) setResolvedTools(data.slots.tools);
+        if (data.slots?.toolkit) setSelectedToolkitId(data.slots.toolkit.id);
+        if (data.slots?.constraints) setSelectedConstraintsId(data.slots.constraints.id);
 
-        // 2. Fetch All Skills Catalog
-        const skillsRes = await fetch('/api/skills');
+        const skillsRes = await fetch(resolveApiUrl('/api/skills'));
         if (!skillsRes.ok) {
           throw new Error('Skills catalog read failed (HTTP ' + skillsRes.status + ').');
         }
-        {
-          const skillsData = await skillsRes.json();
-          setAvailableSkills(skillsData);
-        }
-
-        // 3. Fetch MCP Servers
-        const mcpRes = await fetch('/api/mcp/servers');
-        if (!mcpRes.ok) {
-          throw new Error('MCP server list read failed (HTTP ' + mcpRes.status + ').');
-        }
-        {
-          const mcpData = await mcpRes.json();
-          setMcpServers(mcpData);
-        }
+        const skillsData = await skillsRes.json();
+        if (cancelled) return;
+        setAvailableSkills(skillsData);
       } catch (err) {
-        setLoadError(err instanceof Error ? err.message : 'Failed to load the agent manifest.');
+        if (!cancelled) setLoadError(err instanceof Error ? err.message : 'Failed to load the agent manifest.');
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
-    loadData();
+    void loadData();
+    return () => { cancelled = true; };
   }, [open, agentId, reloadKey]);
 
   // Run X-Ray Inspection
@@ -116,7 +120,7 @@ export default function AgentStudioModal({ agentId, open, onClose }: AgentStudio
     if (!agentId) return;
     setInspecting(true);
     try {
-      const res = await fetch('/api/studio/inspect-prompt', {
+      const res = await fetch(resolveApiUrl('/api/studio/inspect-prompt'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -146,7 +150,7 @@ export default function AgentStudioModal({ agentId, open, onClose }: AgentStudio
     if (!agentId) return;
     setSaving(true);
     try {
-      const res = await fetch(`/api/studio/agents/${agentId}/manifest`, {
+      const res = await fetch(resolveApiUrl(`/api/studio/agents/${agentId}/manifest`), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -160,6 +164,7 @@ export default function AgentStudioModal({ agentId, open, onClose }: AgentStudio
 
       if (res.ok) {
         showSuccess('Manifest Committed', `Updated modular slot configuration for @${agent?.name}.`);
+        await fetchWorkspaces();
         onClose();
       } else {
         const err = await res.json();

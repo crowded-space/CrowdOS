@@ -1,5 +1,5 @@
 import React from 'react';
-import { useScreenLockStore } from '@/stores/screenLockStore';
+import { useScreenLockStore } from '@/stores/screen-lock-store';
 import { CrowSigil } from '@/components/ui/CrowSigil';
 
 /**

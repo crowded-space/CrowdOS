@@ -15,8 +15,8 @@ vi.mock('../src/config/socket', () => ({
   refreshSocketPin: () => {},
 }));
 
-import { useCrowdOSStore } from './crowdOsStore';
-import type { jobRow } from './crowdOsStore';
+import { useCrowdOSStore } from './crowd-os-store';
+import type { jobRow } from './crowd-os-store';
 
 // Audit HIGH-3: `inboxItems` now merges two failure sources. A failed run
 // already covered by a message-derived failure must not appear twice, and a

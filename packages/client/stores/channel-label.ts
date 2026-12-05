@@ -3,7 +3,7 @@
 // top-level + categorized channel traversal of the inbox mention projector in
 // crowdOsStore.ts, but has no store/socket/clock access so it is unit-testable
 // without jsdom.
-import type { Workspace } from '../types/crowdOs';
+import type { Workspace } from '../types/crowd-os';
 
 export function resolveChannelLabel(channelId: string, workspaces: Workspace[]): string {
   for (const ws of workspaces) {

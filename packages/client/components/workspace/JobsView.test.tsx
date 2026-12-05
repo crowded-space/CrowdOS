@@ -43,7 +43,7 @@ const defaultJobsByRun = seed.jobsByRun;
 const defaultCancellingByAgent = seed.cancellingByAgent;
 const defaultAgents = seed.agents;
 
-vi.mock('../../stores/crowdOsStore', () => ({
+vi.mock('../../stores/crowd-os-store', () => ({
   useCrowdOSStore: (selector: (s: typeof seed) => unknown) => selector(seed),
 }));
 

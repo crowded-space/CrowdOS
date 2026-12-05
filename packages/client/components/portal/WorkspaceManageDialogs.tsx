@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, Database, Eye, EyeOff, Loader2, Plug, Trash2, X, XCircle } from 'lucide-react';
 import CrowIcon, { type CrowIconVariant } from '@/components/ui/CrowIcon';
 import { apiClient, isPostgresUrl } from '@/src/api/client';
-import type { WorkspaceDatabaseInfo } from '@/types/crowdOs';
+import type { WorkspaceDatabaseInfo } from '@/types/crowd-os';
 
 export const WORKSPACE_ICONS: Array<{ variant: CrowIconVariant; label: string }> = [
   { variant: 'crow-white-rounded', label: 'Arctic Sentinel' },

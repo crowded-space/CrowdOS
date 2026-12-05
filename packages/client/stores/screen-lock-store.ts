@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { clearPin, getPin, setPin } from '../src/config/pin';
 import { refreshSocketPin, socket } from '../src/config/socket';
-import { useCrowdOSStore } from './crowdOsStore';
+import { useCrowdOSStore } from './crowd-os-store';
 
 // Literal lock screen state (blurred overlay + PIN gate).
 //

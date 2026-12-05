@@ -1,6 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, ClipboardList, Folder, Globe, Inbox, Users, X, type LucideIcon } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import { useShallow } from 'zustand/react/shallow';
 import { JobsView } from './JobsView';
 import { OperationsInbox } from './OperationsInbox';

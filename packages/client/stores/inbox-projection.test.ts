@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { jobFailureItems } from './inbox-projection';
-import type { jobRow } from './crowdOsStore';
+import type { jobRow } from './crowd-os-store';
 
 // Unit tests for the inbox failure projection (audit HIGH-3): failures must
 // come from the authoritative projected run model because the server never

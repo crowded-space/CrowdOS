@@ -4,7 +4,7 @@ import {
   ChevronDown, FileCode2, Package, RefreshCw, X, AlertTriangle, Loader2,
   HardDrive, Database,
 } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import { useShallow } from 'zustand/react/shallow';
 import { useToast } from '@/components/ui/ToastProvider';
 import { apiClient, apiErrorStatus } from '@/src/api/client';
@@ -172,27 +172,32 @@ function useDirectoryTree(
   const [isLoading, setIsLoading] = useState(false);
   const [failure, setFailure] = useState<scopeFailure | null>(null);
   const [scope, setScope] = useState<mountScopeView | null>(null);
+  const reqGenRef = useRef(0);
+
+  useEffect(() => () => {
+    reqGenRef.current += 1;
+  }, [activeWorkspaceId, activeChannelId, root]);
 
   const reload = useCallback(async () => {
+    const gen = ++reqGenRef.current;
     setIsLoading(true);
     setFailure(null);
     try {
-      // One request answers both "which folder" and "what is in it": the root
-      // listing carries the whole scope, so the header and the tree can never
-      // disagree about which directory is on screen.
       const data = await apiClient.getWorkspaceRoot(activeWorkspaceId || 'default', activeChannelId, root);
+      if (reqGenRef.current !== gen) return;
       setScope(data);
       setEntries(toRepoEntries(data.nodes));
       setChildrenByPath({});
       setExpanded(new Set());
     } catch (error: any) {
+      if (reqGenRef.current !== gen) return;
       setScope(null);
       setEntries([]);
       setChildrenByPath({});
       setExpanded(new Set());
       setFailure(describeFetchFailure(apiErrorStatus(error), error?.message ?? null, null));
     } finally {
-      setIsLoading(false);
+      if (reqGenRef.current === gen) setIsLoading(false);
     }
   }, [activeWorkspaceId, activeChannelId, root]);
 
@@ -213,26 +218,28 @@ function useDirectoryTree(
         return;
       }
       setExpanded((prev) => new Set(prev).add(entry.path));
-      // First open only: later toggles reuse the cached children, and Refresh
-      // is the explicit way to re-read a directory.
       if (childrenByPath[entry.path] !== undefined) return;
+      const gen = reqGenRef.current;
       setLoadingPaths((prev) => new Set(prev).add(entry.path));
       void apiClient
         .getWorkspaceDirectory(entry.path, activeWorkspaceId || 'default', activeChannelId, root)
-        .then((nodes) => setChildrenByPath((prev) => ({ ...prev, [entry.path]: toRepoEntries(nodes) })))
+        .then((nodes) => {
+          if (reqGenRef.current !== gen) return;
+          setChildrenByPath((prev) => ({ ...prev, [entry.path]: toRepoEntries(nodes) }));
+        })
         .catch((error: any) => {
-          // A directory that vanishes between listing and expanding is common
-          // enough (build output, git operations) to report inline, not as a toast.
+          if (reqGenRef.current !== gen) return;
           setChildrenByPath((prev) => ({ ...prev, [entry.path]: [] }));
           setFailure(describeFetchFailure(apiErrorStatus(error), error?.message ?? null, entry.path));
         })
-        .finally(() =>
+        .finally(() => {
+          if (reqGenRef.current !== gen) return;
           setLoadingPaths((prev) => {
             const next = new Set(prev);
             next.delete(entry.path);
             return next;
-          }),
-        );
+          });
+        });
     },
     [expanded, childrenByPath, activeWorkspaceId, activeChannelId, root],
   );

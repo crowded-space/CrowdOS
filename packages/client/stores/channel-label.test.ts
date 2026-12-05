@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveChannelLabel } from './channel-label';
-import type { Workspace } from '../types/crowdOs';
+import type { Workspace } from '../types/crowd-os';
 
 // Audit LOW-9: run-completion notification copy must name the channel, never
 // leak its raw UUID. The helper is pure (no store/socket/clock) so it is the

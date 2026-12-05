@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Coins, Square } from 'lucide-react';
-import { useCrowdOSStore, type ArtifactRow, type jobRow } from '@/stores/crowdOsStore';
+import { useCrowdOSStore, type ArtifactRow, type jobRow } from '@/stores/crowd-os-store';
 import { useShallow } from 'zustand/react/shallow';
 import { isStoppableRunStatus } from './run-stoppability';
 

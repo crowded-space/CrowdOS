@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { SHEET_TABS } from './OperationsSheet';
-import type { rightPanelView } from '@/types/crowdOs';
+import type { rightPanelView } from '@/types/crowd-os';
 
 // UI audit §2.16 (major #7): below xl the right sidebar (roster / repo /
 // jobs / telemetry / browser) is unmounted, so the OperationsSheet is the

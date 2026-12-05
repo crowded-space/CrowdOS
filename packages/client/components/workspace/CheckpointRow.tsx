@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { History, RotateCcw } from 'lucide-react';
-import { useCrowdOSStore, type ArtifactRow } from '@/stores/crowdOsStore';
+import { useCrowdOSStore, type ArtifactRow } from '@/stores/crowd-os-store';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 
 /** Props for the checkpoint row. `runtime` gates Coding/Swarm; honest empty is the caller's job. */

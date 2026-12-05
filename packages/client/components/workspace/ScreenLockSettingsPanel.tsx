@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { KeyRound, Check, Loader2, Lock, LockOpen } from 'lucide-react';
 import { apiClient } from '@/src/api/client';
 import { setPin, clearPin } from '@/src/config/pin';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 
 interface Props {
   workspaceId: string;

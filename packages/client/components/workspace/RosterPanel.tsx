@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo } from 'react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import { useShallow } from 'zustand/react/shallow';
 import { CrowSigil } from '@/components/ui/CrowSigil';
 import AgentRow from './AgentRow';

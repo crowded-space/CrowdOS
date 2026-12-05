@@ -1,12 +1,4 @@
-/**
- * Repo panel view model — the pure mapping from the server's filesystem
- * responses to what the tree renders.
- *
- * Deliberately free of React and fetch so the honest-state rules can be tested
- * on their own. The panel must never render an empty tree that could be mistaken
- * for an empty repository (`re-docs/UI UX Overhaul/03-overhaul-plan.md`, Phase 4
- * item 5), so every "nothing to show" case has to name its own cause.
- */
+/** Pure mapping from filesystem responses to tree rows (honest empty states). */
 
 import type { FileNodeDto } from '@/src/api/client';
 

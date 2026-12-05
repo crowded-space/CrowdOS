@@ -4,7 +4,7 @@
  * stays testable: anything without a real source resolves to honest
  * empty and the component hides that segment.
  */
-import type { contextBreakdown, preflightOverflow, writeScope } from '../../types/crowdOs';
+import type { contextBreakdown, preflightOverflow, writeScope } from '../../types/crowd-os';
 
 /** Character count at which the composer warns before the hard cap. */
 export const COMPOSER_WARN_AT = 3000;

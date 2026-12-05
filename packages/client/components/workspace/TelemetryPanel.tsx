@@ -1,20 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { BarChart3, Database, Coins, Activity, Network } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
-import { useScreenLockStore, isScreenlockError } from '@/stores/screenLockStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import { useScreenLockStore, isScreenlockError } from '@/stores/screen-lock-store';
 import { resolveApiUrl } from '@/src/api/client';
 import { useShallow } from 'zustand/react/shallow';
 
-/**
- * Telemetry: Channel/Global scope tablist, tokens/cost/active/channels cards.
- * Reads the SAME store projections as the desktop right panel and runs the
- * SAME 30s workspace-scoped ledger poll (UX-7, §19 screenlock-aware) — no
- * second telemetry model; both RightSidebar (xl+) and OperationsSheet
- * (below xl) mount it, so the panel is reachable at every viewport width
- * (UI audit §2.16, 2026-10-22). Returns a fragment: the host owns the
- * panel container (w-[260px] column in the right sidebar, full-width
- * column in the sheet).
- */
+/** Telemetry: Channel/Global scope tablist and tokens/cost/active/channels cards. */
 export function TelemetryPanel(): React.JSX.Element {
   const { messages, activeChannelId, activeWorkspaceId, workspaces, agents, totalTokensConsumed } = useCrowdOSStore(useShallow(s => ({
     messages: s.messages,
@@ -31,24 +22,13 @@ export function TelemetryPanel(): React.JSX.Element {
   // so a failing poll rendered the skeleton forever and hid the fallback.
   const [ledgerStatus, setLedgerStatus] = useState<'loading' | 'ready' | 'offline'>('loading');
 
-  // UX-7: fetch real ledger aggregates from observability cost dashboard (SCL-3)
-  // When available, global telemetry uses ledger totals instead of local estimates.
-  // Fallback to DEMO_FALLBACK=false shows honest outage (no fake 421035 baseline).
-  //
-  // §19 screenlock: the poll is WORKSPACE-SCOPED (x-workspace-id). Untargeted,
-  // the PIN gate evaluates "is a screenlock configured in ANY workspace" and
-  // 401s an unlocked workspace whenever a sibling workspace has a PIN. Targeted,
-  // only this workspace's lock decides — an unlocked workspace answers, a locked
-  // one 401s and re-locks the shell (same contract as the store's tenant fetches).
-  // resolveApiUrl keeps the packaged app:// renderer pointed at the embedded
-  // backend instead of its own origin.
+  // UX-7: workspace-scoped ledger poll (§19 screenlock-aware).
   useEffect(() => {
     let cancelled = false;
+    setLedger(null);
+    setLedgerStatus('loading');
     const workspaceId = activeWorkspaceId;
     if (!workspaceId) return;
-    // Explicit annotation: the guard above proves non-null, but TS does not
-    // carry that narrowing into a hoisted function declaration's closure, and
-    // HeadersInit requires a plain string.
     const scopedWorkspaceId: string = workspaceId;
     async function fetchLedger() {
       try {
@@ -112,7 +92,8 @@ export function TelemetryPanel(): React.JSX.Element {
     const activeWorkspace = workspaces.find(w => w.id === activeWorkspaceId);
     let channelsCount = 0;
     if (activeWorkspace) {
-      channelsCount = activeWorkspace.categories.reduce((acc, cat) => acc + cat.channels.length, 0);
+      channelsCount = (activeWorkspace.channels?.length || 0) +
+        activeWorkspace.categories.reduce((acc, cat) => acc + cat.channels.length, 0);
     }
 
     const channelParticipantIds = new Set(relevantMessages.map(m => m.authorId));
@@ -141,11 +122,10 @@ export function TelemetryPanel(): React.JSX.Element {
       };
     }
     const baseTokens = telemetryTab === 'global' ? (totalTokensConsumed || 0) : 0;
-    const baseCost = (baseTokens + tokens) * 0.000003;
 
     return {
       calculatedTokens: baseTokens + tokens,
-      calculatedBudgetSpent: telemetryTab === 'global' && totalTokensConsumed > 0 ? (totalTokensConsumed * 0.000003 + cost) : (baseCost + cost),
+      calculatedBudgetSpent: telemetryTab === 'global' && totalTokensConsumed > 0 ? (totalTokensConsumed * 0.000003 + cost) : cost,
       activeCount: activeAgs,
       totalAgentsCount: totalAgs || agents.length,
       currentChannelsCount: telemetryTab === 'global' ? channelsCount : (activeChannelId ? 1 : 0)

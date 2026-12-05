@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, isPostgresUrl } from '@/src/api/client';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
-import type { Workspace } from '@/types/crowdOs';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
+import type { Workspace } from '@/types/crowd-os';
 import {
   ArrowRight,
   CheckCircle2,

@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useRef } from 'react';
 import { FileCode2, Check, Undo2, LayoutPanelLeft, Rows3, Copy, Download } from 'lucide-react';
-import { useCrowdOSStore, type ArtifactRow } from '@/stores/crowdOsStore';
+import { useCrowdOSStore, type ArtifactRow } from '@/stores/crowd-os-store';
 import { apiClient } from '@/src/api/client';
 
 function parsePatchLines(patch: string): Array<{ type: 'added' | 'removed' | 'context' | 'hunk' | 'header'; text: string }> {
@@ -194,6 +194,7 @@ export function DiffViewer({ runId, artifactId }: { runId?: string; artifactId?:
   const diffError = useCrowdOSStore(s => s.diffError);
   const clearDiffError = useCrowdOSStore(s => s.clearDiffError);
   const activeWorkspaceId = useCrowdOSStore(s => s.activeWorkspaceId);
+  const activeChannelId = useCrowdOSStore(s => s.activeChannelId);
   // FIX-B: honest fetch state for diff fetch only (store signals, no API change).
   const artifactsFetching = useCrowdOSStore(s => s.artifactsFetching);
   const artifactsFetchError = useCrowdOSStore(s => s.artifactsFetchError);
@@ -257,7 +258,7 @@ export function DiffViewer({ runId, artifactId }: { runId?: string; artifactId?:
     const workspaceId = activeWorkspaceId || art.workspaceId || 'default';
     let live: string;
     try {
-      live = await apiClient.getWorkspaceFileContent(art.path, workspaceId);
+      live = await apiClient.getWorkspaceFileContent(art.path, workspaceId, activeChannelId);
     } catch (err: unknown) {
       const cause = err instanceof Error ? err.message : 'unknown error';
       return 'Could not read the live file (' + cause + '). It may have moved, or the workspace may be offline.';
@@ -364,7 +365,7 @@ export function DiffViewer({ runId, artifactId }: { runId?: string; artifactId?:
     return (
       <div className="border border-zinc-800 bg-zinc-950/40 rounded-xl p-4 text-xs text-zinc-500 font-mono flex items-center gap-2">
         <FileCode2 size={14} />
-        <span>Loading diffs…</span>
+        <span>{fetchingForRun ? 'Loading diffs…' : 'No diffs for this run.'}</span>
       </div>
     );
   }

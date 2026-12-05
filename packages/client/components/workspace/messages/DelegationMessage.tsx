@@ -1,6 +1,6 @@
 import { GitFork, ArrowRight, Database, DollarSign, Coins } from 'lucide-react';
-import { DelegationInfo } from '@/types/crowdOs';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { DelegationInfo } from '@/types/crowd-os';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 
 interface DelegationMessageProps {
   delegationInfo?: DelegationInfo;
@@ -8,9 +8,10 @@ interface DelegationMessageProps {
 }
 
 export default function DelegationMessage({ delegationInfo, timestamp }: DelegationMessageProps) {
+  const openAgentProfileModal = useCrowdOSStore((s) => s.openAgentProfileModal);
+  const setRightPanelView = useCrowdOSStore((s) => s.setRightPanelView);
   if (!delegationInfo) return null;
 
-  const { openAgentProfileModal, setRightPanelView } = useCrowdOSStore();
   const { fromAgentId, fromAgentName, toAgentId, toAgentName, task, status, tokens, cost } = delegationInfo;
   const hasTokens = typeof tokens === 'number' && Number.isFinite(tokens);
   const tokensText = hasTokens ? tokens.toLocaleString() + ' tokens' : '\u2014';

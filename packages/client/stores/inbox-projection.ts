@@ -5,7 +5,7 @@
 // `cancelled` is user-initiated, and `resumable`/`orphaned` runs are parked
 // for the Jobs Retry path, not inbox failures. Pure by design (no store,
 // socket, or clock access) so tests run without jsdom.
-import type { inboxItem, jobRow } from './crowdOsStore';
+import type { inboxItem, jobRow } from './crowd-os-store';
 
 export function jobFailureItems(jobsByRun: Record<string, jobRow>): inboxItem[] {
   return Object.values(jobsByRun)

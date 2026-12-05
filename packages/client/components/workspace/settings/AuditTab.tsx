@@ -1,6 +1,6 @@
 import React from 'react';
 import { ScrollText, Download, Check } from 'lucide-react';
-import { useCrowdOSStore } from '@/stores/crowdOsStore';
+import { useCrowdOSStore } from '@/stores/crowd-os-store';
 import { useToast } from '@/components/ui/ToastProvider';
 
 // Settings Audit tab (UX_GUIDELINE S7): filterable events (approvals, mount

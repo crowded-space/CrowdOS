@@ -3,15 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// Desktop deep-link handling (P3a, additive only).
-// The hash router in App.tsx stays the source of truth for web;
-// this module only parses `crowdos://` / hash URLs forwarded by the
-// Electron preload bridge (`crowdos:deep-link` with `{ url }` payload)
-// and applies them through the same visibility checks as handlePopState.
+// Desktop deep-link handling (P3a): parses crowdos:// and hash URLs from Electron preload.
 
-/** Right-panel target a deep-link can request. `inbox` renders in the
- * jobs branch (OperationsInbox above JobsView), so apply maps it to
- * `jobs`; the parsed value keeps `inbox` so callers stay honest. */
+/** Right-panel target; `inbox` renders in the jobs branch (`jobs` in store). */
 export type deepLinkView = 'jobs' | 'inbox' | 'telemetry';
 
 export interface DeepLinkParsed {
