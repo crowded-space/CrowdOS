@@ -134,6 +134,10 @@ describe("BUG-02: DB-less local mode honesty across approvals, runs, safety & sk
       ),
     ).toBeNull();
 
+    const listRes = await app.inject({ method: "GET", url: "/api/runs" });
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json()).toEqual({ runs: [], durable: false });
+
     const getRes = await app.inject({ method: "GET", url: "/api/runs/run-missing" });
     expect(getRes.statusCode).toBe(404);
 

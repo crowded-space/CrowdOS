@@ -34,6 +34,7 @@ export const CURSOR_KEYS: readonly string[] = [
   'crowdos_messages',
   'crowdos_drafts',
   'crowdos_outbox',
+  'crowdos_jobs_by_run',
 ];
 
 function hasLocalStorage(): boolean {

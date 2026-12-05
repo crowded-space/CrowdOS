@@ -189,6 +189,7 @@ const resumeScript = vi.hoisted(() => ({
   enqueue: vi.fn(),
   resumeRun: vi.fn(),
   getById: vi.fn(),
+  listRecent: vi.fn(),
   transition: vi.fn(),
 }));
 
@@ -196,6 +197,7 @@ vi.mock("./runs-gate.js", () => ({
   runsGate: {
     resumeRun: resumeScript.resumeRun,
     getById: resumeScript.getById,
+    listRecent: resumeScript.listRecent,
     transition: resumeScript.transition,
   },
 }));
@@ -385,5 +387,85 @@ describe("RUN-030/031 worker job-run correlation guard", () => {
     );
     expect(result).toMatchObject({ skipped: true, reason: "child_trace_row", runId: "child-1" });
     expect(workerGuardScript.execute).not.toHaveBeenCalled();
+  });
+});
+
+describe("Runs listing, inline resume hardening, and research child cancel", () => {
+  it("GET /api/runs delegates to runsGate.listRecent with workspaceId and limit", async () => {
+    const Fastify = (await import("fastify")).default;
+    const { runsRoutes } = await import("../routes/runs.js");
+    const app = Fastify();
+    app.addHook("onRequest", async (req) => {
+      const ws = req.headers["x-workspace-id"];
+      if (typeof ws === "string") (req as any).workspaceId = ws;
+    });
+    await app.register(runsRoutes);
+    await app.ready();
+
+    resumeScript.listRecent.mockResolvedValueOnce({
+      runs: [{ id: "run-list-1", status: "resumable", workspaceId: "ws-list" }],
+      durable: true,
+    });
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/runs?limit=25",
+      headers: { "x-workspace-id": "ws-list" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(resumeScript.listRecent).toHaveBeenCalledWith({ workspaceId: "ws-list", limit: 25 });
+    expect(res.json()).toEqual({
+      runs: [{ id: "run-list-1", status: "resumable", workspaceId: "ws-list" }],
+      durable: true,
+    });
+    await app.close();
+  });
+
+  it("inline resume fails stranded queued run via stateGate when agent is missing", async () => {
+    const Fastify = (await import("fastify")).default;
+    const { runsRoutes } = await import("../routes/runs.js");
+    const app = Fastify();
+    await app.register(runsRoutes);
+    await app.ready();
+
+    resumeScript.mode = "inline";
+    workerGuardScript.getSharedBroker.mockReturnValue({ onAny: () => "hb-1", off: () => {}, emit: vi.fn() });
+    resumeScript.resumeRun.mockResolvedValueOnce({
+      run: { id: "run-missing-agent", agentId: "ag-deleted", channelId: "ch-1", workspaceId: "ws-1", runtimeType: "agentic", status: "queued" },
+      checkpoint: null,
+    });
+    resumeScript.transition.mockResolvedValueOnce({
+      row: { id: "run-missing-agent", status: "failed" },
+      from: "queued",
+      to: "failed",
+      changed: true,
+      reason: "resume_agent_not_found",
+    });
+
+    const res = await app.inject({ method: "POST", url: "/api/runs/run-missing-agent/resume" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      runId: "run-missing-agent",
+      status: "failed",
+      delivery: "failed",
+      deliveryDetail: "agent not found: ag-deleted",
+    });
+    expect(resumeScript.transition).toHaveBeenCalledWith(expect.objectContaining({
+      runId: "run-missing-agent",
+      to: "failed",
+      reason: "resume_agent_not_found",
+      errorCode: "AGENT_NOT_FOUND",
+      workspaceId: "ws-1",
+    }));
+
+    await app.close();
+  });
+
+  it("research-runtime transitions cancelled child runs via cancelling -> cancelled", () => {
+    const src = readFileSync(
+      fileURLToPath(new URL("../Runtime/runtimes/research-runtime.ts", import.meta.url)),
+      "utf8",
+    );
+    expect(src).toContain('runsGate.transition(childId, "cancelling", "research_child_cancelling"');
+    expect(src).toContain('runsGate.transition(childId, "cancelled", "research_child_cancelled"');
   });
 });

@@ -12,6 +12,7 @@ import {
 import type { PageCursor } from './message-pagination';
 import {
   apiClient,
+  apiErrorStatus,
   getActiveApiKey,
   getActivePin,
   getActiveWorkspaceId,
@@ -23,7 +24,7 @@ import { applyDeepLink, registerDeepLinkHandler } from '../src/config/deep-link'
 import type { DeepLinkParsed } from '../src/config/deep-link';
 import { isScreenlockError, useScreenLockStore } from './screen-lock-store';
 import { loadOperatorProfile } from '../components/workspace/operator-profile-model';
-import { projectJobStatusEvent } from './job-projection';
+import { projectJobStatusEvent, projectServerRunRow } from './job-projection';
 import { jobFailureItems } from './inbox-projection';
 import { resolveChannelLabel } from './channel-label';
 
@@ -121,6 +122,9 @@ export interface jobRow {
   cost?: number | null;
   firstSeenAt: string;
   updatedAt: string;
+  workspaceId?: string | null;
+  agentNames?: Record<string, string>;
+  channelName?: string | null;
 }
 // Phase D: inbox row. Derived, never a second model: approvals project from
 // approvalRequests, failures from messages with a failed or cancelled turn
@@ -210,48 +214,94 @@ function schedulePersistSeqCursors(map: Record<string, number>) {
 const JOBS_MIRROR_KEY = 'crowdos_jobs_by_run';
 const JOBS_MIRROR_CAP = 200;
 
-function loadJobsByRun(): Record<string, jobRow> {
+function parseJobsMirror(raw: string): Record<string, jobRow> {
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const out: Record<string, jobRow> = {};
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object') continue;
+    const row = value as Partial<jobRow>;
+    if (typeof row.runId !== 'string' || !row.runId) continue;
+    if (typeof row.channelId !== 'string' || !row.channelId) continue;
+    const workspaceId = typeof row.workspaceId === 'string' && row.workspaceId.trim() !== '' ? row.workspaceId.trim() : undefined;
+    const channelName = typeof row.channelName === 'string' && row.channelName.trim() !== '' ? row.channelName.trim() : undefined;
+    let agentNames: Record<string, string> | undefined;
+    if (row.agentNames && typeof row.agentNames === 'object' && !Array.isArray(row.agentNames)) {
+      const clean: Record<string, string> = {};
+      for (const [aid, name] of Object.entries(row.agentNames as Record<string, unknown>)) {
+        if (typeof name === 'string' && name.trim() !== '') clean[aid] = name.trim();
+      }
+      if (Object.keys(clean).length > 0) agentNames = clean;
+    }
+    out[key] = {
+      runId: row.runId,
+      channelId: row.channelId,
+      agentIds: Array.isArray(row.agentIds)
+        ? row.agentIds.filter((a): a is string => typeof a === 'string')
+        : [],
+      runtime: typeof row.runtime === 'string' ? row.runtime : null,
+      status: typeof row.status === 'string' ? row.status : 'unknown',
+      step: typeof row.step === 'string' ? row.step : null,
+      elapsedMs: typeof row.elapsedMs === 'number' ? row.elapsedMs : null,
+      tokens: typeof row.tokens === 'number' ? row.tokens : null,
+      cost: typeof row.cost === 'number' ? row.cost : null,
+      firstSeenAt: typeof row.firstSeenAt === 'string' ? row.firstSeenAt : new Date().toISOString(),
+      updatedAt: typeof row.updatedAt === 'string' ? row.updatedAt : new Date().toISOString(),
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(agentNames ? { agentNames } : {}),
+      ...(channelName ? { channelName } : {}),
+    };
+  }
+  return out;
+}
+
+function loadJobsByRun(activeWorkspaceId?: string | null, allowedChannelIds?: Set<string>): Record<string, jobRow> {
   if (typeof localStorage === 'undefined') return {};
+  if (!activeWorkspaceId) return {};
   try {
     const raw = localStorage.getItem(JOBS_MIRROR_KEY);
     if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const all = parseJobsMirror(raw);
     const out: Record<string, jobRow> = {};
-    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!value || typeof value !== 'object') continue;
-      const row = value as Partial<jobRow>;
-      if (typeof row.runId !== 'string' || !row.runId) continue;
-      if (typeof row.channelId !== 'string' || !row.channelId) continue;
-      out[key] = {
-        runId: row.runId,
-        channelId: row.channelId,
-        agentIds: Array.isArray(row.agentIds)
-          ? row.agentIds.filter((a): a is string => typeof a === 'string')
-          : [],
-        runtime: typeof row.runtime === 'string' ? row.runtime : null,
-        status: typeof row.status === 'string' ? row.status : 'unknown',
-        step: typeof row.step === 'string' ? row.step : null,
-        elapsedMs: typeof row.elapsedMs === 'number' ? row.elapsedMs : null,
-        tokens: typeof row.tokens === 'number' ? row.tokens : null,
-        cost: typeof row.cost === 'number' ? row.cost : null,
-        firstSeenAt: typeof row.firstSeenAt === 'string' ? row.firstSeenAt : new Date().toISOString(),
-        updatedAt: typeof row.updatedAt === 'string' ? row.updatedAt : new Date().toISOString(),
-      };
+    for (const [key, row] of Object.entries(all)) {
+      if (row.workspaceId) {
+        if (row.workspaceId === activeWorkspaceId) out[key] = row;
+      } else if (allowedChannelIds && allowedChannelIds.has(row.channelId)) {
+        out[key] = { ...row, workspaceId: activeWorkspaceId };
+      }
     }
     return out;
   } catch { return {}; }
 }
 
-function persistJobsByRun(map: Record<string, jobRow>) {
+function persistJobsByRun(map: Record<string, jobRow>, activeWorkspaceId?: string | null) {
   if (typeof localStorage === 'undefined') return;
   try {
-    const rows = Object.values(map)
+    const merged: Record<string, jobRow> = {};
+    if (activeWorkspaceId) {
+      try {
+        const raw = localStorage.getItem(JOBS_MIRROR_KEY);
+        if (raw) {
+          const existing = parseJobsMirror(raw);
+          for (const [k, row] of Object.entries(existing)) {
+            if (row.workspaceId && row.workspaceId !== activeWorkspaceId) {
+              merged[k] = row;
+            }
+          }
+        }
+      } catch {}
+    }
+    for (const [k, row] of Object.entries(map)) {
+      merged[k] = activeWorkspaceId && !row.workspaceId
+        ? { ...row, workspaceId: activeWorkspaceId }
+        : row;
+    }
+    const rows = Object.values(merged)
       .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
       .slice(0, JOBS_MIRROR_CAP);
     const capped: Record<string, jobRow> = {};
     for (const row of rows) capped[row.runId] = row;
-    localStorage.setItem(JOBS_MIRROR_KEY, JSON.stringify(capped));
+    safeSet(JOBS_MIRROR_KEY, JSON.stringify(capped));
   } catch {}
 }
 
@@ -803,6 +853,7 @@ interface CrowdOSState {
   // resume/compensations/get), so Stop (existing cancelRun transport) +
   // Retry (existing POST resume) are the only actions.
   jobsByRun: Record<string, jobRow>;
+  hydrateRuns: (workspaceId?: string | null) => Promise<void>;
   stopRun: (runId: string) => void;
   // Phase D: inbox Later flag, local-only (no server defer endpoint exists).
   // Deferred approval ids hide from Pending but stay listed under Later.
@@ -916,21 +967,23 @@ const initialSelectedMode: ComposerMode = (() => {
   const parsedInstructionModules = storedInstructionModules ? JSON.parse(storedInstructionModules) : initialInstructionModules;
   const parsedModelModules = storedModelModules ? JSON.parse(storedModelModules) : initialModelModules;
   const parsedToolkitModules = storedToolkitModules ? JSON.parse(storedToolkitModules) : initialToolkitModules;
-  // Phase D: jobs mirror rehydration so resumable rows survive restart.
-  const parsedJobsByRun = loadJobsByRun();
+  // Resolve active channel — hash > persisted > first channel
+  const currentWS = parsedWorkspaces.find((w: Workspace) => w.id === parsedActiveId);
+  const storedChannelId = typeof localStorage !== 'undefined' ? localStorage.getItem('crowdos_active_channel') : null;
+  const hashChannelId = getHashChannelId();
+  const hashWsId = getHashWorkspaceId();
+  const allChannelIdsForInit = new Set([
+    ...((currentWS as any)?.channels?.map((c: Channel) => c.id) || []),
+    ...((currentWS?.categories.flatMap((category: any) => category.channels.map((ch: any) => ch.id)) || []) as string[])
+  ]);
+  // Phase D: jobs mirror rehydration scoped to active workspace so foreign
+  // or orphaned-workspace rows never leak across tenants.
+  const parsedJobsByRun = loadJobsByRun(parsedActiveId, allChannelIdsForInit);
   // Phase E slice 1: drafts + outbox mirrors rehydrated so per-channel
   // drafts and queued sends survive restart. Composer/sidebar wiring
   // arrives in a later slice; the store is the source either way.
   const parsedDraftByChannel = loadDraftByChannel();
   const parsedOutbox = loadOutbox();
-  // Resolve active channel — hash > persisted > first channel
-  const currentWS = parsedWorkspaces.find((w: Workspace) => w.id === parsedActiveId);
-  const storedChannelId = typeof localStorage !== 'undefined' ? localStorage.getItem('crowdos_active_channel') : null;
-  const hashChannelId = getHashChannelId();
-  const allChannelIdsForInit = new Set([
-    ...((currentWS as any)?.channels?.map((c: Channel) => c.id) || []),
-    ...((currentWS?.categories.flatMap((category: any) => category.channels.map((ch: any) => ch.id)) || []) as string[])
-  ]);
   const initialChannelId = (() => {
     if (!parsedActiveId) return null;
     if (hashChannelId && allChannelIdsForInit.has(hashChannelId)) return hashChannelId;
@@ -1012,24 +1065,36 @@ const initialSelectedMode: ComposerMode = (() => {
         const type = ev.type;
         const payload = ev.payload;
         if (type === 'run.status_changed') {
-          const p = (payload ?? {}) as { runId?: unknown; channelId?: unknown; agentId?: unknown; runtimeType?: unknown; status?: unknown; to?: unknown };
+          const p = (payload ?? {}) as { runId?: unknown; channelId?: unknown; agentId?: unknown; workspaceId?: unknown; agentName?: unknown; channelName?: unknown; runtimeType?: unknown; status?: unknown; to?: unknown };
           const evRunId = typeof p.runId === 'string' ? p.runId : undefined;
           if (evRunId && typeof p.runtimeType === 'string' && p.runtimeType !== '') {
             batchRuntimes[evRunId] = p.runtimeType;
           }
+          const evAgentId = typeof p.agentId === 'string' ? p.agentId : undefined;
+          const evChannelId = typeof p.channelId === 'string' ? p.channelId : undefined;
+          const evAgentName = typeof p.agentName === 'string' && p.agentName.trim() !== ''
+            ? p.agentName
+            : (evAgentId ? get().agents.find(a => a.id === evAgentId)?.name : undefined);
+          const evChannelName = typeof p.channelName === 'string' && p.channelName.trim() !== ''
+            ? p.channelName
+            : (evChannelId ? resolveChannelLabel(evChannelId, get().workspaces, get().archivedChannels, null, '') || undefined : undefined);
+          const evIso = typeof ev.createdAt === 'string' && ev.createdAt ? ev.createdAt : nowIso;
           const prevJob = (evRunId ? batchJobs[evRunId] : undefined)
             ?? (evRunId ? get().jobsByRun[evRunId] as jobRow | undefined : undefined);
           const projected = projectJobStatusEvent(
             prevJob,
             {
               runId: evRunId,
-              channelId: typeof p.channelId === 'string' ? p.channelId : undefined,
-              agentId: typeof p.agentId === 'string' ? p.agentId : undefined,
+              channelId: evChannelId,
+              agentId: evAgentId,
+              workspaceId: typeof p.workspaceId === 'string' && p.workspaceId.trim() !== '' ? p.workspaceId : (get().activeWorkspaceId ?? undefined),
+              agentName: evAgentName,
+              channelName: evChannelName,
               runtimeType: p.runtimeType,
               status: p.status ?? p.to,
             },
             prevJob?.runtime ?? (evRunId ? batchRuntimes[evRunId] ?? get().runRuntimeByRun[evRunId] ?? null : null),
-            nowIso,
+            evIso,
           );
           if (projected && evRunId) batchJobs[evRunId] = projected;
           if (!jobsOnly) {
@@ -1057,7 +1122,7 @@ const initialSelectedMode: ComposerMode = (() => {
           jobsByRun: Object.keys(batchJobs).length > 0 ? { ...state.jobsByRun, ...batchJobs } : state.jobsByRun,
           runRuntimeByRun: Object.keys(batchRuntimes).length > 0 ? { ...state.runRuntimeByRun, ...batchRuntimes } : state.runRuntimeByRun,
         }));
-        persistJobsByRun(get().jobsByRun as Record<string, jobRow>);
+        persistJobsByRun(get().jobsByRun as Record<string, jobRow>, get().activeWorkspaceId);
       }
       if (jobsOnly) return;
       if (get().activeChannelId !== channelId) return;
@@ -1107,6 +1172,9 @@ const initialSelectedMode: ComposerMode = (() => {
       emitChannelJoinDebounced(activeCh);
       wasDisconnected = false;
     }
+    // Reconcile server run truth on connect/reconnect so stale mirror rows never linger.
+    const activeWs = get().activeWorkspaceId;
+    if (activeWs) void get().hydrateRuns(activeWs);
     // Flush outbox after gap replay so replayed history lands first.
     try { get().flushOutbox(); } catch {}
   };
@@ -1797,6 +1865,7 @@ const initialSelectedMode: ComposerMode = (() => {
   function handleApprovalRequested(raw: any) {
     const { payload, seq } = unwrapEnvelope(raw);
     const data = payload ?? raw;
+    if (!data || isForeignWorkspacePayload(data)) return;
     if (typeof seq === 'number' && data.channelId) persistSeq(data.channelId, seq);
     const approvalId = data.approvalId || data.id;
     const runId = data.runId;
@@ -1824,6 +1893,7 @@ const initialSelectedMode: ComposerMode = (() => {
   function handleApprovalDecided(raw: any) {
     const { payload, seq } = unwrapEnvelope(raw);
     const data = payload ?? raw;
+    if (!data || isForeignWorkspacePayload(data)) return;
     if (typeof seq === 'number' && data.channelId) persistSeq(data.channelId, seq);
     const approvalId = data.approvalId || data.id;
     const decision = (data.decision as string) || 'approved';
@@ -1838,6 +1908,7 @@ const initialSelectedMode: ComposerMode = (() => {
   function handleArtifactCreated(raw: any) {
     const { payload, seq } = unwrapEnvelope(raw);
     const data = payload ?? raw;
+    if (!data || isForeignWorkspacePayload(data)) return;
     if (typeof seq === 'number' && (data.channelId as string)) persistSeq(data.channelId as string, seq);
     const runId = (data.runId as string) || (data.artifact as any)?.runId;
     if (runId) {
@@ -1883,7 +1954,7 @@ const initialSelectedMode: ComposerMode = (() => {
 
   socket.on('run.status_changed' as any, (raw: any) => {
     const { payload, seq } = unwrapEnvelope(raw);
-    if (!payload) return;
+    if (!payload || isForeignWorkspacePayload(payload)) return;
     // Phase C: record the server runtime for this run (real payload data).
     // Message metadata carries only runId, so this map is the gate source.
     const statusRunId = (payload as any).runId as string | undefined;
@@ -1911,16 +1982,34 @@ const initialSelectedMode: ComposerMode = (() => {
     if (statusRunId) {
       const nowIso = new Date().toISOString();
       const prevJob = get().jobsByRun[statusRunId] as jobRow | undefined;
+      const payloadWs = typeof (payload as any).workspaceId === 'string' && (payload as any).workspaceId.trim() !== ''
+        ? (payload as any).workspaceId.trim()
+        : (get().activeWorkspaceId ?? undefined);
+      const liveAgentName = typeof (payload as any).agentName === 'string' && (payload as any).agentName.trim() !== ''
+        ? (payload as any).agentName
+        : (agentId ? get().agents.find((a: Agent) => a.id === agentId)?.name : undefined);
+      const liveChannelName = typeof (payload as any).channelName === 'string' && (payload as any).channelName.trim() !== ''
+        ? (payload as any).channelName
+        : (resolveChannelLabel(channelId, get().workspaces, get().archivedChannels, null, '') || undefined);
       const nextJob = projectJobStatusEvent(
         prevJob,
-        { runId: statusRunId, channelId, agentId, runtimeType: statusRuntime, status },
+        {
+          runId: statusRunId,
+          channelId,
+          agentId,
+          workspaceId: payloadWs,
+          agentName: liveAgentName,
+          channelName: liveChannelName,
+          runtimeType: statusRuntime,
+          status,
+        },
         prevJob?.runtime ?? get().runRuntimeByRun[statusRunId] ?? null,
         nowIso,
       );
       if (nextJob) {
         const nextJobs = { ...get().jobsByRun, [statusRunId]: nextJob };
         set({ jobsByRun: nextJobs });
-        persistJobsByRun(nextJobs);
+        persistJobsByRun(nextJobs, get().activeWorkspaceId);
       }
     }
     if (st === 'cancelled') {
@@ -2627,6 +2716,33 @@ const initialSelectedMode: ComposerMode = (() => {
           isFetchingWorkspaces: false
         });
 
+        // Re-scope jobsByRun to the active workspace's live/archived channels,
+        // reload any workspace-tagged mirror rows if cleared on workspace switch,
+        // and reconcile against server truth (GET /api/runs).
+        {
+          const wsObj = dbWorkspaces.find(w => w.id === targetWsId);
+          const wsChanIds = new Set<string>([
+            ...((wsObj?.channels || []).map(c => c.id)),
+            ...((wsObj?.categories || []).flatMap(cat => (cat.channels || []).map(c => c.id))),
+            ...((dbArchivedChannels || []).map(c => c.id)),
+          ]);
+          const currentJobs = get().jobsByRun as Record<string, jobRow>;
+          const mergedJobs: Record<string, jobRow> = {};
+          const mirrorJobs = loadJobsByRun(targetWsId, wsChanIds);
+          for (const [k, row] of Object.entries(mirrorJobs)) {
+            mergedJobs[k] = row;
+          }
+          for (const [k, row] of Object.entries(currentJobs)) {
+            if (row.workspaceId) {
+              if (row.workspaceId === targetWsId) mergedJobs[k] = row;
+            } else if (wsChanIds.has(row.channelId)) {
+              mergedJobs[k] = { ...row, workspaceId: targetWsId };
+            }
+          }
+          set({ jobsByRun: mergedJobs });
+          void get().hydrateRuns(targetWsId);
+        }
+
         // Trigger active channel messages reload
         const activeWorkspace = get().workspaces.find(ws => ws.id === get().activeWorkspaceId);
         const visibleChannelIds = new Set([
@@ -2982,6 +3098,10 @@ const initialSelectedMode: ComposerMode = (() => {
         constraintsModules: [],
         capabilitiesModules: [],
         archivedChannels: [],
+        jobsByRun: {},
+        runRuntimeByRun: {},
+        approvalRequests: [],
+        inboxDeferred: {},
       });
       if (typeof localStorage !== 'undefined') {
         for (const k of ['crowdos_agents', 'crowdos_messages', 'crowdos_model_profiles', 'crowdos_instruction_modules', 'crowdos_model_modules', 'crowdos_toolkit_modules', 'crowdos_constraints_modules', 'crowdos_capabilities_modules']) {
@@ -4502,8 +4622,124 @@ const initialSelectedMode: ComposerMode = (() => {
       } as any);
     },
 
+    hydrateRuns: async (workspaceId) => {
+      const targetWsId = workspaceId ?? get().activeWorkspaceId;
+      if (!targetWsId) return;
+      const startedAtIso = new Date().toISOString();
+      let res: Awaited<ReturnType<typeof apiClient.listRuns>> | null = null;
+      try {
+        res = await apiClient.listRuns(100);
+      } catch {
+        return;
+      }
+      if (!res || !Array.isArray(res.runs)) return;
+      if (get().activeWorkspaceId !== targetWsId) return;
+
+      const state = get();
+      const prevJobs = state.jobsByRun as Record<string, jobRow>;
+      const prevRuntimes = state.runRuntimeByRun as Record<string, string>;
+      const agentNameMap: Record<string, string> = {};
+      for (const ag of state.agents) agentNameMap[ag.id] = ag.name;
+
+      if (!res.durable) {
+        const nextJobs: Record<string, jobRow> = {};
+        let changed = false;
+        for (const [id, row] of Object.entries(prevJobs)) {
+          if (row.workspaceId && row.workspaceId !== targetWsId) {
+            changed = true;
+            continue;
+          }
+          const st = String(row.status || '').toLowerCase();
+          if (st === 'resumable' || st === 'orphaned' || st === 'queued') {
+            changed = true;
+            continue;
+          }
+          nextJobs[id] = row;
+        }
+        if (changed) {
+          set({ jobsByRun: nextJobs });
+          persistJobsByRun(nextJobs, targetWsId);
+        }
+        return;
+      }
+
+      const nextJobs: Record<string, jobRow> = {};
+      const nextRuntimes: Record<string, string> = { ...prevRuntimes };
+      for (const run of res.runs) {
+        const prev = prevJobs[run.id];
+        const chLabel = resolveChannelLabel(run.channelId, state.workspaces, state.archivedChannels, prev?.channelName ?? null, '');
+        const projected = projectServerRunRow(run, prev, {
+          workspaceId: targetWsId,
+          agentName: agentNameMap[run.agentId] ?? null,
+          channelName: chLabel || null,
+          nowIso: startedAtIso,
+        });
+        nextJobs[run.id] = projected;
+        if (projected.runtime) nextRuntimes[run.id] = projected.runtime;
+      }
+      for (const [id, row] of Object.entries(prevJobs)) {
+        if (nextJobs[id]) continue;
+        if (row.workspaceId && row.workspaceId !== targetWsId) continue;
+        if (row.updatedAt > startedAtIso) nextJobs[id] = row;
+      }
+      set({ jobsByRun: nextJobs, runRuntimeByRun: nextRuntimes });
+      persistJobsByRun(nextJobs, targetWsId);
+    },
+
     retryRun: async (runId) => {
-      await apiClient.retryRun(runId);
+      const activeWsId = get().activeWorkspaceId;
+      try {
+        const res = await apiClient.retryRun(runId);
+        if (res && typeof res.status === 'string') {
+          const prev = get().jobsByRun[runId] as jobRow | undefined;
+          if (prev) {
+            const nextJobs = {
+              ...get().jobsByRun,
+              [runId]: { ...prev, status: res.status, updatedAt: new Date().toISOString() },
+            };
+            set({ jobsByRun: nextJobs });
+            persistJobsByRun(nextJobs, activeWsId);
+          }
+        }
+        if (res && res.delivery === 'failed') {
+          throw new Error(res.deliveryDetail || 'Failed to deliver resumed run');
+        }
+      } catch (err) {
+        try {
+          const { run } = await apiClient.getRun(runId);
+          const state = get();
+          const prev = state.jobsByRun[runId] as jobRow | undefined;
+          const agName = state.agents.find((a: Agent) => a.id === run.agentId)?.name ?? null;
+          const chLabel = resolveChannelLabel(run.channelId, state.workspaces, state.archivedChannels, prev?.channelName ?? null, '');
+          const reconciled = projectServerRunRow(run, prev, {
+            workspaceId: run.workspaceId ?? activeWsId,
+            agentName: agName,
+            channelName: chLabel || null,
+          });
+          const nextJobs = { ...state.jobsByRun, [runId]: reconciled };
+          set({ jobsByRun: nextJobs });
+          persistJobsByRun(nextJobs, activeWsId);
+          if (String(run.status).toLowerCase() !== 'resumable') {
+            throw new Error(`Run is ${run.status} and cannot be resumed.`);
+          }
+        } catch (probeErr) {
+          const status = apiErrorStatus(probeErr);
+          if (status === 404 || status === 403) {
+            const prevJobs = get().jobsByRun as Record<string, jobRow>;
+            if (prevJobs[runId]) {
+              const nextJobs = { ...prevJobs };
+              delete nextJobs[runId];
+              set({ jobsByRun: nextJobs });
+              persistJobsByRun(nextJobs, activeWsId);
+            }
+            throw new Error('Run no longer exists in this workspace — removed stale entry.');
+          }
+          if (probeErr !== err && probeErr instanceof Error && probeErr.message.startsWith('Run is ')) {
+            throw probeErr;
+          }
+        }
+        throw err;
+      }
     },
   };
 });

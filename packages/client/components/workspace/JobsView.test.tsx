@@ -31,6 +31,8 @@ const seed = vi.hoisted(() => ({
     channels: [{ id: 'ch-1', name: 'general' }],
     createdAt: '2026-01-01T00:00:00.000Z',
   }],
+  archivedChannels: [] as any[],
+  activeWorkspaceId: 'ws-1' as string | null,
   activeChannelId: 'ch-1',
   cancellingByAgent: {} as Record<string, unknown>,
   stopRun: vi.fn(),
@@ -63,6 +65,8 @@ beforeEach(() => {
   seed.jobsByRun = defaultJobsByRun;
   seed.cancellingByAgent = defaultCancellingByAgent;
   seed.agents = defaultAgents;
+  seed.archivedChannels = [];
+  seed.activeWorkspaceId = 'ws-1';
   seed.stopRun.mockClear();
   seed.retryRun.mockClear();
   seed.fetchArtifacts.mockClear();
@@ -218,5 +222,64 @@ describe('JobsView agent labels (audit LOW-12)', () => {
 
     expect(html).toContain('Unknown agent');
     expect(html).not.toContain(unknownId);
+  });
+});
+
+describe('JobsView badge typography, friendly channel labels, elapsed honesty, and workspace isolation', () => {
+  it('renders a compact mono status badge and never leaks raw channel UUIDs', () => {
+    const deadChannelId = '1e48c2a7-cdad-444b-9aa3-b267b5359f94';
+    seed.jobsByRun = {
+      'run-uuid': {
+        runId: 'run-uuid',
+        channelId: deadChannelId,
+        agentIds: ['agent-1'],
+        runtime: 'agentic',
+        step: null,
+        elapsedMs: 0,
+        tokens: null,
+        cost: null,
+        status: 'resumable',
+        firstSeenAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    };
+    const html = renderJobs();
+    expect(html).toContain('text-[10px] font-mono');
+    expect(html).toContain('Deleted channel');
+    const visibleText = html.replace(/<[^>]+>/g, ' ');
+    expect(visibleText).not.toContain(deadChannelId);
+    expect(html).not.toContain(`title="${deadChannelId}"`);
+    expect(html).toContain('>Deleted channel</option>');
+    expect(html).not.toContain('>0s<');
+    expect(buttonTag(html, 'Jump to channel for run run-uuid')).toContain('disabled=""');
+  });
+
+  it('resolves archived channels and hides foreign-workspace jobs', () => {
+    seed.archivedChannels = [{ id: 'ch-arch', name: 'archived-ops' }];
+    seed.jobsByRun = {
+      'run-arch': {
+        runId: 'run-arch',
+        channelId: 'ch-arch',
+        agentIds: ['agent-1'],
+        workspaceId: 'ws-1',
+        runtime: 'agentic',
+        status: 'completed',
+        firstSeenAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:01:00.000Z',
+      },
+      'run-foreign': {
+        runId: 'run-foreign',
+        channelId: 'ch-other',
+        agentIds: ['agent-other'],
+        workspaceId: 'ws-other',
+        runtime: 'agentic',
+        status: 'resumable',
+        firstSeenAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:02:00.000Z',
+      },
+    };
+    const html = renderJobs();
+    expect(html).toContain('#archived-ops');
+    expect(html).not.toContain('run-foreign');
   });
 });

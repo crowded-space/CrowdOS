@@ -5,6 +5,10 @@ import { queueGate } from "../Queue/queue-gate.js";
 import { runtimeTypeFromString } from "../Runtime/types.js";
 import { validatorCompiler } from "../shared/core/validation.js";
 
+const listRunsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+});
+
 const runIdParamSchema = z.object({
   id: z.string().min(1),
 });
@@ -25,6 +29,18 @@ export async function runsRoutes(app: FastifyInstance) {
   }
 
   // Local-first: loopback is the trust boundary; no role gates (single user).
+  app.get("/api/runs", { schema: { querystring: listRunsQuerySchema } }, async (request, reply) => {
+    const { limit } = listRunsQuerySchema.parse(request.query);
+    const workspaceId = workspaceIdFrom(request);
+    try {
+      const result = await runsGate.listRecent({ workspaceId, limit });
+      return reply.send(result);
+    } catch (err) {
+      request.log.error({ err }, "[runs] listRecent failed");
+      return reply.status(503).send({ error: "Failed to list runs" });
+    }
+  });
+
   app.post("/api/runs/:id/resume", { schema: { params: runIdParamSchema } }, async (request, reply) => {
     const { id } = request.params as z.infer<typeof runIdParamSchema>;
       const workspaceId = workspaceIdFrom(request);
@@ -60,6 +76,7 @@ export async function runsRoutes(app: FastifyInstance) {
     // from lost resumes (or duplicate no-ops).
     let delivery: "queued" | "inline" | "failed" = queueMode === "bullmq" ? "queued" : "inline";
     let deliveryDetail: string | null = null;
+    let currentStatus = run.status;
     if (queueMode === "bullmq") {
       const messageId = `resume:${run.id}:${Date.now()}`;
       try {
@@ -83,41 +100,58 @@ export async function runsRoutes(app: FastifyInstance) {
       }
     } else {
       try {
-        const { runtimeGate } = await import("../Runtime/runtime-gate.js");
         const { agentGate } = await import("../Agents/agent-gate.js");
+        const { executeWithCancel } = await import("../shared/core/message-dispatch.js");
         // ponytail: single shared instance; no orphan fallback.
         const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
         const broker = getSharedBroker();
         if (!broker) throw new Error("EventBroker not initialized (no shared broker registered).");
+        const effectiveWorkspaceId = run.workspaceId ?? workspaceId ?? null;
         let agent: unknown = null;
         try {
           if (typeof (agentGate as unknown as Record<string, unknown>).getById === "function") {
-            agent = await (agentGate as unknown as { getById: (id: string) => Promise<unknown> }).getById(run.agentId);
+            agent = await (agentGate as unknown as { getById: (id: string, db?: unknown, workspaceId?: string | null) => Promise<unknown> }).getById(run.agentId, undefined, effectiveWorkspaceId);
           }
         } catch {}
         if (!agent) {
           try {
-            const list = await (agentGate as unknown as { list: () => Promise<unknown[]> }).list();
+            const list = await (agentGate as unknown as { list: (filters?: { workspaceId?: string }) => Promise<unknown[]> }).list(
+              effectiveWorkspaceId ? { workspaceId: effectiveWorkspaceId } : undefined,
+            );
             agent = (list as Array<{ id: string }>).find((a) => a.id === run.agentId) ?? null;
           } catch {}
         }
         if (agent) {
-          void (runtimeGate as unknown as { execute: (req: unknown) => Promise<unknown> }).execute({
-            agent,
+          void executeWithCancel({
+            agent: agent as any,
             channelId: run.channelId,
-            workspaceId: run.workspaceId ?? "default",
+            workspaceId: effectiveWorkspaceId ?? "default",
             userInput: "",
             broker,
             runId: run.id,
             ...(resumeExplicitRuntime ? { explicitRuntime: resumeExplicitRuntime } : {}),
             resumeContext,
+          }).catch((err) => {
+            request.log.error({ err, runId: run.id }, "[runs] inline resume execute failed");
           });
         } else {
           // RUN-006: no agent resolved = nothing will execute the resume.
-          // Previously this fell through as silent "inline" success.
+          // Fail the queued row so it does not stay stranded in `queued`.
           request.log.error({ runId: run.id, agentId: run.agentId }, "[runs] inline resume skipped: agent not found");
           delivery = "failed";
           deliveryDetail = `agent not found: ${run.agentId}`;
+          try {
+            const { stateGate } = await import("../State/state-gate.js");
+            const failedOutcome = await stateGate.applyRunTransition({
+              runId: run.id,
+              to: "failed",
+              reason: "resume_agent_not_found",
+              errorCode: "AGENT_NOT_FOUND",
+              broker,
+              workspaceId: effectiveWorkspaceId,
+            });
+            if (failedOutcome?.row) currentStatus = failedOutcome.row.status;
+          } catch {}
         }
       } catch (err) {
         request.log.error({ err }, "[runs] inline resume execute failed");
@@ -125,7 +159,7 @@ export async function runsRoutes(app: FastifyInstance) {
         deliveryDetail = err instanceof Error ? err.message : String(err);
       }
     }
-    return reply.send({ runId: run.id, status: run.status, resumeFrom: checkpoint, delivery, ...(deliveryDetail ? { deliveryDetail } : {}) });
+    return reply.send({ runId: run.id, status: currentStatus, resumeFrom: checkpoint, delivery, ...(deliveryDetail ? { deliveryDetail } : {}) });
   });
 
   app.get("/api/runs/:id/compensations", { schema: { params: runIdParamSchema } }, async (request, reply) => {

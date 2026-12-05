@@ -222,7 +222,11 @@ export default function StorageTab(): React.JSX.Element {
       const out: Record<string, unknown> = {};
       for (const entry of Object.entries(parsed)) {
         const row = entry[1];
-        if (isRecord(row) && typeof row.channelId === 'string' && channelIds.has(row.channelId)) {
+        if (
+          isRecord(row) &&
+          (row.workspaceId === activeWorkspaceId ||
+            (!row.workspaceId && typeof row.channelId === 'string' && channelIds.has(row.channelId)))
+        ) {
           out[entry[0]] = row;
         }
       }

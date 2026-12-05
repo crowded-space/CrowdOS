@@ -60,6 +60,9 @@ export function RunCard({ runId, onOpenThread, onOpenDiff }: runCardProps): Reac
   const rawCost = job?.cost ?? null;
   const hasCost = typeof rawCost === 'number' && Number.isFinite(rawCost);
   const costText = formatCost(rawCost);
+  const honestElapsedMs = job && typeof job.elapsedMs === 'number' && Number.isFinite(job.elapsedMs) && job.elapsedMs > 0
+    ? job.elapsedMs
+    : null;
   const openTelemetry = () => setRightPanelView('telemetry');
 
   return (
@@ -125,7 +128,7 @@ export function RunCard({ runId, onOpenThread, onOpenDiff }: runCardProps): Reac
           </div>
           <div className="rounded-lg border border-zinc-900 bg-zinc-950/60 px-2 py-1.5">
             <dt className="text-zinc-600 text-[10px] uppercase tracking-wide">Elapsed</dt>
-            <dd className="tnum text-zinc-300">{formatElapsedMs(job?.elapsedMs)}</dd>
+            <dd className="tnum text-zinc-300">{formatElapsedMs(honestElapsedMs)}</dd>
           </div>
           <div className="rounded-lg border border-zinc-900 bg-zinc-950/60 px-2 py-1.5">
             <dt className="text-zinc-600 text-[10px] uppercase tracking-wide">Tokens</dt>

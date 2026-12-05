@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
-import { ArrowRight, ClipboardList, FileCode2, RotateCcw, Square, Terminal } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowRight, ClipboardList, FileCode2, RotateCcw, Square, Terminal, X } from 'lucide-react';
+import { useReducedMotion } from 'motion/react';
 import { useCrowdOSStore, type jobRow } from '@/stores/crowd-os-store';
 import { useShallow } from 'zustand/react/shallow';
 import { isStoppableRunStatus } from './run-stoppability';
@@ -59,6 +60,8 @@ export function JobsView(): React.JSX.Element {
     cancellingByAgent: s.cancellingByAgent,
     agents: s.agents,
     workspaces: s.workspaces,
+    archivedChannels: s.archivedChannels,
+    activeWorkspaceId: s.activeWorkspaceId,
     activeChannelId: s.activeChannelId,
   }; }));
   const jobsByRun = store.jobsByRun;
@@ -67,14 +70,21 @@ export function JobsView(): React.JSX.Element {
   const fetchArtifacts = store.fetchArtifacts;
   const setActiveChannel = store.setActiveChannel;
   const cancellingByAgent = store.cancellingByAgent;
-  const agents = store.agents;
-  const workspaces = store.workspaces;
+  const agents = store.agents ?? [];
+  const workspaces = store.workspaces ?? [];
+  const archivedChannels = store.archivedChannels ?? [];
+  const activeWorkspaceId = store.activeWorkspaceId ?? null;
   const activeChannelId = store.activeChannelId;
+  const reduceMotion = useReducedMotion();
   const [statusFilter, setStatusFilter] = useState("all");
   const [channelFilter, setChannelFilter] = useState("all");
   const [agentFilter, setAgentFilter] = useState("");
   const [retryBusy, setRetryBusy] = useState<string | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(function () { return Date.now(); });
+  useEffect(function () {
+    setRetryError(null);
+  }, [activeWorkspaceId]);
   const channelNameById = useMemo(function () {
     const map: Record<string, string> = {};
     for (const ws of workspaces) {
@@ -83,16 +93,56 @@ export function JobsView(): React.JSX.Element {
         for (const ch of (cat.channels || [])) map[ch.id] = "#" + ch.name;
       }
     }
+    for (const ch of archivedChannels) {
+      if (ch?.id && ch?.name && !map[ch.id]) map[ch.id] = "#" + ch.name;
+    }
     return map;
-  }, [workspaces]);
+  }, [workspaces, archivedChannels]);
+  const knownChannelIds = useMemo(function () {
+    const ids = new Set<string>();
+    const targetWorkspaces = activeWorkspaceId
+      ? workspaces.filter(function (ws) { return ws.id === activeWorkspaceId; })
+      : workspaces;
+    for (const ws of targetWorkspaces) {
+      for (const ch of (ws.channels || [])) ids.add(ch.id);
+      for (const cat of (ws.categories || [])) {
+        for (const ch of (cat.channels || [])) ids.add(ch.id);
+      }
+    }
+    for (const ch of archivedChannels) {
+      if (ch?.id) ids.add(ch.id);
+    }
+    return ids;
+  }, [workspaces, archivedChannels, activeWorkspaceId]);
   const agentNameById = useMemo(function () {
     const map: Record<string, string> = {};
     for (const ag of agents) map[ag.id] = ag.name;
     return map;
   }, [agents]);
   const jobs = useMemo(function () {
-    return Object.values(jobsByRun).sort(function (a, b) { return a.updatedAt < b.updatedAt ? 1 : -1; });
-  }, [jobsByRun]);
+    return Object.values(jobsByRun)
+      .filter(function (job) {
+        return !activeWorkspaceId || !job.workspaceId || job.workspaceId === activeWorkspaceId;
+      })
+      .sort(function (a, b) { return a.updatedAt < b.updatedAt ? 1 : -1; });
+  }, [jobsByRun, activeWorkspaceId]);
+  const hasLiveJob = useMemo(function () {
+    return jobs.some(function (job) { return isStoppableRunStatus(job.status); });
+  }, [jobs]);
+  useEffect(function () {
+    if (!hasLiveJob || reduceMotion) return;
+    const id = setInterval(function () { setNowMs(Date.now()); }, 1000);
+    return function () { clearInterval(id); };
+  }, [hasLiveJob, reduceMotion]);
+  const snapshotChannelById = useMemo(function () {
+    const map: Record<string, string> = {};
+    for (const job of jobs) {
+      if (job.channelName && !map[job.channelId]) {
+        map[job.channelId] = job.channelName.startsWith('#') ? job.channelName : '#' + job.channelName;
+      }
+    }
+    return map;
+  }, [jobs]);
   const statuses = useMemo(function () {
     const out: string[] = [];
     for (const job of jobs) { if (!out.includes(job.status)) out.push(job.status); }
@@ -108,7 +158,7 @@ export function JobsView(): React.JSX.Element {
     if (statusFilter !== "all" && job.status !== statusFilter) return false;
     if (channelFilter !== "all" && job.channelId !== channelFilter) return false;
     if (needle) {
-      const hay = job.agentIds.map(function (id) { return (agentNameById[id] || 'Unknown agent').toLowerCase(); }).join(" ");
+      const hay = job.agentIds.map(function (id) { return (agentNameById[id] || job.agentNames?.[id] || 'Unknown agent').toLowerCase(); }).join(" ");
       if (hay.indexOf(needle) === -1) return false;
     }
     return true;
@@ -122,10 +172,16 @@ export function JobsView(): React.JSX.Element {
   };
   const handleOpenDiff = function (job: jobRow) {
     fetchArtifacts(job.runId);
-    if (job.channelId !== activeChannelId) setActiveChannel(job.channelId);
+    if (knownChannelIds.has(job.channelId) && job.channelId !== activeChannelId) void setActiveChannel(job.channelId);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('crowdos:bottom-drawer-open', { detail: { view: 'diff', runId: job.runId } }));
+    }
   };
   const handleOpenLogs = function (job: jobRow) {
-    if (job.channelId !== activeChannelId) setActiveChannel(job.channelId);
+    if (knownChannelIds.has(job.channelId) && job.channelId !== activeChannelId) void setActiveChannel(job.channelId);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('crowdos:bottom-drawer-open', { detail: { view: 'log', runId: job.runId } }));
+    }
   };
   const filtersActive = statusFilter !== "all" || channelFilter !== "all" || needle !== "";
   const clearFilters = function () {
@@ -166,7 +222,7 @@ export function JobsView(): React.JSX.Element {
             className="mt-1 w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2 py-1.5 text-[11px] font-mono text-zinc-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30"
           >
             <option value="all">All channels</option>
-            {channelIds.map(id => <option key={id} value={id}>{channelNameById[id] || id}</option>)}
+            {channelIds.map(id => <option key={id} value={id}>{channelNameById[id] || snapshotChannelById[id] || 'Deleted channel'}</option>)}
           </select>
         </label>
         <label className="block text-[10px] font-mono uppercase tracking-wide text-zinc-500">
@@ -188,9 +244,17 @@ export function JobsView(): React.JSX.Element {
           </button>
         )}
         {retryError && (
-          <p role="alert" className="text-[11px] font-mono text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-lg px-2 py-1.5">
-            {retryError}
-          </p>
+          <div role="alert" className="flex items-start justify-between gap-2 text-[11px] font-mono text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-lg px-2 py-1.5">
+            <span className="min-w-0 break-words">{retryError}</span>
+            <button
+              type="button"
+              onClick={() => setRetryError(null)}
+              aria-label="Dismiss retry error"
+              className="shrink-0 text-rose-300/80 hover:text-rose-100 cursor-pointer p-0.5 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/50"
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
         )}
       </div>
       <div className="flex-1 overflow-auto px-2 @[195px]:px-3 py-3 scrollbar-thin overscroll-contain">
@@ -237,23 +301,31 @@ export function JobsView(): React.JSX.Element {
               // in a user-facing label; fall back to friendly copy (the same
               // source the agent filter haystack above uses).
               const agentsLabel = job.agentIds.length > 0
-                ? job.agentIds.map(id => agentNameById[id] || 'Unknown agent').join(String(", "))
+                ? job.agentIds.map(id => agentNameById[id] || job.agentNames?.[id] || 'Unknown agent').join(String(", "))
                 : String("\u2014");
-              const channelLabel = channelNameById[job.channelId] || job.channelId;
+              const channelExists = knownChannelIds.has(job.channelId);
+              const channelLabel = channelNameById[job.channelId]
+                || (job.channelName ? (job.channelName.startsWith('#') ? job.channelName : '#' + job.channelName) : 'Deleted channel');
+              const startedMs = Date.parse(job.firstSeenAt);
+              const honestElapsedMs = stoppable && Number.isFinite(startedMs) && !reduceMotion
+                ? Math.max(0, nowMs - startedMs)
+                : (typeof job.elapsedMs === 'number' && Number.isFinite(job.elapsedMs) && job.elapsedMs > 0
+                    ? job.elapsedMs
+                    : null);
               const actionButtonClass = "w-7 h-7 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 flex items-center justify-center transition cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30";
               return (
                 <li key={job.runId} className="rounded-lg border border-zinc-900 bg-zinc-900/40 p-2.5">
-                  <div className="flex flex-wrap items-start justify-between gap-1.5">
-                    <span className="min-w-0 text-[11px] font-medium text-zinc-200 truncate" title={job.channelId}>{channelLabel}</span>
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="min-w-0 flex-1 text-[11px] font-medium text-zinc-200 truncate" title={agentsLabel}>{agentsLabel}</span>
                     {/* Status alone: the old badge rendered "resumable · resumable" by appending a redundant suffix to a status already named resumable. */}
-                    <span className={'shrink-0 inline-block px-1.5 py-0.5 rounded border ' + statusTone(job.status)}>{job.status}</span>
+                    <span className={'shrink-0 inline-block px-1.5 py-0.5 rounded border text-[10px] font-mono font-medium leading-tight ' + statusTone(job.status)}>{job.status}</span>
                   </div>
-                  <div className="mt-1 text-[10px] text-zinc-400 truncate" title={agentsLabel}>
-                    {agentsLabel} · {job.runtime || String("unknown")}
+                  <div className="mt-1 text-[10px] text-zinc-400 truncate" title={channelLabel}>
+                    {channelLabel} · {job.runtime || String("unknown")}
                   </div>
                   <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-zinc-400 tnum">
                     <span>Step {job.step || String("\u2014")}</span>
-                    <span>{formatElapsedMs(job.elapsedMs)}</span>
+                    <span>{formatElapsedMs(honestElapsedMs)}</span>
                     <span>{formatTokens(job.tokens)} tok</span>
                     <span>{formatCost(job.cost)}</span>
                   </div>
@@ -278,8 +350,9 @@ export function JobsView(): React.JSX.Element {
                         <RotateCcw size={12} aria-hidden="true" />
                       </button>
                       <button
-                        onClick={() => { if (job.channelId !== activeChannelId) setActiveChannel(job.channelId); }}
-                        title={String("Jump to ") + channelLabel}
+                        onClick={() => { if (channelExists && job.channelId !== activeChannelId) void setActiveChannel(job.channelId); }}
+                        disabled={!channelExists}
+                        title={channelExists ? String("Jump to ") + channelLabel : String("Channel no longer exists")}
                         aria-label={String("Jump to channel for run ") + job.runId}
                         className={actionButtonClass}
                       >

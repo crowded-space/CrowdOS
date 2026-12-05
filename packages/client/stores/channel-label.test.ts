@@ -34,4 +34,10 @@ describe('resolveChannelLabel (audit LOW-9)', () => {
     expect(resolveChannelLabel('00000000-0000-4000-8000-000000000000', [workspace([{ id: 'ch-1', name: 'general' }])])).toBe('#unknown');
     expect(resolveChannelLabel('ch-1', [])).toBe('#unknown');
   });
+
+  it('resolves archived channels, snapshot names, and custom fallback', () => {
+    expect(resolveChannelLabel('ch-arch', [], [{ id: 'ch-arch', name: 'old-ops' } as any])).toBe('#old-ops');
+    expect(resolveChannelLabel('ch-dead', [], [], 'legacy-room')).toBe('#legacy-room');
+    expect(resolveChannelLabel('ch-dead', [], [], null, 'Deleted channel')).toBe('Deleted channel');
+  });
 });

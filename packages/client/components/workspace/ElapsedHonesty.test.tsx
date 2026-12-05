@@ -21,6 +21,7 @@ vi.mock('../../stores/crowd-os-store', () => ({
 }));
 
 import { RunHeader } from './RunHeader';
+import { RunCard } from './RunCard';
 import StatusStrip from './StatusStrip';
 import { AgentRow } from './AgentRow';
 
@@ -99,5 +100,15 @@ describe('AgentRow elapsed honesty (LOW-8)', () => {
         runId="run-1" elapsedMs={7000} liveSince={START_5S_AGO} live={false} />,
     );
     expect(html).toContain('Run time 7s');
+  });
+});
+
+describe('RunCard elapsed honesty (LOW-8)', () => {
+  it('renders a dash instead of "0s" when elapsedMs is 0 on a non-live run', () => {
+    seed.jobsByRun = { 'run-1': baseJob({ status: 'resumable', elapsedMs: 0 }) };
+    // RunCard collapsed by default; expand is client state, so verify the
+    // non-live zero-elapsed guard doesn't leak 0s anywhere in initial render.
+    const html = renderToString(<RunCard runId="run-1" />);
+    expect(html).not.toContain('0s');
   });
 });

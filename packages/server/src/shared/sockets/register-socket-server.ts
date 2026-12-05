@@ -15,6 +15,7 @@ import {
   appendSystemWarning,
   dispatchChannelMessage,
   executeRunScoped,
+  executeWithCancel,
 } from "../core/message-dispatch.js";
 import { isDirectLoopbackSocket, resolveSocketIdentity } from "./socket-auth.js";
 import type { SocketIdentity } from "./socket-auth.js";
@@ -1105,18 +1106,29 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
             }
             if (!agent) {
               // RUN-006 (socket leg): no agent resolved = nothing will execute
-              // the resume; still ack (delivery:failed) so the caller can tell
-              // lost from delivered instead of only the error channel.
+              // the resume; fail the queued row so it does not strand, and still
+              // ack (delivery:failed) so the caller can tell lost from delivered.
+              try {
+                const { stateGate } = await import("../../State/state-gate.js");
+                const failedOutcome = await stateGate.applyRunTransition({
+                  runId: run.id,
+                  to: "failed",
+                  reason: "resume_agent_not_found",
+                  errorCode: "AGENT_NOT_FOUND",
+                  broker,
+                  workspaceId: run.workspaceId ?? socketWsId,
+                });
+                const failedRow = failedOutcome?.row;
+                if (failedRow) run.status = failedRow.status;
+              } catch {}
               socket.emit("run:resume:ok" as any, { runId: run.id, status: run.status, delivery: "failed", deliveryDetail: `agent not found: ${run.agentId}` });
               return;
             }
             socket.emit("run:resume:ok" as any, { runId: run.id, status: run.status, delivery });
-            // XD-016/ART-2: resume must ride the same tenant-scoped executor as
-            // live dispatch — a bare runtimeGate.execute here skipped runWithDb,
-            // so resumed-run artifacts wrote to the ambient pool (lost or
-            // cross-tenant) even after the dispatch path was scoped.
-            void (executeRunScoped as unknown as (req: unknown, override?: unknown) => Promise<unknown>)({
-              agent,
+            // XD-016/ART-2: resume must ride the same tenant-scoped executor and
+            // cancel registry as live dispatch.
+            void executeWithCancel({
+              agent: agent as any,
               channelId: run.channelId,
               workspaceId: run.workspaceId ?? "default",
               userInput: "",
@@ -1124,7 +1136,9 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
               runId: run.id,
               ...(resumeExplicitRuntime ? { explicitRuntime: resumeExplicitRuntime } : {}),
               resumeContext,
-            }, deps.executeRun);
+            }, deps.executeRun).catch((err) => {
+              console.error("[Socket] run:resume inline execute failed:", err);
+            });
           }
         });
       } catch (err) {

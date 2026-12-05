@@ -449,6 +449,7 @@ export class ResearchRuntime extends BaseRuntime {
           try {
             const { runsGate } = await import("../../Runs/runs-gate.js")
             if (packet.abortSignal?.aborted) {
+              await runsGate.transition(childId, "cancelling", "research_child_cancelling", null, packet.workspaceId)
               await runsGate.transition(childId, "cancelled", "research_child_cancelled", null, packet.workspaceId)
             } else {
               await runsGate.transition(childId, "completing", "research_child_completing", null, packet.workspaceId)

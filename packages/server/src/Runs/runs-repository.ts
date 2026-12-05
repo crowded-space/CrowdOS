@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { getDb } from "../shared/config/database.js";
 import { logWarn } from "../shared/core/structured-log.js";
 import { runs, runsCompensation, type RunStatus, type RunCheckpoint, type CompensationInverseOp } from "../db/schema.js";
@@ -372,6 +372,33 @@ export async function deleteRunCompensation(runId: string, compId: string, works
     .where(and(eq(runsCompensation.id, compId), eq(runsCompensation.runId, runId)))
     .returning({ id: runsCompensation.id });
   return removed.length > 0;
+}
+
+export interface ListRecentRunsOptions {
+  workspaceId?: string | null;
+  limit?: number;
+}
+
+export interface ListRecentRunsResult {
+  runs: RunRow[];
+  durable: boolean;
+}
+
+export async function listRecentRuns(opts: ListRecentRunsOptions = {}): Promise<ListRecentRunsResult> {
+  if (!isRunsEnabled()) return { runs: [], durable: false };
+  const db = await resolveOptionalDb(opts.workspaceId);
+  if (!db) return { runs: [], durable: false };
+  const limit = Math.max(1, Math.min(200, Math.floor(opts.limit ?? 100)));
+  const clauses = [isNull(runs.parentRunId)];
+  const ws = opts.workspaceId?.trim() || null;
+  if (ws) clauses.push(eq(runs.workspaceId, ws));
+  const rows = await db
+    .select()
+    .from(runs)
+    .where(and(...clauses))
+    .orderBy(desc(runs.updatedAt))
+    .limit(limit);
+  return { runs: rows, durable: true };
 }
 
 export async function listRunsByStatus(statuses: RunStatus[], staleBefore?: Date, limit = 50): Promise<RunRow[]> {

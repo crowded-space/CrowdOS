@@ -15,15 +15,16 @@ import {
   deleteRunCompensation,
   buildCompensationInverse,
   listRunsByStatus,
+  listRecentRuns,
 } from "./runs-repository.js";
 import { resumeRun, undoCompensation } from "./runs-service.js";
-import type { CreateRunInput, RunRow, RunMeta, TransitionResult, CheckpointPatch, CompensationRow } from "./runs-repository.js";
+import type { CreateRunInput, RunRow, RunMeta, TransitionResult, CheckpointPatch, CompensationRow, ListRecentRunsOptions, ListRecentRunsResult } from "./runs-repository.js";
 import { isTerminal } from "./run-state-machine.js";
 import type { RunState, TransitionVerdict } from "./run-state-machine.js";
 import type { RunStatus, RunCheckpoint, CompensationInverseOp } from "../db/schema.js";
 import type { EventBroker } from "../EventBroker/event-broker-gate.js";
 
-export type { CreateRunInput, RunRow, TransitionResult, CheckpointPatch, CompensationRow, RunCheckpoint, CompensationInverseOp };
+export type { CreateRunInput, RunRow, TransitionResult, CheckpointPatch, CompensationRow, RunCheckpoint, CompensationInverseOp, ListRecentRunsOptions, ListRecentRunsResult };
 export type { RunMeta } from "./runs-repository.js";
 export type { RunStatus } from "../db/schema.js";
 export type { RunState, TransitionVerdict };
@@ -54,6 +55,7 @@ export const runsGate = {
   // RUN-013: scoped variant (runId in WHERE). Prefer over deleteCompensation.
   deleteRunCompensation,
   listRunsByStatus,
+  listRecent: listRecentRuns,
   undoCompensation,
   buildCompensationInverse,
   sweepOrphanedRuns: async (broker: EventBroker) => {

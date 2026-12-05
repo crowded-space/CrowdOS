@@ -110,6 +110,7 @@ async function readApiError(response: Response, fallback: string): Promise<Error
     const body = (await response.json()) as {
       message?: string;
       error?: string;
+      cause?: string;
       details?: Array<{ path?: string; message?: string } | Record<string, unknown>>;
     };
     // Per-issue validation details (server errors.ts sends details[] for
@@ -127,7 +128,9 @@ async function readApiError(response: Response, fallback: string): Promise<Error
         .filter(Boolean);
       if (issues.length > 0) detailText = ` (${issues.join('; ')})`;
     }
-    const error = new Error((body.message || body.error || fallback) + detailText) as Error & { status: number };
+    const base = body.message || body.error || fallback;
+    const causeText = typeof body.cause === 'string' && body.cause.trim() ? `: ${body.cause.trim()}` : '';
+    const error = new Error(base + causeText + detailText) as Error & { status: number };
     // Carry the status so callers can tell not-found from not-allowed without
     // string-matching the message; the repository panel branches on it.
     error.status = response.status;
@@ -478,8 +481,56 @@ export const apiClient = {
       'Failed to decide approval'
     );
   },
+  async listRuns(limit = 100) {
+    return fetchJsonOrThrow<{
+      runs: Array<{
+        id: string;
+        parentRunId?: string | null;
+        agentId: string;
+        channelId: string;
+        workspaceId?: string | null;
+        runtimeType: string;
+        status: string;
+        errorCode?: string | null;
+        createdAt: string;
+        updatedAt: string;
+      }>;
+      durable: boolean;
+    }>(
+      `${BACKEND_URL}/api/runs?limit=${encodeURIComponent(String(limit))}`,
+      { method: 'GET' },
+      'Failed to list runs'
+    );
+  },
+  async getRun(runId: string) {
+    return fetchJsonOrThrow<{
+      run: {
+        id: string;
+        parentRunId?: string | null;
+        agentId: string;
+        channelId: string;
+        workspaceId?: string | null;
+        runtimeType: string;
+        status: string;
+        errorCode?: string | null;
+        createdAt: string;
+        updatedAt: string;
+      };
+      compensations: unknown[];
+    }>(
+      `${BACKEND_URL}/api/runs/${encodeURIComponent(runId)}`,
+      { method: 'GET' },
+      'Failed to load run'
+    );
+  },
   async retryRun(runId: string) {
-    return fetchJsonOrThrow(
+    return fetchJsonOrThrow<{
+      runId: string;
+      status: string;
+      delivery?: 'queued' | 'inline' | 'failed';
+      deliveryDetail?: string;
+      resumeFrom?: unknown;
+    }>(
       `${BACKEND_URL}/api/runs/${encodeURIComponent(runId)}/resume`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) },
       'Failed to retry run'

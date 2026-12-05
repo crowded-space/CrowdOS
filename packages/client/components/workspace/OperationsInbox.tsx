@@ -28,6 +28,7 @@ export function OperationsInbox(): React.JSX.Element {
     retryRun: s.retryRun,
     activeChannelId: s.activeChannelId,
     workspaces: s.workspaces,
+    archivedChannels: s.archivedChannels,
     agents: s.agents,
     jobsByRun: s.jobsByRun,
   }; }));
@@ -40,8 +41,9 @@ export function OperationsInbox(): React.JSX.Element {
   const setActiveChannel = store.setActiveChannel;
   const retryRun = store.retryRun;
   const activeChannelId = store.activeChannelId;
-  const workspaces = store.workspaces;
-  const agents = store.agents;
+  const workspaces = store.workspaces ?? [];
+  const archivedChannels = store.archivedChannels ?? [];
+  const agents = store.agents ?? [];
   const jobsByRun = store.jobsByRun;
   const [approveBusy, setApproveBusy] = useState<string | null>(null);
   const [retryBusy, setRetryBusy] = useState<string | null>(null);
@@ -52,6 +54,9 @@ export function OperationsInbox(): React.JSX.Element {
     for (const cat of (ws.categories || [])) {
       for (const ch of (cat.channels || [])) channelNameById[ch.id] = '#' + ch.name;
     }
+  }
+  for (const ch of archivedChannels) {
+    if (ch?.id && ch?.name && !channelNameById[ch.id]) channelNameById[ch.id] = '#' + ch.name;
   }
   const agentNameById: Record<string, string> = {};
   for (const ag of agents) agentNameById[ag.id] = ag.name;
@@ -85,7 +90,7 @@ export function OperationsInbox(): React.JSX.Element {
   };
   const jumpLabel = function (channelId: string | null) {
     if (!channelId) return 'No channel linked';
-    return 'Jump to ' + (channelNameById[channelId] || channelId);
+    return 'Jump to ' + (channelNameById[channelId] || 'deleted channel');
   };
   return (
     <section aria-label="Operations inbox" className="shrink-0 border-b border-zinc-900 max-h-[46%] overflow-auto overscroll-contain">
@@ -185,7 +190,7 @@ export function OperationsInbox(): React.JSX.Element {
                   // (joined by ", "). Resolve them through the roster at render;
                   // message-level failure detail is free text and stays as-is.
                   const detail = item.detail && linkedJob && linkedJob.agentIds.join(', ') === item.detail
-                    ? linkedJob.agentIds.map(function (id) { return agentNameById[id] || 'Unknown agent'; }).join(', ')
+                    ? linkedJob.agentIds.map(function (id) { return agentNameById[id] || linkedJob.agentNames?.[id] || 'Unknown agent'; }).join(', ')
                     : item.detail;
                   const retryTitle = !item.runId
                     ? 'No run linked, retry unavailable'

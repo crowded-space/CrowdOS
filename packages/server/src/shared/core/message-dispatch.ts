@@ -208,7 +208,7 @@ export async function executeRunScoped(
  * busy key throws DuplicateRunError instead of overwriting the live
  * controller.
  */
-async function executeWithCancel(
+export async function executeWithCancel(
   req: Parameters<typeof runtimeGate.execute>[0],
   executeRunOverride?: (req: Parameters<typeof runtimeGate.execute>[0]) => Promise<unknown>,
 ): Promise<any> {

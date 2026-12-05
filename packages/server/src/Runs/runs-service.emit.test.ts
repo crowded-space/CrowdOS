@@ -56,6 +56,7 @@ vi.mock("./runs-repository.js", () => {
     deleteRunCompensation: noop,
     buildCompensationInverse: noop,
     listRunsByStatus: async () => [],
+    listRecentRuns: async () => ({ runs: [], durable: false }),
   };
 });
 

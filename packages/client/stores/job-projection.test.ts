@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { projectJobStatusEvent } from './job-projection';
+import { projectJobStatusEvent, projectServerRunRow } from './job-projection';
 import type { jobRow } from './crowd-os-store';
 
 // Pure unit tests for the shared jobs-slice projection: the SAME row model
@@ -144,5 +144,50 @@ describe('projectJobStatusEvent', () => {
     // Assert
     expect(row?.elapsedMs).toBeNull();
     expect(row?.firstSeenAt).toBe('not-a-date'); // sticky regardless of parseability
+  });
+
+  it('records optional workspaceId, agentNames, and channelName snapshots when provided', () => {
+    const row = projectJobStatusEvent(undefined, {
+      runId: 'run-1',
+      channelId: 'ch-1',
+      agentId: 'agent-1',
+      workspaceId: 'ws-1',
+      agentName: 'Writer',
+      channelName: '#general',
+      runtimeType: 'agentic',
+      status: 'resumable',
+    }, null, NOW);
+    expect(row?.workspaceId).toBe('ws-1');
+    expect(row?.agentNames).toEqual({ 'agent-1': 'Writer' });
+    expect(row?.channelName).toBe('#general');
+  });
+
+  it('projectServerRunRow computes honest duration and returns null when createdAt === updatedAt', () => {
+    const zeroDur = projectServerRunRow({
+      id: 'run-zero',
+      agentId: 'ag-1',
+      channelId: 'ch-1',
+      workspaceId: 'ws-1',
+      runtimeType: 'agentic',
+      status: 'resumable',
+      createdAt: '2026-01-01T12:00:00.000Z',
+      updatedAt: '2026-01-01T12:00:00.000Z',
+    }, undefined, { agentName: 'Ridder', channelName: '#ops' });
+    expect(zeroDur.elapsedMs).toBeNull();
+    expect(zeroDur.agentNames).toEqual({ 'ag-1': 'Ridder' });
+    expect(zeroDur.channelName).toBe('#ops');
+    expect(zeroDur.workspaceId).toBe('ws-1');
+
+    const positiveDur = projectServerRunRow({
+      id: 'run-pos',
+      agentId: 'ag-1',
+      channelId: 'ch-1',
+      workspaceId: 'ws-1',
+      runtimeType: 'coding',
+      status: 'completed',
+      createdAt: '2026-01-01T12:00:00.000Z',
+      updatedAt: '2026-01-01T12:01:05.000Z',
+    });
+    expect(positiveDur.elapsedMs).toBe(65_000);
   });
 });

@@ -89,6 +89,7 @@ export function BottomDrawer(): React.JSX.Element | null {
   const messages = useCrowdOSStore(s => s.messages);
   const [view, setView] = useState<bottomDrawerView>('file');
   const [open, setOpen] = useState(false);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [height, setHeight] = useState(() => readHeight(activeWorkspaceId));
   const [pinnedFile, setPinnedFile] = useState<string | null>(() => readPinned(activeWorkspaceId));
   const [previewFile, setPreviewFile] = useState<string | null>(() => readPreview(activeWorkspaceId));
@@ -129,8 +130,30 @@ export function BottomDrawer(): React.JSX.Element | null {
   }, [messages, activeChannelId]);
 
   useEffect(() => {
-    if (open && latestRunId) void fetchArtifacts(latestRunId);
-  }, [open, latestRunId, fetchArtifacts]);
+    setSelectedRunId(null);
+  }, [activeChannelId]);
+
+  useEffect(() => {
+    const onOpenDrawer = (e: Event) => {
+      const detail = (e as CustomEvent<{ view?: bottomDrawerView; runId?: string | null }>).detail;
+      if (detail?.view === 'file' || detail?.view === 'diff' || detail?.view === 'log') {
+        setView(detail.view);
+      }
+      if (detail?.runId) {
+        setSelectedRunId(detail.runId);
+        if (detail.view === 'diff') void fetchArtifacts(detail.runId);
+      }
+      setOpen(true);
+    };
+    window.addEventListener('crowdos:bottom-drawer-open', onOpenDrawer);
+    return () => window.removeEventListener('crowdos:bottom-drawer-open', onOpenDrawer);
+  }, [fetchArtifacts]);
+
+  const targetRunId = selectedRunId || latestRunId;
+
+  useEffect(() => {
+    if (open && targetRunId) void fetchArtifacts(targetRunId);
+  }, [open, targetRunId, fetchArtifacts]);
 
   const channelLog = useMemo(
     () => messages.filter(m => m.channelId === activeChannelId).slice(-100),
@@ -351,9 +374,9 @@ export function BottomDrawer(): React.JSX.Element | null {
         )}
         {view === 'diff' && (
           <div role="tabpanel" id="drawer-panel-diff" aria-labelledby="drawer-tab-diff" className="h-full overflow-y-auto">
-            {latestRunId ? (
+            {targetRunId ? (
               <React.Suspense fallback={<div className="p-3 text-xs text-zinc-500 animate-pulse">Loading diffs...</div>}>
-                <DiffViewer runId={latestRunId} />
+                <DiffViewer runId={targetRunId} />
               </React.Suspense>
             ) : (
               <div className="p-4 text-[11px] font-mono text-zinc-500">No run yet. Diffs for the latest run appear here.</div>
