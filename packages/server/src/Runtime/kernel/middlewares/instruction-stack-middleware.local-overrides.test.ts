@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { setLocalStoreDirForTests } from "../../../shared/core/local-file.js";
-import { agentGate } from "../../../agents/agent-gate.js";
-import { moduleGate } from "../../../modules/module-gate.js";
+import { agentGate } from "../../../Agents/agent-gate.js";
+import { moduleGate } from "../../../Modules/module-gate.js";
 import { InstructionStackMiddleware } from "./instruction-stack-middleware.js";
 
 // Local tier runtime overrides: the PG path has applied runtime overrides

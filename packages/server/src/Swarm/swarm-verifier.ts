@@ -1,5 +1,5 @@
-import type { ContextPacket } from "../runtime/types.js";
-import type { EventBroker } from "../event-broker/event-broker-gate.js";
+import type { ContextPacket } from "../Runtime/types.js";
+import type { EventBroker } from "../EventBroker/event-broker-gate.js";
 import type { SwarmVerificationResult } from "./swarm-types.js";
 
 function parseVerificationJson(content: string): SwarmVerificationResult | null {
@@ -62,13 +62,18 @@ export async function verifySwarm(
     requestId: `${packet.requestId}:verify`,
     systemPrompt: `${packet.systemPrompt}\n\n${prompt}`,
     userInput: `Verify goal: ${goal}`,
+    tools: [],
+    memoryPreviewBlock: undefined,
+    policies: {
+      ...packet.policies,
+      allowToolCalls: false,
+      streamOutput: false,
+    },
   };
   try {
     const response = await kernel.callLLM(verifyPacket, broker as any);
     const content = response.content ?? "";
-    // §23: the verifier is a real paid call; its usage must reach the run's
-    // accounting rather than being discarded, or the swarm looks cheaper than
-    // it is. Threaded through every return path below.
+    // §23: verifier usage must reach run accounting.
     const usage = (response as { usage?: { promptTokens: number; completionTokens: number; totalTokens: number } }).usage;
     const parsed = parseVerificationJson(content);
     if (parsed) return { ...parsed, usage };
@@ -95,10 +100,7 @@ function honestFallback(
   if (completed === 0) {
     return { verdict: "fail", reason: `No tasks completed (0/${total}) — verification fails honestly (${reasonSuffix})`, confidence: 0.8 };
   }
-  // Partial or full with at least one success — pass only when the aggregation
-  // itself carries the honest "Completed X/Y" marker. Counts alone (even
-  // completed === total) prove the aggregator ran, not that the artifact is
-  // honestly reported; the marker requirement is the contract either way.
+  // Pass only when the aggregation carries the honest "Completed X/Y" marker.
   const hasHonestMarker = /Completed\s+\d+\s*\/\s*\d+/.test(aggregatedContent);
   if (!hasHonestMarker) {
     return { verdict: "fail", reason: `Aggregation missing honest marker "Completed ${completed}/${total}" (${reasonSuffix})`, confidence: 0.7 };

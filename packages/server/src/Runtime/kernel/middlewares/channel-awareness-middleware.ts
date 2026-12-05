@@ -1,5 +1,5 @@
-import { channelGate } from "../../../channels/channel-gate.js";
-import { messageGate } from "../../../messages/message-gate.js";
+import { channelGate } from "../../../Channels/channel-gate.js";
+import { messageGate } from "../../../Messages/message-gate.js";
 import { agentLockStore } from "../../../shared/core/agent-lock-store.js";
 import { wrapUntrusted } from "../../../shared/core/untrusted-wrapper.js";
 import type { IContextMiddleware, MutableContextPacket, ContextBuildContext } from "../context-types.js";

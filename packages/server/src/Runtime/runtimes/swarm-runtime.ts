@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { ContextPacket, RuntimeResult, RuntimeEvent } from '../types.js'
-import type { EventBroker } from '../../event-broker/event-broker-gate.js'
+import type { EventBroker } from '../../EventBroker/event-broker-gate.js'
 import { BaseRuntime } from './base-runtime.js'
-import { swarmGate } from '../../swarm/swarm-gate.js'
+import { swarmGate } from '../../Swarm/swarm-gate.js'
 import { RuntimeKernel } from '../kernel/runtime-kernel.js'
-import type { AgentProfile } from '../../agents/agent-gate.js'
+import type { AgentProfile } from '../../Agents/agent-gate.js'
 import { ContextAssembler } from '../kernel/context-assembler.js'
 import { AgenticRuntime } from './agentic-runtime.js'
 
@@ -87,25 +87,10 @@ export class SwarmRuntime extends BaseRuntime {
       await swarmGate.createTasks(runId, plan.tasks)
 
 
-      // 3. Leaf task dispatch (DAG respect, fan-out, lease reuse via heartbeats)
-      // Real L3 delegation (§22/§31). Each task is assigned to an actual
-      // worker agent and executed through its OWN assembled context — its
-      // instructions, its model module, its capabilities — instead of
-      // re-running the orchestrator under a "you are a worker" suffix.
-      //
-      // The worker runs the SAME agentic loop as any other agent — tools,
-      // capability expansion, the lot — because a "worker" that cannot act on
-      // its subtask is not a worker. Two things are switched off: its transcript
-      // is not committed to the channel (quiet kernel), and it writes no memory
-      // (§31 defines L3 as stateless — enforced at the tool executor, so a
-      // worker cannot write a memory note even if it tries). The orchestrator's report stays the only
-      // thing the channel sees.
+      // 3. Leaf task dispatch (§22/§31): real L3 delegation via quiet kernel + stateless flag.
       const workerRuntime = new AgenticRuntime({
         kernel: new RuntimeKernel({ persistMessages: false }),
         persistMemories: false,
-        // §31: `stateless` travels onto every tool call so the executor refuses
-        // memory-writing tools too. persistMemories alone only suppressed the
-        // reflection note, leaving `remember` reachable from a worker.
         stateless: true,
       })
       const workerExecutor = async (
@@ -136,19 +121,15 @@ export class SwarmRuntime extends BaseRuntime {
           abortSignal: workerAbortSignal,
           runId: workerRunId,
         })
-        // A worker gets the full agentic loop: it may need to read a file or run
-        // a command to finish a surgical subtask. Its usage is accumulated so
-        // the swarm's budget accounting reflects what the workers actually spent
-        // — this was previously hard-zeroed, so every swarm looked free.
+        // §5.4: L3 workers are stateless and must not receive private memory previews.
+        if (resolved.agent.authorityLevel === 3) {
+          workerPacket.memoryPreviewBlock = undefined
+        }
         const workerResult = await workerRuntime.execute(workerPacket, broker)
         usage.promptTokens += workerResult.usage.promptTokens ?? 0
         usage.completionTokens += workerResult.usage.completionTokens ?? 0
         usage.totalTokens += workerResult.usage.totalTokens ?? 0
-        // A worker that FAILED must fail its task. Returning its error string as
-        // if it were a result would let the aggregator report "completed 2/2" for
-        // work that never happened — the failure text would even be counted as
-        // successful output. The dispatcher converts a throw into an honest
-        // per-task failure with the reason attached.
+        // Non-completed worker status must fail the task rather than counting error text as output.
         if (workerResult.status !== 'completed') {
           throw new Error(
             `worker ${resolved.agent.name} (${resolved.agent.id}) ${workerResult.status} on task ${task.id}: ${workerResult.finalResponse}`,
@@ -253,7 +234,7 @@ export class SwarmRuntime extends BaseRuntime {
         .join('\n\n')
 
       try {
-        const { artifactsGate } = await import('../../artifacts/artifacts-gate.js')
+        const { artifactsGate } = await import('../../Artifacts/artifacts-gate.js')
         const reportArtifact = await artifactsGate.create({
           runId: packet.runId ?? null,
           workspaceId: packet.workspaceId,

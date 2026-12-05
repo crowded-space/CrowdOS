@@ -1,29 +1,7 @@
-import { skillsGate } from "../../../skills/skills-gate.js";
+import { skillsGate } from "../../../Skills/skills-gate.js";
 import type { IContextMiddleware, MutableContextPacket, ContextBuildContext } from "../context-types.js";
 
-/**
- * §20 Skills, discovery-first.
- *
- * WHAT CHANGED AND WHY: this middleware used to push every active skill’s FULL
- * prompt layer into EVERY turn. §20 is explicit that skills "are intended to be
- * discoverable and expanded on demand rather than fully injected into every
- * context" — wholesale injection is exactly the context pollution and token
- * cost the document is trying to avoid.
- *
- * Now:
- *   * A skill with NO trigger always lands in its full form. These are the
- *     agent’s baseline specializations — the ones it is expected to apply
- *     without being asked, so gating them behind a discovery step would be a
- *     behavior regression rather than an economy.
- *   * A skill WITH a trigger is reduced to a ONE-LINE discovery entry (name +
- *     description + how to expand). Its body is only pulled in when the trigger
- *     matches the user input, or when the agent explicitly expands it via
- *     `load_skill`.
- *
- * Triggers are matched lexically against the user input — deliberately simple
- * and inspectable, consistent with the Interpreter’s "no heavy reasoning" rule
- * (§24). Trigger matching must never be the reason a run is slow or opaque.
- */
+/** §20 discovery-first skill injection: untriggered skills load full, triggered skills advertise one-line summaries. */
 export class SkillContextMiddleware implements IContextMiddleware {
   readonly name = "SkillContextMiddleware";
   readonly priority = 30;
@@ -36,10 +14,7 @@ export class SkillContextMiddleware implements IContextMiddleware {
     const alwaysOn: string[] = [];
     const deferred: string[] = [];
 
-    // ── DB-backed skills (assigned to the agent) ──────────────────
-    // Assigned skills carry no trigger model, so they keep their full form:
-    // they are an explicit grant, and silently deferring a granted skill would
-    // change agent behavior rather than save tokens.
+    // DB-backed skills (assigned to the agent, no trigger model — always loaded).
     try {
       const activeSkills = await skillsGate.getAgentSkills(agent.id);
       for (const skill of activeSkills) {
@@ -103,11 +78,7 @@ export class SkillContextMiddleware implements IContextMiddleware {
     });
   }
 
-  /**
-   * Trigger words for a skill. The §20 format has no explicit trigger field,
-   * so one is derived from the skill’s own identity (name + topic), which is
-   * stable and needs no extra authoring burden.
-   */
+  /** Derive lexical trigger words from skill identity (name + topic). */
   private triggersFor(summary: { name: string; topic?: string }): string[] {
     const words = new Set<string>();
     for (const source of [summary.name, summary.topic ?? ""]) {

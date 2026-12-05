@@ -134,7 +134,7 @@ describe("applyTransition CAS retry", () => {
   // leaves a journal row (undo possible), never an un-undoable file change.
   it("coding-runtime journals compensation before fs.writeFile in both handlers (RUN-003)", () => {
     const src = readFileSync(
-      fileURLToPath(new URL("../runtime/runtimes/coding-runtime.ts", import.meta.url)),
+      fileURLToPath(new URL("../Runtime/runtimes/coding-runtime.ts", import.meta.url)),
       "utf8"
     );
     for (const [journal, write] of [
@@ -200,7 +200,7 @@ vi.mock("./runs-gate.js", () => ({
   },
 }));
 
-vi.mock("../queue/queue-gate.js", () => ({
+vi.mock("../Queue/queue-gate.js", () => ({
   queueGate: {
     mode: () => resumeScript.mode,
     enqueueRun: resumeScript.enqueue,
@@ -210,11 +210,11 @@ vi.mock("../queue/queue-gate.js", () => ({
 // The refusal path never reaches the assembler or a runtime, and the close
 // walk goes through stateGate — stub all three seams so the executor import
 // stays on the mocked gate + pure interpreter/router.
-vi.mock("../state/state-gate.js", () => ({
+vi.mock("../State/state-gate.js", () => ({
   stateGate: { applyRunTransition: resumeScript.transition },
 }));
 
-vi.mock("../runtime/kernel/context-assembler.js", () => ({
+vi.mock("../Runtime/kernel/context-assembler.js", () => ({
   ContextAssembler: class {
     async assemble(): Promise<never> {
       throw new Error("assemble not expected in refusal test");
@@ -222,11 +222,11 @@ vi.mock("../runtime/kernel/context-assembler.js", () => ({
   },
 }));
 
-vi.mock("../runtime/runtimes/conversational-runtime.js", () => ({ ConversationalRuntime: class {} }));
-vi.mock("../runtime/runtimes/agentic-runtime.js", () => ({ AgenticRuntime: class {} }));
-vi.mock("../runtime/runtimes/swarm-runtime.js", () => ({ SwarmRuntime: class {} }));
-vi.mock("../runtime/runtimes/coding-runtime.js", () => ({ CodingRuntime: class {} }));
-vi.mock("../runtime/runtimes/research-runtime.js", () => ({ ResearchRuntime: class {} }));
+vi.mock("../Runtime/runtimes/conversational-runtime.js", () => ({ ConversationalRuntime: class {} }));
+vi.mock("../Runtime/runtimes/agentic-runtime.js", () => ({ AgenticRuntime: class {} }));
+vi.mock("../Runtime/runtimes/swarm-runtime.js", () => ({ SwarmRuntime: class {} }));
+vi.mock("../Runtime/runtimes/coding-runtime.js", () => ({ CodingRuntime: class {} }));
+vi.mock("../Runtime/runtimes/research-runtime.js", () => ({ ResearchRuntime: class {} }));
 
 describe("RUN-006 resume delivery honesty", () => {
   it("route reports delivery:failed when enqueue throws (200 kept) and the socket ack carries delivery", async () => {
@@ -295,7 +295,7 @@ describe("RUN-006 resume delivery honesty", () => {
 
 describe("RUN-026 executor stale-state refusal", () => {
   it("refuses a fetched row in a non-executable status without resume context", async () => {
-    const { RuntimeExecutor } = await import("../runtime/runtime-executor.js");
+    const { RuntimeExecutor } = await import("../Runtime/runtime-executor.js");
     const exec = new RuntimeExecutor();
 
     for (const status of ["resumable", "failed"] as const) {
@@ -330,15 +330,15 @@ const workerGuardScript = vi.hoisted(() => ({
   getSharedBroker: vi.fn(),
 }));
 
-vi.mock("../runtime/runtime-gate.js", () => ({
+vi.mock("../Runtime/runtime-gate.js", () => ({
   runtimeGate: { execute: workerGuardScript.execute },
 }));
 
-vi.mock("../agents/agent-gate.js", () => ({
+vi.mock("../Agents/agent-gate.js", () => ({
   agentGate: { getById: vi.fn(), list: vi.fn(async () => []) },
 }));
 
-vi.mock("../event-broker/event-broker-gate.js", () => ({
+vi.mock("../EventBroker/event-broker-gate.js", () => ({
   getSharedBroker: workerGuardScript.getSharedBroker,
 }));
 
@@ -353,7 +353,7 @@ function makeGuardJob(data: Record<string, unknown>) {
 
 describe("RUN-030/031 worker job-run correlation guard", () => {
   it("refuses the stale backlog job of a swept/resumed run (RUN-030)", async () => {
-    const { processRunJob } = await import("../queue/run-worker.js");
+    const { processRunJob } = await import("../Queue/run-worker.js");
     workerGuardScript.getSharedBroker.mockReturnValue({ onAny: () => "hb-1", off: () => {} });
     // The >10min backlog job (no resumeContext, attemptsMade 0) fires late:
     // - pre-resume the sweep already reaped the row to resumable (refused as
@@ -374,7 +374,7 @@ describe("RUN-030/031 worker job-run correlation guard", () => {
   });
 
   it("refuses a research child-trace job before executing it (RUN-031)", async () => {
-    const { processRunJob } = await import("../queue/run-worker.js");
+    const { processRunJob } = await import("../Queue/run-worker.js");
     workerGuardScript.getSharedBroker.mockReturnValue({ onAny: () => "hb-1", off: () => {} });
     // research-runtime enqueues child rows (runId=childId, no resumeContext)
     // as audit traces while the parent executes the search inline; the worker

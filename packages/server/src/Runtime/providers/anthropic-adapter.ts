@@ -18,6 +18,10 @@ export class AnthropicAdapter implements IProviderAdapter {
       throw new Error('[AnthropicAdapter] Missing model name. Bind the agent to a model module with an explicit model.')
     }
     const apiKey = config.apiKey || process.env.ANTHROPIC_API_KEY || ''
+    const rawEndpoint = (config.endpointUrl || '').replace(/\/+$/, '')
+    const endpointUrl = rawEndpoint
+      ? (rawEndpoint.endsWith('/messages') ? rawEndpoint : `${rawEndpoint}/v1/messages`)
+      : 'https://api.anthropic.com/v1/messages'
 
     const messages: Array<{ role: string; content: any }> = []
 
@@ -95,7 +99,7 @@ export class AnthropicAdapter implements IProviderAdapter {
       let guarded: GuardedProviderCall
       try {
         guarded = await providerFetch(
-          'https://api.anthropic.com/v1/messages',
+          endpointUrl,
           {
             method: 'POST',
             headers: {
@@ -132,54 +136,56 @@ export class AnthropicAdapter implements IProviderAdapter {
       let streamFinishReason: string = 'stop'
       let streamUsage: { inputTokens?: number; outputTokens?: number } = {}
 
+      const processLine = (line: string) => {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data: ')) return
+        const dataStr = trimmed.slice(6).trim()
+        if (!dataStr) return
+        try {
+          const json = JSON.parse(dataStr)
+          if (json.type === 'message_start' && json.message?.usage) {
+            streamUsage.inputTokens = json.message.usage.input_tokens
+            if (json.message.usage.output_tokens) streamUsage.outputTokens = json.message.usage.output_tokens
+          } else if (json.type === 'message_delta' && json.usage?.output_tokens !== undefined) {
+            streamUsage.outputTokens = json.usage.output_tokens
+          }
+          if (json.type === 'content_block_start' && json.content_block?.type === 'tool_use') {
+            toolBlockAccumulator.set(json.index, {
+              id: json.content_block.id,
+              name: json.content_block.name,
+              argsJson: ''
+            })
+          } else if (json.type === 'content_block_delta') {
+            if (json.delta?.thinking) {
+              fullThoughts += json.delta.thinking
+              onChunk({ content: json.delta.thinking, isThoughts: true })
+            } else if (json.delta?.text) {
+              fullContent += json.delta.text
+              onChunk({ content: json.delta.text, isThoughts: false })
+            } else if (json.delta?.type === 'input_json_delta') {
+              const entry = toolBlockAccumulator.get(json.index)
+              if (entry) {
+                entry.argsJson += json.delta.partial_json
+              }
+            }
+          } else if (json.type === 'message_delta') {
+            if (json.delta?.stop_reason) {
+              streamFinishReason = json.delta.stop_reason
+            }
+          }
+        } catch {
+          // ignore JSON parse errors for incomplete chunk lines
+        }
+      }
+
       for await (const chunkBytes of guarded.stream(reader)) {
         sseBuffer += decoder.decode(chunkBytes, { stream: true })
         const lines = sseBuffer.split('\n')
         sseBuffer = lines.pop() || ''
-
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed.startsWith('data: ')) continue
-          const dataStr = trimmed.slice(6).trim()
-          if (!dataStr) continue
-          try {
-            const json = JSON.parse(dataStr)
-            // Real token accounting: input on message_start, output on message_delta
-            if (json.type === 'message_start' && json.message?.usage) {
-              streamUsage.inputTokens = json.message.usage.input_tokens
-              if (json.message.usage.output_tokens) streamUsage.outputTokens = json.message.usage.output_tokens
-            } else if (json.type === 'message_delta' && json.usage?.output_tokens !== undefined) {
-              streamUsage.outputTokens = json.usage.output_tokens
-            }
-            if (json.type === 'content_block_start' && json.content_block?.type === 'tool_use') {
-              toolBlockAccumulator.set(json.index, {
-                id: json.content_block.id,
-                name: json.content_block.name,
-                argsJson: ''
-              })
-            } else if (json.type === 'content_block_delta') {
-              if (json.delta?.thinking) {
-                fullThoughts += json.delta.thinking
-                onChunk({ content: json.delta.thinking, isThoughts: true })
-              } else if (json.delta?.text) {
-                fullContent += json.delta.text
-                onChunk({ content: json.delta.text, isThoughts: false })
-              } else if (json.delta?.type === 'input_json_delta') {
-                const entry = toolBlockAccumulator.get(json.index)
-                if (entry) {
-                  entry.argsJson += json.delta.partial_json
-                }
-              }
-            } else if (json.type === 'message_delta') {
-              if (json.delta?.stop_reason) {
-                streamFinishReason = json.delta.stop_reason
-              }
-            }
-          } catch {
-            // ignore JSON parse errors for incomplete chunk lines
-          }
-        }
+        for (const line of lines) processLine(line)
       }
+      sseBuffer += decoder.decode()
+      if (sseBuffer.trim()) processLine(sseBuffer)
 
       const streamToolCalls: RawToolCall[] = []
       for (const entry of toolBlockAccumulator.values()) {
@@ -209,7 +215,7 @@ export class AnthropicAdapter implements IProviderAdapter {
     let guarded: GuardedProviderCall
     try {
       guarded = await providerFetch(
-        'https://api.anthropic.com/v1/messages',
+        endpointUrl,
         {
           method: 'POST',
           headers: {
@@ -234,11 +240,14 @@ export class AnthropicAdapter implements IProviderAdapter {
     const json = await guarded.json() as any
     
     let content = ''
+    let thoughts = ''
     const toolCalls: RawToolCall[] = []
 
     if (json.content && Array.isArray(json.content)) {
       for (const block of json.content) {
-        if (block.type === 'text') {
+        if (block.type === 'thinking' && block.thinking) {
+          thoughts += block.thinking
+        } else if (block.type === 'text') {
           content += block.text
         } else if (block.type === 'tool_use') {
           toolCalls.push({ id: block.id, name: block.name, input: block.input })
@@ -251,10 +260,11 @@ export class AnthropicAdapter implements IProviderAdapter {
     }
 
     const promptTokens: number = json.usage?.input_tokens ?? Math.ceil(request.userPrompt.length / 4)
-    const completionTokens: number = json.usage?.output_tokens ?? Math.ceil(content.length / 4)
+    const completionTokens: number = json.usage?.output_tokens ?? Math.ceil((thoughts.length + content.length) / 4)
 
     return {
       content,
+      thoughts: thoughts || undefined,
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
       usage: {
         promptTokens,

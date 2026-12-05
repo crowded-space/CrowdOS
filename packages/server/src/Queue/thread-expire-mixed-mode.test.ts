@@ -5,10 +5,10 @@ import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 
 import { isTestStoreDir, setLocalStoreDirForTests } from "../shared/core/local-file.js";
 import { env } from "../shared/config/env.js";
-import { setRegistryFilePathForTests } from "../workspace/workspace-registry.js";
-import { channelGate } from "../channels/channel-gate.js";
+import { setRegistryFilePathForTests } from "../Workspace/workspace-registry.js";
+import { channelGate } from "../Channels/channel-gate.js";
 import { maintenanceProcessor } from "./maintenance-worker.js";
-import { threadGate } from "../threads/thread-gate.js";
+import { threadGate } from "../Threads/thread-gate.js";
 
 let storeDir: string;
 const prevDatabaseUrl = env.DATABASE_URL;
@@ -85,13 +85,13 @@ describe("thread-expire mixed-mode sweep", () => {
     // the ambient handle; tier resolution and the registry-backed local-only
     // workspace stay real, and the sweep must still reach that workspace.
     expect(isTestStoreDir()).toBe(true);
-    const workspace = await import("../workspace/workspace-gate.js");
+    const workspace = await import("../Workspace/workspace-gate.js");
     const database = await import("../shared/config/database.js");
     const fanout = vi.spyOn(workspace, "forEachWorkspaceDb").mockResolvedValue(undefined);
     const ambientDb = vi.spyOn(database, "getDb").mockImplementation(() => {
       throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" });
     });
-    const threads = await import("../threads/thread-gate.js");
+    const threads = await import("../Threads/thread-gate.js");
     const sweepSpy = vi.spyOn(threads.threadGate, "archiveExpired");
     try {
       await expect(

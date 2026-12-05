@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { AgenticRuntime } from './agentic-runtime.js';
 import { ProviderRegistry } from '../providers/provider-registry.js';
-import { EventBroker } from '../../event-broker/event-broker-gate.js';
-import { toolRegistry, type ToolDefinition } from '../../tools/tools-gate.js';
+import { EventBroker } from '../../EventBroker/event-broker-gate.js';
+import { toolRegistry, type ToolDefinition } from '../../Tools/tools-gate.js';
 import { AGENT_COMPLETE } from '../agent-control-tools.js';
 import type { ContextPacket, IProviderAdapter, LLMRequest, LLMResponse } from '../types.js';
 
@@ -31,7 +31,7 @@ describe('AgenticRuntime Native Tool Calling & Lifecycle', () => {
       return;
     }
 
-    const { skillsGate } = await import('../../skills/skills-gate.js');
+    const { skillsGate } = await import('../../Skills/skills-gate.js');
     const allowedTools = await skillsGate.getResolvedToolsForAgent(existingAgent.id);
     const targetToolName = allowedTools.length > 0 ? allowedTools[0] : 'mock_weather_tool';
 
@@ -155,5 +155,59 @@ describe('AgenticRuntime Native Tool Calling & Lifecycle', () => {
     } else {
       toolRegistry.unregister(targetToolName);
     }
+  });
+
+  it('cancelled run persists zero visible messages and returns status cancelled', async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    const persistSpy = vi.fn(async () => 1);
+    const setStatusSpy = vi.fn(async () => {});
+    const emitThinkingSpy = vi.fn();
+    const fakeKernel = {
+      setAgentStatus: setStatusSpy,
+      emitThinking: emitThinkingSpy,
+      persistMessage: persistSpy,
+      callLLM: vi.fn(),
+      buildEvent: (type: string, data: Record<string, unknown>) => ({ type, data, timestamp: new Date() }),
+    } as any;
+
+    const cancelledRuntime = new AgenticRuntime({ kernel: fakeKernel });
+    const packet: ContextPacket & { _modelConfig: any } = {
+      requestId: 'req-agentic-cancel',
+      agentId: 'agent-1',
+      agentName: 'Agent',
+      authorityLevel: 1,
+      channelId: 'ch-1',
+      workspaceId: 'ws-1',
+      systemPrompt: 'sys',
+      userInput: 'hi',
+      history: [],
+      policies: {
+        maxTokenBudget: 4000,
+        maxIterations: 3,
+        allowToolCalls: true,
+        allowSpawn: false,
+        allowDelegation: false,
+        loopDetection: true,
+        streamOutput: false,
+      },
+      metadata: {
+        runtimeType: 'agentic',
+        provider: 'agentic-native-test-provider',
+        modelName: 'test-model',
+        modelModuleId: 'mod-1',
+        startedAt: new Date(),
+      },
+      abortSignal: controller.signal,
+      _modelConfig: { provider: 'agentic-native-test-provider', modelName: 'test-model' },
+    };
+
+    const result = await cancelledRuntime.execute(packet, broker);
+
+    expect(result.status).toBe('cancelled');
+    expect(result.finalResponse).toBe('');
+    expect(persistSpy).not.toHaveBeenCalled();
+    expect(setStatusSpy).toHaveBeenCalledWith(broker, 'agent-1', 'idle');
   });
 });

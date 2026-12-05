@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ConversationalRuntime } from './conversational-runtime.js';
 import { ProviderRegistry } from '../providers/provider-registry.js';
-import { EventBroker } from '../../event-broker/event-broker-gate.js';
+import { EventBroker } from '../../EventBroker/event-broker-gate.js';
 import { getDb } from '../../shared/config/database.js';
-import { getChannelMessagesPage } from '../../messages/message-gate.js';
+import { getChannelMessagesPage } from '../../Messages/message-gate.js';
 import type { ContextPacket, IProviderAdapter, LLMRequest, LLMResponse } from '../types.js';
 
 describe('E2E Agent Output & Internal Monologue Integration', () => {

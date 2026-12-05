@@ -273,4 +273,53 @@ describe("OpenAI Responses — streaming parse", () => {
     expect(result.toolCalls?.[0]?.id).toBe("call_0");
     expect(result.usage).toEqual({ promptTokens: 12, completionTokens: 34, totalTokens: 46 });
   });
+
+  it("streaming preserves call_id when present on response.output_item.added", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        body: sseStream([
+          'data: {"type":"response.output_item.added","item":{"type":"function_call","item_id":"item_1","call_id":"call_abc123","name":"read_file","arguments":"{\\"path\\":\\"a.ts\\"}"}}\n\n',
+          'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":5,"output_tokens":5,"total_tokens":10}}}\n\n',
+        ]),
+      } as unknown as Response)),
+    );
+
+    const result = await new OpenAIAdapter().call(
+      { provider: "openai", modelName: "gpt-5.2", apiKey: "k", apiEndpoint: "openai-responses" },
+      LLM_REQ,
+      () => {},
+    );
+
+    expect(result.toolCalls?.[0]?.id).toBe("call_abc123");
+    expect(result.toolCalls?.[0]?.name).toBe("read_file");
+  });
+});
+
+describe("AnthropicAdapter — endpointUrl & non-streaming thinking", () => {
+  it("resolves custom endpointUrl and collects non-streaming thinking blocks", async () => {
+    const { url, result } = await captureCall(
+      new AnthropicAdapter(),
+      {
+        provider: "anthropic",
+        modelName: "claude-sonnet-4-5",
+        apiKey: "k",
+        endpointUrl: "https://proxy.example.com/",
+      },
+      {
+        content: [
+          { type: "thinking", thinking: "step-by-step reasoning" },
+          { type: "text", text: "final answer" },
+        ],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 10, output_tokens: 20 },
+      },
+    ) as { url: string; result: { content: string; thoughts?: string } };
+
+    expect(url).toBe("https://proxy.example.com/v1/messages");
+    expect(result.thoughts).toBe("step-by-step reasoning");
+    expect(result.content).toBe("final answer");
+  });
 });

@@ -40,8 +40,8 @@ describe("TG-4 · queue worker tenant scope (SH-002, run-worker.ts)", () => {
   async function setupWorkerHarness() {
     vi.resetModules();
     const databaseModule = await import("../shared/config/database.js");
-    const brokerModule = await import("../event-broker/event-broker-gate.js");
-    const runtimeModule = await import("../runtime/runtime-gate.js");
+    const brokerModule = await import("../EventBroker/event-broker-gate.js");
+    const runtimeModule = await import("../Runtime/runtime-gate.js");
     const workerModule = await import("./run-worker.js");
 
     const socketTestDb = (databaseModule as any).__socketTestDb as {
@@ -143,5 +143,35 @@ describe("TG-4 · queue worker tenant scope (SH-002, run-worker.ts)", () => {
     expect(markers).toEqual([undefined]);
     expect(socketTestDb.boundCalls).toHaveLength(0);
     expect(socketTestDb.lastBoundDb).toBeNull();
+  });
+
+  it("resolves agent inside the workspace ALS scope before execute()", async () => {
+    const { workerModule, socketTestDb } = await setupWorkerHarness();
+    const databaseModule = await import("../shared/config/database.js");
+    const { agentGate } = await import("../Agents/agent-gate.js");
+
+    const seenMarkersAtLookup: Array<string | undefined> = [];
+    const seenWorkspaceArgs: Array<string | null | undefined> = [];
+    const origGetById = agentGate.getById;
+    vi.spyOn(agentGate, "getById").mockImplementation(async (id, db, workspaceId) => {
+      seenMarkersAtLookup.push((databaseModule.getDb() as any).__workspaceMarker);
+      seenWorkspaceArgs.push(workspaceId);
+      return origGetById(id, db, workspaceId);
+    });
+
+    const { job } = makeFakeJob({
+      channelId: "ch-a",
+      agentId: "agent-worker",
+      messageId: "msg-1",
+      userInput: "hi",
+      workspaceId: "ws-a",
+      runId: "run-1",
+    });
+
+    await workerModule.processRunJob(job as any);
+
+    expect(seenMarkersAtLookup).toEqual(["ws-a"]);
+    expect(seenWorkspaceArgs).toEqual(["ws-a"]);
+    expect((socketTestDb.boundCalls[0] as any)?.__workspaceMarker).toBe("ws-a");
   });
 });

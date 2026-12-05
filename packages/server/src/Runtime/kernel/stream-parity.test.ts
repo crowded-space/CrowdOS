@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EventBroker } from "../../event-broker/event-broker-gate.js";
+import type { EventBroker } from "../../EventBroker/event-broker-gate.js";
 import { createChunkCoalescer, resolveStreamBatchMs } from "../../shared/core/stream-coalescer.js";
 
 vi.mock("../../shared/core/agent-heartbeat.js", () => ({

@@ -5,8 +5,8 @@ vi.hoisted(() => {
   process.env.__SOCKET_FAKE_DB__ = "1";
 });
 import { ProviderRegistry } from '../providers/provider-registry.js';
-import { EventBroker } from '../../event-broker/event-broker-gate.js';
-import { toolRegistry, type ToolDefinition } from '../../tools/tools-gate.js';
+import { EventBroker } from '../../EventBroker/event-broker-gate.js';
+import { toolRegistry, type ToolDefinition } from '../../Tools/tools-gate.js';
 import { AGENT_COMPLETE } from '../agent-control-tools.js';
 import type { ContextPacket, IProviderAdapter, LLMRequest, LLMResponse, RuntimeResult } from '../types.js';
 

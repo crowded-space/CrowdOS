@@ -20,6 +20,7 @@ const PARALLEL_LANE_MAX_PRIORITY = 70;
 
 // Hot-path cache: model module configs change rarely but were re-read per request.
 const modelModuleCache = new TtlCache<ModelModuleConfig>(30_000, 200);
+const modelModuleCacheKeys = new Set<string>();
 
 import { IdentityAuthorityMiddleware } from "./middlewares/identity-authority-middleware.js";
 import { ChannelAwarenessMiddleware } from "./middlewares/channel-awareness-middleware.js";
@@ -64,8 +65,18 @@ export class ContextPipelineManager {
   }
 
   invalidateModelModuleCache(moduleId?: string): void {
-    if (moduleId) modelModuleCache.invalidatePrefix(`${dbScopeKey()}:${moduleId}:`);
-    else modelModuleCache.clear();
+    if (moduleId) {
+      const needle = `:${moduleId}:`;
+      for (const key of [...modelModuleCacheKeys]) {
+        if (key.includes(needle)) {
+          modelModuleCache.delete(key);
+          modelModuleCacheKeys.delete(key);
+        }
+      }
+    } else {
+      modelModuleCache.clear();
+      modelModuleCacheKeys.clear();
+    }
   }
 
   private sortMiddlewares(): void {
@@ -89,7 +100,7 @@ export class ContextPipelineManager {
         // C3 local-first: no module rows without a database — default config stands.
         let row: any = null;
         try {
-          const { moduleGate } = await import("../../modules/module-gate.js");
+          const { moduleGate } = await import("../../Modules/module-gate.js");
           row = await moduleGate.model.get(ctx.agent.modelModuleId, ctx.workspaceId);
         } catch {
           row = null;
@@ -117,6 +128,7 @@ export class ContextPipelineManager {
             topP: row.topP ?? 0.95,
           };
           modelModuleCache.set(moduleKey, modelConfig);
+          modelModuleCacheKeys.add(moduleKey);
         }
       }
     }

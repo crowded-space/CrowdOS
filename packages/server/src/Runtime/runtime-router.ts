@@ -1,21 +1,8 @@
-import type { AgentProfile } from '../agents/agent-gate.js'
+import type { AgentProfile } from '../Agents/agent-gate.js'
 import type { InterpreterOutput, RuntimeType } from './types.js'
 import { logMetric } from '../shared/core/structured-log.js'
 
-/**
- * §25 Router inputs.
- *
- * `preferredRuntime` is the channel's persisted runtime pin (§6). It is
- * deliberately NOT called "pinned" here: the pin is a *preference* the Router
- * resolves, not an instruction the executor must obey blindly — the difference
- * matters because a pin can name a runtime whose rollback flag is off.
- *
- * There is no `channelTags` field. It was threaded through the executor and the
- * router but no production caller ever populated it, so every branch reading it
- * was unreachable — a routing rule that can never fire is worse than no rule,
- * because it reads as a supported feature. Channel-level runtime intent is
- * expressed by `preferredRuntime` (persisted, validated, workspace-scoped).
- */
+/** §25 Router inputs (`preferredRuntime` is the channel pin, treated as a preference). */
 export interface RoutingContext {
   agent: AgentProfile
   channelName?: string
@@ -43,18 +30,7 @@ export interface RouteDecision {
   rolledBackFrom?: RuntimeType
 }
 
-/**
- * §31 tiers: which runtimes each authority level may be auto-routed to.
- *
- * This is the §25 "Authority-Aware Routing" table made executable. The rule it
- * encodes is that the relationship must not be inverted: reasoning tiers get
- * reasoning-capable runtimes, the orchestrator tier owns the swarm engine, and
- * the worker tier gets narrow execution runtimes only.
- *
- * Auto is still able to reach all five runtimes (§25) — the union across tiers
- * covers the whole set; no single tier can reach all of them, which is the
- * point of having tiers at all.
- */
+/** §31/§25 authority-aware routing table: L0–L1 reasoning, L2 swarm, L3 narrow execution. */
 const TIER_ALLOWED: ReadonlyArray<ReadonlySet<RuntimeType>> = [
   // L0 — personal assistant, whole-workspace reasoning.
   new Set<RuntimeType>(['research', 'agentic', 'conversational', 'coding']),
@@ -98,16 +74,7 @@ export class RuntimeRouter {
     return { runtime }
   }
 
-  /**
-   * Resolve a runtime and explain the decision.
-   *
-   * Precedence is fixed and each step is observable:
-   *   1. explicit runtime        — the user said so (§6 Manual).
-   *   2. librarian agent         — a fixed service identity, not a preference.
-   *   3. channel pin             — §6 Pinned, persisted per workspace.
-   *   4. interpreter intent      — §24 mode, when the tier permits it.
-   *   5. tier default            — §25 authority mapping.
-   */
+  /** Resolve runtime in precedence order: explicit -> librarian -> channel pin -> intent -> tier default. */
   decide(ctx: RoutingContext): RouteDecision {
     const explicit = ctx.explicitRuntime
     if (explicit) {

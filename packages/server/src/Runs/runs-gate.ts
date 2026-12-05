@@ -21,7 +21,7 @@ import type { CreateRunInput, RunRow, RunMeta, TransitionResult, CheckpointPatch
 import { isTerminal } from "./run-state-machine.js";
 import type { RunState, TransitionVerdict } from "./run-state-machine.js";
 import type { RunStatus, RunCheckpoint, CompensationInverseOp } from "../db/schema.js";
-import type { EventBroker } from "../event-broker/event-broker-gate.js";
+import type { EventBroker } from "../EventBroker/event-broker-gate.js";
 
 export type { CreateRunInput, RunRow, TransitionResult, CheckpointPatch, CompensationRow, RunCheckpoint, CompensationInverseOp };
 export type { RunMeta } from "./runs-repository.js";

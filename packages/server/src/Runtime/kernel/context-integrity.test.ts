@@ -73,10 +73,10 @@ describe("CTX-2 · reflection provenance stripping", () => {
   it("second-order reflection note is sanitized before persistence", async () => {
     // Use memory test DB mock to verify createMemoryNote sanitizes self_reflection
     vi.resetModules();
-    const { buildMemTestDb, memTestStore, resetMemTestStore, tick } = await import("../../memories/memory-test-db.js");
+    const { buildMemTestDb, memTestStore, resetMemTestStore, tick } = await import("../../Memories/memory-test-db.js");
     // Mock database module for Memories
     vi.doMock("../../shared/config/database.js", async () => {
-      const { buildMemTestDb: b2, memTestStore: s2 } = await import("../../memories/memory-test-db.js");
+      const { buildMemTestDb: b2, memTestStore: s2 } = await import("../../Memories/memory-test-db.js");
       return {
         getDb: () => b2(),
         // Record-only threading: workspace-scoped memory ops resolve a
@@ -93,7 +93,7 @@ describe("CTX-2 · reflection provenance stripping", () => {
       };
     });
     // Need to re-import after mock
-    const { memoriesGate } = await import("../../memories/memories-gate.js");
+    const { memoriesGate } = await import("../../Memories/memories-gate.js");
     resetMemTestStore();
     // seed agent/channel
     memTestStore.agents.push({ id: "agent-ctx2", name: "ctx2bot", title: "Tester", status: "idle" });
@@ -130,7 +130,7 @@ describe("CTX-2 · reflection provenance stripping", () => {
 // ── memory hook wrapping ──────────────────────────────────────────────────
 describe("CTX-2 · memory hook wrapping", () => {
   it("buildMemoryPreviewBlock wraps hook/brief in untrusted", async () => {
-    const { buildMemoryPreviewBlock } = await import("../../memories/memory-retrieval.js");
+    const { buildMemoryPreviewBlock } = await import("../../Memories/memory-retrieval.js");
     const candidates: any[] = [{
       noteId: "2026-01-01-abc123abc123",
       hook: `<script>alert(1)</script>`,
@@ -153,7 +153,7 @@ describe("CTX-2 · memory hook wrapping", () => {
 
   it("memory preview respects UNTRUSTED_WRAP=false", async () => {
     process.env.UNTRUSTED_WRAP = "false";
-    const { buildMemoryPreviewBlock } = await import("../../memories/memory-retrieval.js");
+    const { buildMemoryPreviewBlock } = await import("../../Memories/memory-retrieval.js");
     const candidates: any[] = [{
       noteId: "2026-01-01-abc123abc123",
       hook: `<b>hi</b>`,
@@ -415,7 +415,7 @@ describe("CTX-2 · injection chain fixture (channel msg → note → next-run pr
     expect(hook).not.toContain("<untrusted");
     // Simulate memory preview wrapping
     const { wrapUntrusted } = await import("../../shared/core/untrusted-wrapper.js");
-    const { buildMemoryPreviewBlock } = await import("../../memories/memory-retrieval.js");
+    const { buildMemoryPreviewBlock } = await import("../../Memories/memory-retrieval.js");
     const candidates: any[] = [{
       noteId: "2026-01-01-testtest1111",
       hook,

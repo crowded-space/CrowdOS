@@ -18,10 +18,10 @@ afterAll(() => {
   (env as any).DATABASE_URL = prevDatabaseUrl;
 });
 
-import { EventBroker } from "../event-broker/event-broker-gate.js";
-import { channelGate } from "../channels/channel-gate.js";
-import { messageGate } from "../messages/message-gate.js";
-import { agentRegistry } from "../agents/agent-service.js";
+import { EventBroker } from "../EventBroker/event-broker-gate.js";
+import { channelGate } from "../Channels/channel-gate.js";
+import { messageGate } from "../Messages/message-gate.js";
+import { agentRegistry } from "../Agents/agent-service.js";
 import { ProviderRegistry } from "./providers/provider-registry.js";
 import { runtimeGate } from "./runtime-gate.js";
 import type { LLMRequest, LLMResponse } from "./types.js";
@@ -48,8 +48,8 @@ describe("C3 slice 2 · local chat turn (no DATABASE_URL)", () => {
       "ws-local",
     );
     const channelId = (created as any).channel.id;
-    const { localUpsertModelModule } = await import("../modules/module-local-store.js");
-    const { localUpsertAgent } = await import("../agents/agent-local-store.js");
+    const { localUpsertModelModule } = await import("../Modules/module-local-store.js");
+    const { localUpsertAgent } = await import("../Agents/agent-local-store.js");
     const now = new Date().toISOString();
     await localUpsertModelModule(
       {

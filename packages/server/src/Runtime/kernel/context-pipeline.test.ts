@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { contextPipeline, ContextPipelineManager } from "./context-pipeline-manager.js";
-import { toolRegistry, type ToolDefinition } from "../../tools/tools-gate.js";
+import { toolRegistry, type ToolDefinition } from "../../Tools/tools-gate.js";
 import type { IContextMiddleware, MutableContextPacket, ContextBuildContext } from "./context-types.js";
 
 describe("Context Pipeline & Modular Architecture", () => {

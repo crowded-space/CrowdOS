@@ -56,7 +56,7 @@ async function fireSchedule(row: scheduleRow): Promise<void> {
   // The scheduler never speaks in its own voice.
   const content = row.message?.trim() || row.task?.trim() || `⏰ Scheduled task: ${row.id}`;
   try {
-    const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+    const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
     const { globalBroker } = await import("../shared/sockets/register-socket-server.js");
     type emitter = { emit: (t: string, p: unknown, o?: unknown) => void };
     const broker =

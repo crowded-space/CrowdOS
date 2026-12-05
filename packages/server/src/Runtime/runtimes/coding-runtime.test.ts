@@ -1,10 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import { CodingRuntime } from './coding-runtime.js';
 import { ProviderRegistry } from '../providers/provider-registry.js';
-import { EventBroker } from '../../event-broker/event-broker-gate.js';
+import { EventBroker } from '../../EventBroker/event-broker-gate.js';
 import { getDb } from '../../shared/config/database.js';
 import type { ContextPacket, IProviderAdapter, LLMRequest, LLMResponse } from '../types.js';
 
@@ -122,5 +122,93 @@ describe('CodingRuntime with Pi-Core Integration', () => {
     expect(callCount).toBe(2);
     expect(result.toolCalls?.length).toBeGreaterThanOrEqual(1);
     expect(result.finalResponse).toBe('File has been inspected and verified.');
+  });
+
+  it('edit_file handles CRLF files and preserves $& / $$ replacement literals', async () => {
+    const crlfFile = path.join(tempDir, 'crlf.ts');
+    await fs.writeFile(crlfFile, 'line1\r\nconst x = "old";\r\nline3\r\n', 'utf8');
+
+    let callCount = 0;
+    const mockProvider: IProviderAdapter = {
+      provider: 'custom-coding-crlf-test',
+      supportsStreaming: true,
+      supportsTools: true,
+      async call(_config, _req: LLMRequest, onChunk): Promise<LLMResponse> {
+        callCount++;
+        if (callCount === 1) {
+          return {
+            content: 'Editing file.',
+            toolCalls: [{
+              id: 'call_edit_1',
+              name: 'edit_file',
+              input: {
+                path: 'crlf.ts',
+                targetContent: 'line1\nconst x = "old";',
+                replacementContent: 'line1\nconst x = "$& $$1";',
+              },
+            }],
+            usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+            finishReason: 'tool_use',
+          };
+        }
+        onChunk?.({ isThoughts: false, content: 'Edited.' });
+        return {
+          content: 'Edited.',
+          usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+          finishReason: 'stop',
+        };
+      },
+    };
+    ProviderRegistry.register(mockProvider);
+
+    const { channelMountGate } = await import('../../ChannelMounts/channel-mount-gate.js');
+    const mountSpy = vi.spyOn(channelMountGate, 'effectiveRoot').mockResolvedValue({ path: tempDir } as any);
+
+    const kernel = (runtime as any).kernel;
+    vi.spyOn(kernel, 'setAgentStatus').mockResolvedValue(undefined);
+    vi.spyOn(kernel, 'emitThinking').mockImplementation(() => {});
+    vi.spyOn(kernel, 'persistMessage').mockResolvedValue(1);
+
+    try {
+      const result = await runtime.execute({
+        requestId: 'req-crlf-1',
+        agentId: 'agent-crlf',
+        agentName: 'Coder',
+        authorityLevel: 3,
+        channelId: 'ch-crlf',
+        workspaceId: 'ws-crlf',
+        systemPrompt: 'sys',
+        userInput: 'edit crlf.ts',
+        history: [],
+        policies: {
+          maxTokenBudget: 4000,
+          maxIterations: 5,
+          allowToolCalls: true,
+          allowSpawn: false,
+          allowDelegation: false,
+          loopDetection: true,
+          streamOutput: true,
+        },
+        metadata: {
+          runtimeType: 'coding',
+          provider: 'custom-coding-crlf-test',
+          modelName: 'test-code-model',
+          modelModuleId: 'mod-01',
+          startedAt: new Date(),
+        },
+        _modelConfig: {
+          provider: 'custom-coding-crlf-test',
+          modelName: 'test-code-model',
+          temperature: 0.1,
+          maxOutputTokens: 2048,
+        },
+      } as any, broker);
+
+      expect(result.status).toBe('completed');
+      const updated = await fs.readFile(crlfFile, 'utf8');
+      expect(updated).toBe('line1\r\nconst x = "$& $$1";\r\nline3\r\n');
+    } finally {
+      mountSpy.mockRestore();
+    }
   });
 });

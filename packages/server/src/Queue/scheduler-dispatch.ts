@@ -10,12 +10,12 @@
 // The dispatch itself lives in shared/core/message-dispatch.ts so an operator
 // message and a cron wake cannot drift apart.
 
-import type { EventBroker } from "../event-broker/event-broker-gate.js";
+import type { EventBroker } from "../EventBroker/event-broker-gate.js";
 import type { scheduleRow } from "./scheduler-local-store.js";
 
 async function postNotice(row: scheduleRow, broker: EventBroker, content: string): Promise<void> {
   try {
-    const { messageGate } = await import("../messages/message-gate.js");
+    const { messageGate } = await import("../Messages/message-gate.js");
     await messageGate.append(
       {
         channelId: row.channelId,
@@ -39,7 +39,7 @@ export async function dispatchScheduledRun(
   // The shared dispatch pulls the agents/channels/messages/runtime gates in.
   // It is loaded lazily so the Queue gate's own import graph stays light.
   const { dispatchChannelMessage } = await import("../shared/core/message-dispatch.js");
-  const { agentGate } = await import("../agents/agent-gate.js");
+  const { agentGate } = await import("../Agents/agent-gate.js");
 
   // An explicit target is expressed as a MENTION - the same shape as an
   // operator typing "@Name ..." - so the shared ladder treats it identically.

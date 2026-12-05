@@ -4,9 +4,9 @@ vi.hoisted(() => {
   process.env.__SOCKET_FAKE_DB__ = "1";
 });
 
-import { EventBroker } from '../event-broker/event-broker-gate.js';
-import type { StructuredToolCall } from '../messages/message-gate.js';
-import { messageGate } from '../messages/message-gate.js';
+import { EventBroker } from '../EventBroker/event-broker-gate.js';
+import type { StructuredToolCall } from '../Messages/message-gate.js';
+import { messageGate } from '../Messages/message-gate.js';
 import { RuntimeKernel } from './kernel/runtime-kernel.js';
 
 const CHANNEL_ID = 'db5-roundtrip-channel';

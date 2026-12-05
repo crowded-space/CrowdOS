@@ -1,4 +1,4 @@
-﻿import type { AgentProfile } from "../../agents/agent-gate.js";
+﻿import type { AgentProfile } from "../../Agents/agent-gate.js";
 import type { RuntimeType, ModelModuleConfig, RuntimePolicy, HistoryMessage, LLMToolDefinition } from "../types.js";
 
 export type { HistoryMessage, LLMToolDefinition };
@@ -30,7 +30,7 @@ export interface MutableContextPacket {
    * (id + domain + one line, never schemas). Populated by ToolSchemaMiddleware
    * and lifted onto the assembled ContextPacket/RuntimePacket.
    */
-  visibleCapabilities?: import("../../capabilities/capabilities-gate.js").VisibleCapability[];
+  visibleCapabilities?: import("../../Capabilities/capabilities-gate.js").VisibleCapability[];
   history: HistoryMessage[];
   userPrompt: string;
   policies: RuntimePolicy;

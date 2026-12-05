@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventStream } from "@crowdspace/pi-core";
-import type { EventBroker } from "../../event-broker/event-broker-gate.js";
+import type { EventBroker } from "../../EventBroker/event-broker-gate.js";
 import { PiEventBridge } from "./pi-event-bridge.js";
 
 interface StreamEmission {

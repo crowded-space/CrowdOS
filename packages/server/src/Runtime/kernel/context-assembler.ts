@@ -1,5 +1,5 @@
 ﻿import { randomUUID } from "node:crypto";
-import type { AgentProfile } from "../../agents/agent-gate.js";
+import type { AgentProfile } from "../../Agents/agent-gate.js";
 import type {
   ContextPacket,
   InterpreterOutput,
@@ -52,7 +52,7 @@ export class ContextAssembler {
     options: AssembleOptions
   ): Promise<ContextPacket & { _modelConfig: ModelModuleConfig }> {
     const { agent, channelId, workspaceId, userInput, runtimeType, modelConfig, policyOverrides, abortSignal, runId, interpreterOutput, operatorContext } = options;
-    const obsMod: typeof import("../../observability/observability-gate.js") | null = await import("../../observability/observability-gate.js").catch(() => null);
+    const obsMod: typeof import("../../Observability/observability-gate.js") | null = await import("../../Observability/observability-gate.js").catch(() => null);
     const tracing = obsMod?.observabilityGate ?? null;
     const span = tracing ? tracing.startSpan("assemble", { runId: runId ?? null, channelId, agentId: agent.id, attributes: { runtimeType } }) : null;
     try {

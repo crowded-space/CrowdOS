@@ -1,25 +1,11 @@
-import { skillsGate } from "../../../skills/skills-gate.js";
-import { toolsGate } from "../../../tools/tools-gate.js";
+import { skillsGate } from "../../../Skills/skills-gate.js";
+import { toolsGate } from "../../../Tools/tools-gate.js";
 import { agentCompleteTool } from "../../agent-control-tools.js";
 import type { IContextMiddleware, MutableContextPacket, ContextBuildContext } from "../context-types.js";
 
 /**
- * Tools whose schemas are NOT injected on every turn (§21 deferral).
- *
- * Selection rule: a tool is deferred when its schema is BULKY and its relevance
- * is TASK-SPECIFIC. The reflex set below is the opposite — small, and needed to
- * operate or to expand anything else.
- *
- * The reflex set is deliberately complete for the EXPANSION path:
- * `open_detail` and `load_skill` must always be present, or the agent could
- * never load what was deferred and deferral would silently hide capability.
- * Context control (`lock_in`/`lock_out`) and memory tools stay reflex because
- * they are tiny and apply to nearly every turn.
- *
- * INVARIANT (pinned by test): every id in this set must be reachable through
- * `open_detail` — either named by a capability descriptor in the catalog, or
- * reachable by id via the `tool_id` escape hatch. A deferred tool with no
- * descriptor and no escape hatch would be invisible AND unreachable.
+ * Tools deferred from per-turn injection (§21).
+ * INVARIANT: every id here must remain reachable via `open_detail`.
  */
 export const DEFERRED_TOOL_IDS: ReadonlySet<string> = new Set<string>([
   // ── Workspace ─── filesystem.read / filesystem.write / artifact.create ───
@@ -48,19 +34,12 @@ export class ToolSchemaMiddleware implements IContextMiddleware {
 
     const requiresTools = ["agentic", "coding", "research", "swarm"].includes(runtimeType);
 
-    // Universal context tools for tool-capable runtimes (agentic/coding/research/swarm).
-    // open_detail / load_skill are the §21/§20 expansion verbs: without them
-    // discovery would be a dead end, since the agent could never pull in what it
-    // was told about.
-    // SK-008: derive from the shared constant so the subset cannot drift.
-    const { UNIVERSAL_TOOL_IDS } = await import("../../../tools/tools-gate.js");
+    // Universal context tools for tool-capable runtimes (derived from shared constant).
+    const { UNIVERSAL_TOOL_IDS } = await import("../../../Tools/tools-gate.js");
     const universalContextToolIds = (UNIVERSAL_TOOL_IDS as string[]).filter((id) => ["lock_in", "lock_out", "open_detail", "load_skill"].includes(id));
 
     if (!requiresTools) {
-      // Pure conversational/observer: no tools (keep Chat pure 0-1 for hot-reload fidelity).
-      // visibleCapabilities is still SET (empty) rather than left undefined: §26
-      // lists it as a contract field, so consumers must be able to read it
-      // unconditionally instead of defending against absence.
+      // §26: set empty array (not undefined) so contract consumers can read unconditionally.
       packet.tools = [];
       packet.visibleCapabilities = [];
       return;
@@ -76,19 +55,7 @@ export class ToolSchemaMiddleware implements IContextMiddleware {
     }
     const compiledTools: any[] = [];
 
-    // §21: split the authorized set into REFLEX tools (injected every turn) and
-    // DEFERRED tools (reachable only after an explicit expansion).
-    //
-    // Why: injecting every authorized schema on every turn is exactly the
-    // "token usage, context pollution, and tool confusion" §21 exists to remove.
-    // The reflex set is the small, cheap, always-relevant core an agent needs to
-    // operate and to EXPAND anything else; the rest is advertised as one-line
-    // capability summaries and disclosed on demand.
-    //
-    // Safety property: deferral never makes a tool unreachable. Every deferred
-    // tool is either named by a capability descriptor (expandable via
-    // open_detail) or reachable by id (open_detail’s tool_id escape hatch). A
-    // test pins that invariant against the live registry.
+    // §21: split authorized tools into reflex (injected) and deferred (advertised as summaries).
     const deferred: string[] = [];
     for (const toolId of allowedToolIds) {
       const tool = toolsGate.get(toolId);
@@ -130,7 +97,7 @@ export class ToolSchemaMiddleware implements IContextMiddleware {
     // leave ToolSchemaMiddleware uninitialized at ContextPipelineManager
     // construction. Same pattern the agentic runtime uses for runs-gate.
     try {
-      const { capabilitiesGate } = await import("../../../capabilities/capabilities-gate.js");
+      const { capabilitiesGate } = await import("../../../Capabilities/capabilities-gate.js");
       packet.visibleCapabilities = await capabilitiesGate.visibleFor(agent.id, workspaceId ?? null);
     } catch {
       packet.visibleCapabilities = [];

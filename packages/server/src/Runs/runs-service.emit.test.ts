@@ -20,7 +20,7 @@ const h = vi.hoisted(() => ({
   throwOnEmit: true,
 }));
 
-vi.mock("../event-broker/event-broker-gate.js", async (importOriginal) => {
+vi.mock("../EventBroker/event-broker-gate.js", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   const broker = {
     emit: (type: string, payload: Record<string, unknown>, opts?: { channelId?: string }) => {
@@ -61,7 +61,7 @@ vi.mock("./runs-repository.js", () => {
 
 import { resumeRun } from "./runs-service.js";
 // Public surface of the repair leg; still a thin delegate after the extraction.
-import { flushPendingStatusEvents, resetPendingStatusEventsForTests } from "../state/state-gate.js";
+import { flushPendingStatusEvents, resetPendingStatusEventsForTests } from "../State/state-gate.js";
 
 beforeEach(() => {
   h.delivered.length = 0;

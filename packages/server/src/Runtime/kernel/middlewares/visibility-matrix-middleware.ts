@@ -1,4 +1,4 @@
-﻿import { messageGate } from "../../../messages/message-gate.js";
+﻿import { messageGate } from "../../../Messages/message-gate.js";
 import { agentLockStore } from "../../../shared/core/agent-lock-store.js";
 import { wrapUntrusted } from "../../../shared/core/untrusted-wrapper.js";
 import { userDisplayTag } from "./operator-tag.js";

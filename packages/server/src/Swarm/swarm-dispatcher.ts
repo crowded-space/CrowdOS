@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { ContextPacket } from "../runtime/types.js";
-import type { EventBroker } from "../event-broker/event-broker-gate.js";
+import type { ContextPacket } from "../Runtime/types.js";
+import type { EventBroker } from "../EventBroker/event-broker-gate.js";
 import { updateSwarmTaskStatus } from "./swarm-repository.js";
 import type { SwarmPlan, SwarmPlanTask, SwarmWorkerResult } from "./swarm-types.js";
 import { delegate as delegateDelegation, completeDelegation as completeDelegationGate, DelegationRejectedError } from "./delegation-service.js";

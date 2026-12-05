@@ -1,5 +1,5 @@
-import type { ContextPacket } from "../runtime/types.js";
-import type { EventBroker } from "../event-broker/event-broker-gate.js";
+import type { ContextPacket } from "../Runtime/types.js";
+import type { EventBroker } from "../EventBroker/event-broker-gate.js";
 import type { SwarmPlan, SwarmPlanTask } from "./swarm-types.js";
 
 export interface PlanResult {
@@ -153,6 +153,13 @@ export async function generateSwarmPlan(
     ...packet,
     systemPrompt: `${packet.systemPrompt}\n\n${prompt}`,
     userInput: packet.userInput,
+    tools: [],
+    memoryPreviewBlock: undefined,
+    policies: {
+      ...packet.policies,
+      allowToolCalls: false,
+      streamOutput: false,
+    },
   };
   try {
     const response = await kernel.callLLM(planPacket, broker as any);

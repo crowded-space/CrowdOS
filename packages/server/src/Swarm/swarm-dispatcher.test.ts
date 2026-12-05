@@ -2,9 +2,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { swarmGate } from './swarm-gate.js';
 import { swarmLeases } from './swarm-dispatcher.js';
 import { resetSwarmForTests } from './swarm-repository.js';
-import { EventBroker } from '../event-broker/event-broker-gate.js';
+import { EventBroker } from '../EventBroker/event-broker-gate.js';
 import * as heartbeat from '../shared/core/agent-heartbeat.js';
-import type { ContextPacket } from '../runtime/types.js';
+import type { ContextPacket } from '../Runtime/types.js';
 
 describe('swarmDispatcher DAG respects dependsOn', () => {
   let broker: EventBroker;

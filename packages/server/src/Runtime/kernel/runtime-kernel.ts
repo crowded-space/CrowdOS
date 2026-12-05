@@ -1,8 +1,8 @@
 import { performance } from 'node:perf_hooks'
-import { messageGate } from '../../messages/message-gate.js'
-import { agentGate } from '../../agents/agent-gate.js'
-import type { EventBroker } from '../../event-broker/event-broker-gate.js'
-import type { StructuredToolCall } from '../../messages/message-gate.js'
+import { messageGate } from '../../Messages/message-gate.js'
+import { agentGate } from '../../Agents/agent-gate.js'
+import type { EventBroker } from '../../EventBroker/event-broker-gate.js'
+import type { StructuredToolCall } from '../../Messages/message-gate.js'
 import type { RuntimeStatus } from '../../types/runtime.types.js'
 import type {
   ContextPacket,
@@ -16,11 +16,7 @@ import { logMetric } from '../../shared/core/structured-log.js'
 import { recordTiming } from '../../shared/core/perf-metrics.js'
 import { createChunkCoalescer, resolveStreamBatchMs, type ChunkCoalescer } from '../../shared/core/stream-coalescer.js'
 
-/**
- * Stream chunk batching (P1 — stream batching): coalesce per-token socket
- * emissions into ~50ms flushes instead of one event per token. Configurable
- * via STREAM_BATCH_MS (0 disables batching and restores per-token emission).
- */
+/** Coalesce per-token stream emissions (STREAM_BATCH_MS=0 disables). */
 const STREAM_BATCH_MS = resolveStreamBatchMs(process.env.STREAM_BATCH_MS)
 
 interface StreamBufferEntry {
@@ -32,17 +28,7 @@ interface StreamBufferEntry {
 }
 
 export interface RuntimeKernelOptions {
-  /**
-   * When false, `persistMessage` becomes a no-op (returns 0) while every live
-   * event still flows. This is how a swarm worker runs a full agentic loop
-   * WITHOUT writing its intermediate monologue, tool results and final answer
-   * into the channel: the worker's output belongs to the aggregation, not to
-   * the conversation. Without it, an N-task swarm would append O(N × iterations)
-   * messages to the channel and bury the orchestrator's report.
-   *
-   * Defaults to true — quiet mode is opt-in and must never leak into the
-   * ordinary chat path.
-   */
+  /** When false, `persistMessage` becomes a no-op (quiet mode for swarm workers). Defaults to true. */
   persistMessages?: boolean
 }
 
@@ -65,7 +51,7 @@ export class RuntimeKernel {
   ): Promise<LLMResponse> {
     const start = performance.now()
     // SCL-3: OTel span for llm stage keyed by runId (via observabilityGate)
-    const obsMod: typeof import("../../observability/observability-gate.js") | null = await import("../../observability/observability-gate.js").catch(() => null);
+    const obsMod: typeof import("../../Observability/observability-gate.js") | null = await import("../../Observability/observability-gate.js").catch(() => null);
     const tracing = obsMod?.observabilityGate ?? null;
     const runId = (packet as unknown as { runId?: string | null }).runId ?? null;
     const span = tracing ? tracing.startSpan("llm", { runId, channelId: packet.channelId, agentId: packet.agentId, attributes: { provider: packet.metadata.provider, model: packet.metadata.modelName } }) : null;
@@ -180,15 +166,12 @@ export class RuntimeKernel {
     toolCalls?: StructuredToolCall[] | undefined,
     workspaceId?: string | null | undefined
   ): Promise<number> {
-    // Quiet mode (swarm workers): the run still happens and still emits live
-    // events, but its transcript is not committed to the channel. Returning 0
-    // is the honest "no sequence allocated" answer — callers that checkpoint on
-    // this value (agentic tool loop) simply skip the checkpoint.
+    // Quiet mode (swarm workers): skip DB persistence and return 0 so callers skip checkpointing.
     if (!this.persistMessages) return 0
 
     const start = performance.now()
     const runId = (metadata as Record<string, unknown> | undefined)?.runId as string | undefined ?? null
-    const obsMod: typeof import("../../observability/observability-gate.js") | null = await import("../../observability/observability-gate.js").catch(() => null);
+    const obsMod: typeof import("../../Observability/observability-gate.js") | null = await import("../../Observability/observability-gate.js").catch(() => null);
     const tracing = obsMod?.observabilityGate ?? null;
     const span = tracing ? tracing.startSpan("persist", { runId, channelId, agentId, attributes: { op: "persist.message" } }) : null;
 

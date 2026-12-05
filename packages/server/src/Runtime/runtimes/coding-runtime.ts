@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { ContextPacket, RuntimeResult, LLMRequest, ModelModuleConfig } from '../types.js';
-import type { EventBroker } from '../../event-broker/event-broker-gate.js';
+import type { EventBroker } from '../../EventBroker/event-broker-gate.js';
 import { BaseRuntime } from './base-runtime.js';
 import { ProviderRegistry } from '../providers/provider-registry.js';
 import { AgentSession, type PiModelAdapter, type PiMessage, type PiToolSchema } from '@crowdspace/pi-core';
@@ -18,14 +18,14 @@ function sha256Hex(content: string): string {
 // Dynamic import keeps the Runtime → ChannelMounts gate edge lazy (no module cycle).
 async function resolveRuntimeRoot(packet: { channelId?: string; workspaceId?: string }): Promise<string> {
   try {
-    const { channelMountGate } = await import('../../channel-mounts/channel-mount-gate.js');
+    const { channelMountGate } = await import('../../ChannelMounts/channel-mount-gate.js');
     const root = await channelMountGate.effectiveRoot({
       channelId: packet?.channelId ?? null,
       workspaceId: packet?.workspaceId ?? null,
     });
     return root.path;
   } catch {
-    const { Guard } = await import('../../tools/tools-gate.js');
+    const { Guard } = await import('../../Tools/tools-gate.js');
     return Guard.getWorkspaceDir(packet?.workspaceId);
   }
 }
@@ -63,10 +63,6 @@ async function buildPatch(filePath: string, before: string, after: string): Prom
     }
   } catch {}
   return generateNaivePatch(filePath, before, after);
-}
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 export class CodingRuntime extends BaseRuntime {
@@ -224,7 +220,7 @@ export class CodingRuntime extends BaseRuntime {
               }
               let resolved: string;
               try {
-                const { Guard } = await import('../../tools/tools-gate.js');
+                const { Guard } = await import('../../Tools/tools-gate.js');
                 resolved = await Guard.validatePath(targetPath, await resolveRuntimeRoot(packet));
               } catch (e: any) {
                 return { success: false, output: '', error: e?.message || String(e) };
@@ -238,7 +234,7 @@ export class CodingRuntime extends BaseRuntime {
               // failure warns loudly instead of vanishing into bare catch.
               if (packet.runId) {
                 try {
-                  const { runsGate } = await import('../../runs/runs-gate.js');
+                  const { runsGate } = await import('../../Runs/runs-gate.js');
                   const inverse = runsGate.buildCompensationInverse({ existed, priorContent: beforeContent, path: targetPath });
                   await runsGate.addCompensation(packet.runId as string, { toolName: 'write_file', targetPath, inverseOp: inverse });
                 } catch (jerr: any) {
@@ -256,7 +252,7 @@ export class CodingRuntime extends BaseRuntime {
               try { patch = await buildPatch(targetPath, beforeContent ?? '', content); } catch { patch = generateNaivePatch(targetPath, beforeContent ?? '', content); }
               if (packet.runId) {
                 try {
-                  const { artifactsGate } = await import('../../artifacts/artifacts-gate.js');
+                  const { artifactsGate } = await import('../../Artifacts/artifacts-gate.js');
                   const artifact = await artifactsGate.create({
                     runId: packet.runId as string,
                     workspaceId: packet.workspaceId,
@@ -307,9 +303,15 @@ export class CodingRuntime extends BaseRuntime {
               if (typeof targetPath !== 'string' || typeof targetContent !== 'string' || typeof replacementContent !== 'string') {
                 return { success: false, output: '', error: 'edit_file requires path, targetContent, replacementContent' };
               }
+              if (!targetContent) {
+                return { success: false, output: '', error: 'edit_file requires non-empty targetContent' };
+              }
+              if (startLine && endLine && endLine < startLine) {
+                return { success: false, output: '', error: `Invalid line range: endLine (${endLine}) < startLine (${startLine})` };
+              }
               let resolved: string;
               try {
-                const { Guard } = await import('../../tools/tools-gate.js');
+                const { Guard } = await import('../../Tools/tools-gate.js');
                 resolved = await Guard.validatePath(targetPath, await resolveRuntimeRoot(packet));
               } catch (e: any) {
                 return { success: false, output: '', error: e?.message || String(e) };
@@ -332,28 +334,46 @@ export class CodingRuntime extends BaseRuntime {
                 contentToSearch = lines.slice(start, end).join('\n');
                 suffix = (end < lines.length ? '\n' : '') + lines.slice(end).join('\n');
               }
-              const occurrences = (contentToSearch.match(new RegExp(escapeRegExp(targetContent), 'g')) || []).length;
-              if (occurrences === 0) {
+              const occurrences = contentToSearch.split(targetContent).length - 1;
+              let modifiedSlice: string;
+              let replacedCount = occurrences;
+              if (occurrences >= 1) {
+                if (occurrences > 1 && !allowMultiple) {
+                  return { success: false, output: '', error: `Target content found ${occurrences} times in ${targetPath}. Specify startLine/endLine or set allowMultiple: true to disambiguate.` };
+                }
+                if (allowMultiple) {
+                  modifiedSlice = contentToSearch.split(targetContent).join(replacementContent);
+                } else {
+                  const idx = contentToSearch.indexOf(targetContent);
+                  modifiedSlice = contentToSearch.slice(0, idx) + replacementContent + contentToSearch.slice(idx + targetContent.length);
+                }
+              } else {
                 const normalizedSearch = contentToSearch.replace(/\r\n/g, '\n');
                 const normalizedTarget = targetContent.replace(/\r\n/g, '\n');
-                if (!normalizedSearch.includes(normalizedTarget)) {
+                const normalizedReplacement = replacementContent.replace(/\r\n/g, '\n');
+                const normOccurrences = normalizedSearch.split(normalizedTarget).length - 1;
+                if (normOccurrences === 0) {
                   return { success: false, output: '', error: `Target content not found in ${targetPath}${startLine ? ` (within lines ${startLine}-${endLine})` : ''}. Ensure whitespace and line numbers match exactly.` };
                 }
-              }
-              if (occurrences > 1 && !allowMultiple) {
-                return { success: false, output: '', error: `Target content found ${occurrences} times in ${targetPath}. Specify startLine/endLine or set allowMultiple: true to disambiguate.` };
-              }
-              let modifiedSlice: string;
-              if (allowMultiple) {
-                modifiedSlice = contentToSearch.split(targetContent).join(replacementContent);
-              } else {
-                modifiedSlice = contentToSearch.replace(targetContent, replacementContent);
+                if (normOccurrences > 1 && !allowMultiple) {
+                  return { success: false, output: '', error: `Target content found ${normOccurrences} times in ${targetPath}. Specify startLine/endLine or set allowMultiple: true to disambiguate.` };
+                }
+                replacedCount = normOccurrences;
+                if (allowMultiple) {
+                  modifiedSlice = normalizedSearch.split(normalizedTarget).join(normalizedReplacement);
+                } else {
+                  const idx = normalizedSearch.indexOf(normalizedTarget);
+                  modifiedSlice = normalizedSearch.slice(0, idx) + normalizedReplacement + normalizedSearch.slice(idx + normalizedTarget.length);
+                }
+                if (contentToSearch.includes('\r\n')) {
+                  modifiedSlice = modifiedSlice.replace(/\n/g, '\r\n');
+                }
               }
               const finalContent = prefix + modifiedSlice + suffix;
               // RUN-003 (edit path): journal before mutating, warn on failure.
               if (packet.runId) {
                 try {
-                  const { runsGate } = await import('../../runs/runs-gate.js');
+                  const { runsGate } = await import('../../Runs/runs-gate.js');
                   const inverse = runsGate.buildCompensationInverse({ existed: true, priorContent: originalContent, path: targetPath });
                   await runsGate.addCompensation(packet.runId as string, { toolName: 'edit_file', targetPath, inverseOp: inverse });
                 } catch (jerr: any) {
@@ -371,7 +391,7 @@ export class CodingRuntime extends BaseRuntime {
               try { diffText = await buildPatch(targetPath, originalContent, finalContent); } catch { diffText = generateNaivePatch(targetPath, originalContent, finalContent); }
               if (packet.runId) {
                 try {
-                  const { artifactsGate } = await import('../../artifacts/artifacts-gate.js');
+                  const { artifactsGate } = await import('../../Artifacts/artifacts-gate.js');
                   const artifact = await artifactsGate.create({
                     runId: packet.runId as string,
                     workspaceId: packet.workspaceId,
@@ -394,7 +414,7 @@ export class CodingRuntime extends BaseRuntime {
                   producedArtifacts.push({ id: 'unpersisted', type: 'diff', persisted: false });
                 }
               }
-              return { success: true, output: diffText || `Edited ${targetPath}: ${occurrences || 1} occurrence(s) replaced` };
+              return { success: true, output: diffText || `Edited ${targetPath}: ${replacedCount || 1} occurrence(s) replaced` };
             },
           };
         }
@@ -448,6 +468,23 @@ export class CodingRuntime extends BaseRuntime {
 
       const { finalContent, finalThoughts, usage } = await bridge.waitForCompletion();
 
+      if (packet.abortSignal?.aborted) {
+        try {
+          await this.kernel.setAgentStatus(broker, packet.agentId, 'idle');
+        } catch {}
+        return {
+          requestId: packet.requestId,
+          agentId: packet.agentId,
+          channelId: packet.channelId,
+          finalResponse: '',
+          toolCalls: bridge.toolCallRecords,
+          artifacts: producedArtifacts,
+          runtimeEvents: bridge.runtimeEvents,
+          usage,
+          status: 'cancelled',
+        };
+      }
+
       // Persist thoughts if present
       if (finalThoughts) {
         await this.kernel.persistMessage(
@@ -463,19 +500,21 @@ export class CodingRuntime extends BaseRuntime {
           packet.workspaceId
         );
 
-        // Auto-write monologue reflection memory note — off the hot path (HQ3)
-        const { hook, brief: cleanBrief } = this.summarizeThoughts(finalThoughts)
-        this.writeReflectionNoteAsync({
-          agentId: packet.agentId,
-          channelId: packet.channelId,
-          workspaceId: packet.workspaceId,
-          importanceScore: 0.7,
-          hook,
-          brief: cleanBrief,
-          observed: `Coding execution completed for task: "${packet.userInput.slice(0, 100)}"`,
-          interpreted: finalThoughts.trim(),
-          futureRelevance: 'Retain code modifications and architecture context for future implementation sessions.',
-        })
+        if (!this.stateless && packet.authorityLevel !== 3) {
+          const { hook, brief: cleanBrief } = this.summarizeThoughts(finalThoughts)
+          this.writeReflectionNoteAsync({
+            agentId: packet.agentId,
+            channelId: packet.channelId,
+            workspaceId: packet.workspaceId,
+            authorityLevel: packet.authorityLevel,
+            importanceScore: 0.7,
+            hook,
+            brief: cleanBrief,
+            observed: `Coding execution completed for task: "${packet.userInput.slice(0, 100)}"`,
+            interpreted: finalThoughts.trim(),
+            futureRelevance: 'Retain code modifications and architecture context for future implementation sessions.',
+          })
+        }
       }
 
       // Persist final user-facing response message in DB
@@ -509,7 +548,9 @@ export class CodingRuntime extends BaseRuntime {
       };
     } catch (err) {
       console.error('[CodingRuntime] Execution Error:', err);
-      await this.kernel.setAgentStatus(broker, packet.agentId, 'idle');
+      try {
+        await this.kernel.setAgentStatus(broker, packet.agentId, 'idle');
+      } catch {}
       return await this.buildFailedResult(packet, err, broker, totalUsage);
     }
   }

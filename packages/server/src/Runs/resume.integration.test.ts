@@ -112,7 +112,7 @@ describe.skipIf(!probe.ok)("RES-1 resume + checkpoint + compensation integration
     await probe.sql!.unsafe(`update runs set updated_at = now() - interval '10 minutes' where id = '${run!.id}'`);
     // import sweeper
     const { sweepOrphanedRuns } = await import("./orphan-sweep.js");
-    const { EventBroker } = await import("../event-broker/event-broker-gate.js");
+    const { EventBroker } = await import("../EventBroker/event-broker-gate.js");
     const broker = new EventBroker();
     const swept = await sweepOrphanedRuns(broker);
     expect(swept).toBeGreaterThanOrEqual(1);
@@ -141,7 +141,7 @@ describe.skipIf(!probe.ok)("RES-1 resume + checkpoint + compensation integration
 
   it("sweeps non-heartbeating created/queued only past the pending threshold", async () => {
     const { sweepOrphanedRuns } = await import("./orphan-sweep.js");
-    const { EventBroker } = await import("../event-broker/event-broker-gate.js");
+    const { EventBroker } = await import("../EventBroker/event-broker-gate.js");
     const broker = new EventBroker();
 
     // created never heartbeats: past 10x ORPHAN_AFTER_MS it is a zombie, reaped.

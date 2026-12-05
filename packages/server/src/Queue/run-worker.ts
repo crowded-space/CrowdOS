@@ -74,9 +74,9 @@ export async function processRunJob(job: Job<RunJobData>): Promise<unknown> {
   }
 
   const [{ runtimeGate }, { agentGate }, { getSharedBroker }] = await Promise.all([
-    import("../runtime/runtime-gate.js"),
-    import("../agents/agent-gate.js"),
-    import("../event-broker/event-broker-gate.js"),
+    import("../Runtime/runtime-gate.js"),
+    import("../Agents/agent-gate.js"),
+    import("../EventBroker/event-broker-gate.js"),
   ]);
   // ponytail: single shared instance (worker boot sets worker-local); no orphan fallback.
   const broker = (getSharedBroker as () => { onAny: (cb: (event: any) => void) => string; off: (id: string) => void } | null)?.();
@@ -137,7 +137,7 @@ export async function processRunJob(job: Job<RunJobData>): Promise<unknown> {
     // runs-disabled / record-less deployments execute run-less by design.
     if (runId && !resumeContext) {
       try {
-        const { runsGate } = await import("../runs/runs-gate.js");
+        const { runsGate } = await import("../Runs/runs-gate.js");
         const row = await runsGate.getById(runId as string, effectiveWorkspaceId);
         if (row) {
           const refusal = refuseNonResumeJob(
@@ -156,29 +156,40 @@ export async function processRunJob(job: Job<RunJobData>): Promise<unknown> {
       }
     }
 
-    let agent: unknown = null;
+    let db: any = null;
+    let runWithDb: ((db: any, fn: () => Promise<unknown>) => Promise<unknown>) | null = null;
     try {
-      if (typeof (agentGate as unknown as Record<string, unknown>).getById === "function") {
-        agent = await (agentGate as unknown as { getById: (id: string) => Promise<unknown> }).getById(agentId);
-      }
+      const dbMod = await import("../shared/config/database.js");
+      runWithDb = dbMod.runWithDb;
+      db = await dbMod.dbForWorkspace(effectiveWorkspaceId).catch(() => null);
     } catch {}
-    if (!agent) {
+
+    const withWorkspaceDb = <T>(fn: () => Promise<T>): Promise<T> =>
+      db && runWithDb ? (runWithDb(db, fn) as Promise<T>) : fn();
+
+    let agent: unknown = null;
+    await withWorkspaceDb(async () => {
       try {
-        const list = await (agentGate as unknown as { list: () => Promise<unknown[]> }).list();
-        agent = (list as Array<{ id: string }>).find((a) => a.id === agentId) ?? null;
+        if (typeof (agentGate as unknown as Record<string, unknown>).getById === "function") {
+          agent = await (agentGate as unknown as {
+            getById: (id: string, db?: unknown, workspaceId?: string) => Promise<unknown>;
+          }).getById(agentId, undefined, effectiveWorkspaceId);
+        }
       } catch {}
-    }
+      if (!agent) {
+        try {
+          const list = await (agentGate as unknown as {
+            list: (filters?: { workspaceId?: string }) => Promise<unknown[]>;
+          }).list({ workspaceId: effectiveWorkspaceId });
+          agent = (list as Array<{ id: string }>).find((a) => a.id === agentId) ?? null;
+        } catch {}
+      }
+    });
     if (!agent) {
       throw new Error(`Agent not found: ${agentId}`);
     }
 
-    // SH-002 (XD-016 worker leg): bullmq runs must execute inside the
-    // workspace's ALS handle, or bare getDb() writes inside the runtime
-    // (artifacts, run transitions) resolve the ambient pool — lost or
-    // cross-tenant rows in split-DB deployments. Same fallback semantics as
-    // executeRunScoped (register-socket-server.ts:327-341): a local-only or
-    // unknown workspace degrades to the unscoped path. Only the resolver is
-    // caught — a failing run must reject once so BullMQ retries stay intact.
+    // SH-002 (XD-016 worker leg): execute inside workspace ALS handle when DB resolves.
     const execute = (runtimeGate as unknown as { execute: (req: unknown) => Promise<unknown> }).execute;
     const runRequest = {
       agent,
@@ -193,13 +204,7 @@ export async function processRunJob(job: Job<RunJobData>): Promise<unknown> {
       resumeContext: resumeContext as unknown as null,
       operatorContext,
     };
-    let scopedExecute: ((req: unknown) => Promise<unknown>) | null = null;
-    try {
-      const { runWithDb, dbForWorkspace } = await import("../shared/config/database.js");
-      const db = await dbForWorkspace(effectiveWorkspaceId).catch(() => null);
-      if (db) scopedExecute = (req) => runWithDb(db, () => execute(req));
-    } catch {}
-    const result = await (scopedExecute ?? execute)(runRequest);
+    const result = await withWorkspaceDb(() => execute(runRequest));
 
     return result;
   } finally {

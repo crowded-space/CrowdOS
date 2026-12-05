@@ -1,19 +1,4 @@
-// ─── Scheduler local store (A1 · local file tier) ─────────────────────
-// File truth for scheduled tasks in the local tier (QUEUE_MODE=inline, no
-// BullMQ). A schedule is written here BEFORE it is armed, so an armed timer
-// that dies with the process is still known to the next boot:
-//
-//   <workspaceFolder>/vfs/.crowdos/scheduler/scheduled_tasks.json
-//
-// The row carries the next fire time so the boot re-arm can recalibrate
-// against the wall clock (A2). This store owns that calculation: the Tools
-// domain states the intent (cron OR delay), the Queue domain decides when
-// it next runs.
-//
-// ponytail: one JSON array per workspace rewritten under the shared per-file
-// lock; local mode is single-process (shared/core/local-file.ts). Read-then-
-// mutate in the update paths is not atomic across the two calls — the
-// scheduler is the only writer, so the window is closed in practice.
+// Scheduler local store: file truth for QUEUE_MODE=inline under vfs/.crowdos/scheduler/scheduled_tasks.json.
 
 import {
   candidateWorkspaceScopes,
@@ -31,13 +16,7 @@ export type scheduleRow = {
   task: string;
   message: string | null;
   targetAgentId: string | null;
-  /**
-   * Who wrote the wake message. An agent that schedules its own next wake
-   * records itself here, so the wake is delivered in ITS words and carries its
-   * sender id - the message is the agent's, not the scheduler's. Null for a
-   * task created by the operator (the watchdog): the wake is then a system
-   * message.
-   */
+  /** Agent id for self-scheduled wakes; null for operator watchdog tasks. */
   authorAgentId: string | null;
   cron: string | null;
   nextRun: string | null;
@@ -64,13 +43,7 @@ export type scheduleInput = {
 /** setTimeout overflows past 2^31-1 ms (~24.8d) and fires in 1ms. */
 const MAX_TIMER_MS = 2_147_483_647;
 
-// Next occurrence of a cron, strictly after `from`.
-//
-// Two forms are understood, and they are the two the inline scheduler
-// accepts: an every-N-minutes expression (N 1..60) and an every-N-hours
-// expression - minute M, hour step H, H 1..24 - written "M step-H * * *".
-// Any other expression returns null: that schedule is not tracked locally
-// (BullMQ owns it in bullmq mode, and the inline path rejects it outright).
+// Next cron occurrence strictly after `from` (supports `*/N * * * *` and `M */H * * *`).
 export function nextCronOccurrence(cron: string, from: Date): string | null {
   const trimmed = cron.trim();
 

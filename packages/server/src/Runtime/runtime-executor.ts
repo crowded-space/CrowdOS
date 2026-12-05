@@ -1,7 +1,7 @@
-﻿import type { AgentProfile } from '../agents/agent-gate.js'
-import type { EventBroker } from '../event-broker/event-broker-gate.js'
-import { runsGate } from '../runs/runs-gate.js'
-import type { RunRow, RunStatus } from '../runs/runs-gate.js'
+﻿import type { AgentProfile } from '../Agents/agent-gate.js'
+import type { EventBroker } from '../EventBroker/event-broker-gate.js'
+import { runsGate } from '../Runs/runs-gate.js'
+import type { RunRow, RunStatus } from '../Runs/runs-gate.js'
 import { redactLogPayload } from '../shared/core/redact.js'
 import { bindRunId } from '../shared/core/active-runs.js'
 import type { IRuntime, RuntimeResult, RuntimeType } from './types.js'
@@ -262,7 +262,7 @@ export class RuntimeExecutor {
     lastHopErrorCode: string | null
   ): Promise<RunRow> {
     // CrowdOS §28: sole mutator is stateGate — validate→persist→emit in one place.
-    const { stateGate } = await import('../state/state-gate.js')
+    const { stateGate } = await import('../State/state-gate.js')
     let current = run
     for (let i = 0; i < hops.length; i++) {
       const isLast = i === hops.length - 1

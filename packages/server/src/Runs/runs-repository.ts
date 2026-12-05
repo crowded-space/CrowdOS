@@ -41,14 +41,7 @@ export function isRunsEnabled(): boolean {
   return process.env.RUNS_ENABLED !== "false";
 }
 
-// Split-DB routing: ONE resolver for every runs read AND write, so a row can
-// never be written to one handle and read from another. A threaded workspaceId
-// resolves that workspace's record or keyed-env DB; without one both sides land on getDb()
-// (ALS tenant scope when a sweep binds it, the shared pool otherwise).
-// Write-side nuance: a workspace with no assigned workspace URL (or no database
-// at all) stays record-less — resolveWriteDb returns null there and the caller
-// degrades instead of leaking into the shared pool. Reads fall back to
-// getDb() so a handle is always returned.
+// Split-DB routing: one resolver for runs reads/writes; write path returns null when unconfigured.
 async function resolveWriteDb(workspaceId?: string | null) {
   if (workspaceId) {
     try {
@@ -108,16 +101,7 @@ export async function createRun(input: CreateRunInput): Promise<RunRow | null> {
   return row ?? null;
 }
 
-/**
- * RUN-1: single choke point for every run-status write. Reads the current
- * status, validates the move against runStateMachine, then updates with a
- * WHERE status = from guard so concurrent writers cannot skip the machine.
- * Returns null on illegal transitions and terminal-immutability violations;
- * returns changed=false for idempotent same-state no-ops.
- * A lost WHERE race is not a rejection: it re-reads and retries once, so CAS
- * loss resolves to the real outcome (applied / already-there / now-illegal)
- * instead of being indistinguishable from an illegal move.
- */
+/** RUN-1: single CAS choke point for run-status transitions; retries once on CAS loss. */
 export async function applyTransition(
   runId: string,
   to: RunStatus,

@@ -2,7 +2,7 @@ import { Worker, type Job } from "bullmq";
 import IORedis from "ioredis";
 import { createRedisConnection, getQueueMode } from "./connection.js";
 import { SCHEDULER_QUEUE_NAME } from "./queues.js";
-import { EventBroker } from "../event-broker/event-broker-gate.js";
+import { EventBroker } from "../EventBroker/event-broker-gate.js";
 
 let schedulerWorker: Worker | null = null;
 let schedulerConn: InstanceType<typeof IORedis> | null = null;
@@ -28,13 +28,13 @@ async function handleScheduledTrigger(job: Job<ScheduledJobData>): Promise<void>
 
   // Persist + emit a real system message into the channel (honest firing).
   // Single shared instance; warn-and-skip emits when unregistered (no orphans).
-  const { getSharedBroker } = (await import("../event-broker/event-broker-gate.js")) as unknown as { getSharedBroker?: () => InstanceType<typeof EventBroker> | null };
+  const { getSharedBroker } = (await import("../EventBroker/event-broker-gate.js")) as unknown as { getSharedBroker?: () => InstanceType<typeof EventBroker> | null };
   const broker = getSharedBroker?.() ?? null;
   if (!broker) console.warn("[scheduler] no shared broker registered — persisting without emit");
 
   // Try to persist message via the Messages owner gate (sequence + insert + emit).
   try {
-    const { messageGate } = await import("../messages/message-gate.js");
+    const { messageGate } = await import("../Messages/message-gate.js");
     await messageGate.append(
       {
         id: typeof messageId === "string" ? messageId : undefined,

@@ -10,7 +10,7 @@ import { describe, it, expect, vi } from "vitest";
  * a non-scoped lookup would silently fall back to a default provider call —
  * the "cosmetic select that does nothing" failure this feature must not have.
  */
-vi.mock("../../modules/module-gate.js", () => ({
+vi.mock("../../Modules/module-gate.js", () => ({
   modelGateRef: vi.fn(),
   moduleGate: {
     model: {
@@ -68,7 +68,7 @@ describe("context pipeline — Model Module apiEndpoint + thinkingLevel ride-thr
   it(
     "resolves the module through the workspace-scoped gate lookup",
     async () => {
-      const { moduleGate } = await import("../../modules/module-gate.js");
+      const { moduleGate } = await import("../../Modules/module-gate.js");
       await contextPipeline.assemble({
         agent: {
           id: "agent-live-02",

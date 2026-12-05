@@ -1,6 +1,7 @@
 import type { IProviderAdapter, ModelModuleConfig, LLMRequest, LLMResponse, RawToolCall } from '../types.js'
 import { isProviderError } from './provider-errors.js'
 import { providerFetch, type GuardedProviderCall } from './provider-http.js'
+import { parseGemmaThoughts } from '../../shared/core/google-model-helpers.js'
 
 export class GoogleAdapter implements IProviderAdapter {
   readonly provider = 'google'
@@ -61,52 +62,54 @@ export class GoogleAdapter implements IProviderAdapter {
       let sseBuffer = ''
       let streamUsage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined
 
+      const processLine = (line: string) => {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data: ')) return
+        const dataStr = trimmed.slice(6).trim()
+        if (!dataStr || dataStr === '[DONE]') return
+        try {
+          const json = JSON.parse(dataStr)
+          const um = json.usageMetadata
+          if (um && typeof um.promptTokenCount === 'number') {
+            streamUsage = {
+              promptTokens: um.promptTokenCount,
+              completionTokens: typeof um.candidatesTokenCount === 'number' ? um.candidatesTokenCount : 0,
+              totalTokens: typeof um.totalTokenCount === 'number' ? um.totalTokenCount : (um.promptTokenCount + (um.candidatesTokenCount || 0)),
+            }
+          }
+          const parts = json.candidates?.[0]?.content?.parts
+          if (parts && Array.isArray(parts)) {
+            for (const part of parts) {
+              if (part.thought && typeof part.text === 'string') {
+                fullThoughts += part.text
+                onChunk({ content: part.text, isThoughts: true })
+              } else if (part.text) {
+                fullContent += part.text
+                onChunk({ content: part.text, isThoughts: false })
+              } else if (part.functionCall) {
+                streamToolCalls.push({
+                  id: `call_${Date.now()}_${streamToolCalls.length}`,
+                  name: part.functionCall.name,
+                  input: part.functionCall.args || {},
+                })
+              }
+            }
+          }
+        } catch {
+          // ignore JSON parse errors for incomplete chunk lines
+        }
+      }
+
       for await (const chunkBytes of guarded.stream(reader)) {
         sseBuffer += decoder.decode(chunkBytes, { stream: true })
         const lines = sseBuffer.split('\n')
         sseBuffer = lines.pop() || ''
-
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed.startsWith('data: ')) continue
-          const dataStr = trimmed.slice(6).trim()
-          if (dataStr === '[DONE]') continue
-          try {
-            const json = JSON.parse(dataStr)
-            // Real token accounting: usageMetadata arrives per chunk (final counts on last)
-            const um = json.usageMetadata
-            if (um && typeof um.promptTokenCount === 'number') {
-              streamUsage = {
-                promptTokens: um.promptTokenCount,
-                completionTokens: typeof um.candidatesTokenCount === 'number' ? um.candidatesTokenCount : 0,
-                totalTokens: typeof um.totalTokenCount === 'number' ? um.totalTokenCount : (um.promptTokenCount + (um.candidatesTokenCount || 0)),
-              }
-            }
-            const parts = json.candidates?.[0]?.content?.parts
-            if (parts && Array.isArray(parts)) {
-              for (const part of parts) {
-                if (part.thought && typeof part.text === 'string') {
-                  fullThoughts += part.text
-                  onChunk({ content: part.text, isThoughts: true })
-                } else if (part.text) {
-                  fullContent += part.text
-                  onChunk({ content: part.text, isThoughts: false })
-                } else if (part.functionCall) {
-                  streamToolCalls.push({
-                    id: `call_${Date.now()}_${streamToolCalls.length}`,
-                    name: part.functionCall.name,
-                    input: part.functionCall.args || {},
-                  })
-                }
-              }
-            }
-          } catch {
-            // ignore JSON parse errors for incomplete chunk lines
-          }
-        }
+        for (const line of lines) processLine(line)
       }
+      sseBuffer += decoder.decode()
+      if (sseBuffer.trim()) processLine(sseBuffer)
 
-      return this.finalize(fullContent, fullThoughts, streamToolCalls.length > 0 ? streamToolCalls : undefined, streamToolCalls.length > 0 ? 'tool_use' : 'stop', streamUsage)
+      return this.finalize(fullContent, fullThoughts, streamToolCalls.length > 0 ? streamToolCalls : undefined, streamToolCalls.length > 0 ? 'tool_use' : 'stop', streamUsage, request)
     }
 
     let guarded: GuardedProviderCall
@@ -152,7 +155,7 @@ export class GoogleAdapter implements IProviderAdapter {
     let thoughts: string | undefined
 
     if (isGemma && rawText) {
-      const parsed = this.parseGemmaThoughts(rawText)
+      const parsed = parseGemmaThoughts(rawText)
       contentStr = parsed.answer
       thoughts = parsed.thoughts || undefined
     }
@@ -301,29 +304,5 @@ export class GoogleAdapter implements IProviderAdapter {
     }
 
     return body
-  }
-
-  private parseGemmaThoughts(text: string): { thoughts: string; answer: string } {
-    const delimiters = [
-      { start: '<|channel>thought', end: '<channel|>' },
-      { start: '<|think|>', end: '</|think|>' },
-      { start: '<thought>', end: '</thought>' },
-    ]
-
-    let thoughts = ''
-    let answer = text
-
-    for (const delim of delimiters) {
-      const startIndex = answer.indexOf(delim.start)
-      if (startIndex !== -1) {
-        const endIndex = answer.indexOf(delim.end, startIndex + delim.start.length)
-        if (endIndex !== -1) {
-          thoughts = answer.slice(startIndex + delim.start.length, endIndex).trim()
-          answer = (answer.slice(0, startIndex) + answer.slice(endIndex + delim.end.length)).trim()
-        }
-      }
-    }
-
-    return { thoughts, answer }
   }
 }

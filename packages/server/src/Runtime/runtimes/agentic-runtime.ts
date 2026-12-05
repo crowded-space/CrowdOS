@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { ContextPacket, RuntimeResult, RuntimeEvent, ToolCallRecord, HistoryMessage, ResumeContext } from '../types.js'
-import type { EventBroker } from '../../event-broker/event-broker-gate.js'
+import type { EventBroker } from '../../EventBroker/event-broker-gate.js'
 import { BaseRuntime } from './base-runtime.js'
 import { enforcePerIterationBudget } from '../kernel/context-budget.js'
-import { toolsGate } from '../../tools/tools-gate.js'
+import { toolsGate } from '../../Tools/tools-gate.js'
 import { AGENT_COMPLETE, isLifecycleTool } from '../agent-control-tools.js'
 import { clearToolExpansions, expandedToolSchemas } from '../../shared/core/tool-expansion-registry.js'
 import type { AgentCompleteInput } from '../agent-control-tools.js'
@@ -62,11 +62,7 @@ export class AgenticRuntime extends BaseRuntime {
           history: [...localHistory],
         }
 
-        // §21 lazy expansion: union in any capability schemas this run has
-        // expanded since the packet was assembled. Without this the discovery
-        // layer would be a dead end — the model would be told a capability
-        // exists, expand it, and still be unable to call it because native
-        // function calling only accepts schemas present in the request.
+        // §21 lazy expansion: union in any capability schemas expanded during this run.
         tempPacket = this.withExpandedTools(tempPacket)
 
         // PERF-3: re-check the same char/token budget the assembler enforced,
@@ -96,19 +92,21 @@ export class AgenticRuntime extends BaseRuntime {
             packet.workspaceId
           )
 
-          // Auto-write monologue reflection note — off the hot path (HQ3)
-          const { hook, brief: cleanBrief } = this.summarizeThoughts(llmResponse.thoughts)
-          this.writeReflectionNoteAsync({
-            agentId: packet.agentId,
-            channelId: packet.channelId,
-            workspaceId: packet.workspaceId,
-            importanceScore: 0.6,
-            hook,
-            brief: cleanBrief,
-            observed: `Reasoning cycle iteration ${iteration} for user input: "${packet.userInput.slice(0, 100)}"`,
-            interpreted: llmResponse.thoughts.trim(),
-            futureRelevance: "Retain task reasoning reflection for continuous contextual alignment.",
-          })
+          if (!this.stateless && packet.authorityLevel !== 3) {
+            const { hook, brief: cleanBrief } = this.summarizeThoughts(llmResponse.thoughts)
+            this.writeReflectionNoteAsync({
+              agentId: packet.agentId,
+              channelId: packet.channelId,
+              workspaceId: packet.workspaceId,
+              authorityLevel: packet.authorityLevel,
+              importanceScore: 0.6,
+              hook,
+              brief: cleanBrief,
+              observed: `Reasoning cycle iteration ${iteration} for user input: "${packet.userInput.slice(0, 100)}"`,
+              interpreted: llmResponse.thoughts.trim(),
+              futureRelevance: "Retain task reasoning reflection for continuous contextual alignment.",
+            })
+          }
         }
 
         // Native tool calls from adapter (primary path)
@@ -195,10 +193,8 @@ export class AgenticRuntime extends BaseRuntime {
             abortSignal: packet.abortSignal,
             runId: packet.runId,
             broker,
-            // §31: a stateless worker's tool calls are refused memory writes
-            // at the executor — the guarantee has to travel with the call, not
-            // live only on the reflection path.
-            stateless: this.stateless,
+            // §31/§5.4: refuse memory-writing tools for stateless / L3 workers.
+            stateless: this.stateless || packet.authorityLevel === 3,
           } as unknown as Record<string, unknown>
         ) : []
         const results: Array<{ success: boolean; output: string; error?: string; durationMs?: number }> = new Array(executableCalls.length)
@@ -266,11 +262,15 @@ export class AgenticRuntime extends BaseRuntime {
             packet.workspaceId
           )
 
-          if (packet.runId && tc.id) {
+          if (packet.runId && tc.id && seq > 0) {
             void (async () => {
               try {
-                const { runsGate } = await import("../../runs/runs-gate.js");
-                await runsGate.touchCheckpoint(packet.runId as string, { watermarkSeq: seq, completedCallIds: [tc.id as string] });
+                const { runsGate } = await import("../../Runs/runs-gate.js");
+                await runsGate.touchCheckpoint(
+                  packet.runId as string,
+                  { watermarkSeq: seq, completedCallIds: [tc.id as string] },
+                  packet.workspaceId
+                );
               } catch (e) {
                 console.warn(`[AgenticRuntime] checkpoint touch failed for ${tc.id}:`, (e as Error)?.message || e);
               }
@@ -291,6 +291,23 @@ export class AgenticRuntime extends BaseRuntime {
         finalResponse = llmResponse.content
       }
 
+      const wasCancelled = packet.abortSignal?.aborted === true
+      if (wasCancelled) {
+        try {
+          await this.kernel.setAgentStatus(broker, packet.agentId, 'idle')
+        } catch {}
+        return {
+          requestId: packet.requestId,
+          agentId: packet.agentId,
+          channelId: packet.channelId,
+          finalResponse: '',
+          runtimeEvents,
+          toolCalls: toolCallRecords,
+          usage: totalUsage,
+          status: 'cancelled',
+        }
+      }
+
       // Guarantee non-empty final response
       const responseToPersist = finalResponse && finalResponse.trim().length > 0
         ? finalResponse
@@ -307,8 +324,6 @@ export class AgenticRuntime extends BaseRuntime {
 
       await this.kernel.setAgentStatus(broker, packet.agentId, 'idle')
 
-      const wasCancelled = packet.abortSignal?.aborted === true
-
       return {
         requestId: packet.requestId,
         agentId: packet.agentId,
@@ -317,11 +332,13 @@ export class AgenticRuntime extends BaseRuntime {
         runtimeEvents,
         toolCalls: toolCallRecords,
         usage: totalUsage,
-        status: wasCancelled ? 'cancelled' : 'completed',
+        status: 'completed',
       }
     } catch (err) {
       console.error(`[AgenticRuntime] Error:`, err)
-      await this.kernel.setAgentStatus(broker, packet.agentId, 'idle')
+      try {
+        await this.kernel.setAgentStatus(broker, packet.agentId, 'idle')
+      } catch {}
       return await this.buildFailedResult(packet, err, broker, totalUsage)
     } finally {
       // §21: a finished run’s expansions are no longer reachable, so drop them
@@ -330,11 +347,7 @@ export class AgenticRuntime extends BaseRuntime {
     }
   }
 
-  /**
-   * Union the run’s lazily-expanded capability schemas into the packet’s tool
-   * list. Returns the SAME packet reference when there is nothing to add, so the
-   * under-expansion path stays byte-identical to the pre-§21 behavior.
-   */
+  /** Union lazily-expanded capability schemas into the packet's tool list. */
   private withExpandedTools(packet: ContextPacket): ContextPacket {
     let expanded: ReturnType<typeof expandedToolSchemas>
     try {

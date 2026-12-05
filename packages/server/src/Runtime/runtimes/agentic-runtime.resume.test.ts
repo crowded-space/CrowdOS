@@ -2,10 +2,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { AgenticRuntime } from "./agentic-runtime.js";
 import { RuntimeKernel } from "../kernel/runtime-kernel.js";
 import { ProviderRegistry } from "../providers/provider-registry.js";
-import { EventBroker } from "../../event-broker/event-broker-gate.js";
+import { EventBroker } from "../../EventBroker/event-broker-gate.js";
 
-vi.mock("../../tools/tools-gate.js", async () => {
-  const actual = await vi.importActual("../../tools/tools-gate.js") as any;
+vi.mock("../../Tools/tools-gate.js", async () => {
+  const actual = await vi.importActual("../../Tools/tools-gate.js") as any;
   return actual;
 });
 
@@ -21,7 +21,7 @@ describe("RES-1 AgenticRuntime resume dedupe", () => {
       return calls.map(() => ({ success: true, output: `out ${Date.now()}`, durationMs: 1 }));
     });
 
-    const { toolsGate } = await import("../../tools/tools-gate.js");
+    const { toolsGate } = await import("../../Tools/tools-gate.js");
     vi.spyOn(toolsGate, "executeBatch").mockImplementation(mockExecuteBatch as never);
 
     const toolCalls = [
@@ -111,7 +111,7 @@ describe("RES-1 AgenticRuntime resume dedupe", () => {
       for (const c of calls) executed.push(c.toolId + ":" + JSON.stringify(c.args));
       return calls.map(() => ({ success: true, output: "ok", durationMs: 1 }));
     });
-    const { toolsGate } = await import("../../tools/tools-gate.js");
+    const { toolsGate } = await import("../../Tools/tools-gate.js");
     vi.spyOn(toolsGate, "executeBatch").mockImplementation(mockExecuteBatch as never);
 
     const toolCalls = [

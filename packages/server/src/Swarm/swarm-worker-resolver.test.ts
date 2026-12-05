@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { resolveWorker, WorkerUnavailableError } from "./swarm-worker-resolver.js";
-import type { AgentProfile } from "../agents/agent-gate.js";
+import type { AgentProfile } from "../Agents/agent-gate.js";
 
 const agent = (id: string, name: string, authorityLevel: number): AgentProfile =>
   ({ id, name, authorityLevel, status: "idle" }) as AgentProfile;

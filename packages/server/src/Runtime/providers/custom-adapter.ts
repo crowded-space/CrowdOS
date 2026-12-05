@@ -129,63 +129,59 @@ export class CustomAdapter implements IProviderAdapter {
       let streamFinishReason: string = 'stop'
       let streamUsage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined
 
+      const processLine = (line: string) => {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data: ')) return
+        const dataStr = trimmed.slice(6).trim()
+        if (!dataStr || dataStr === '[DONE]') return
+        try {
+          const json = JSON.parse(dataStr)
+          if (json.usage && typeof json.usage.prompt_tokens === 'number') {
+            streamUsage = json.usage
+          }
+          const delta = json.choices?.[0]?.delta
+          if (delta) {
+            const contentChunk = delta.content || ''
+            const reasoningChunk = delta.reasoning_content || delta.reasoning || delta.thinking || ''
+
+            if (reasoningChunk) {
+              fullThoughts += reasoningChunk
+              onChunk({ content: reasoningChunk, isThoughts: true })
+            }
+            if (contentChunk) {
+              fullContent += contentChunk
+              onChunk({ content: contentChunk, isThoughts: false })
+            }
+
+            if (delta.tool_calls) {
+              for (const tc of delta.tool_calls) {
+                const idx = tc.index ?? 0
+                if (!toolCallAccumulator.has(idx)) {
+                  toolCallAccumulator.set(idx, { id: tc.id || '', name: tc.function?.name || '', argsJson: '' })
+                }
+                const entry = toolCallAccumulator.get(idx)!
+                if (tc.id) entry.id = tc.id
+                if (tc.function?.name) entry.name = tc.function.name
+                if (tc.function?.arguments) entry.argsJson += tc.function.arguments
+              }
+            }
+          }
+          if (json.choices?.[0]?.finish_reason) {
+            streamFinishReason = json.choices[0].finish_reason
+          }
+        } catch {
+          // ignore JSON parse errors for incomplete chunk lines
+        }
+      }
+
       for await (const chunkBytes of guarded.stream(reader)) {
         sseBuffer += decoder.decode(chunkBytes, { stream: true })
         const lines = sseBuffer.split('\n')
         sseBuffer = lines.pop() || ''
-
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed.startsWith('data: ')) continue
-          const dataStr = trimmed.slice(6).trim()
-          if (dataStr === '[DONE]') continue
-          if (!dataStr) continue
-          try {
-            const json = JSON.parse(dataStr)
-            // Real token accounting when the server reports usage chunks
-            if (json.usage && typeof json.usage.prompt_tokens === 'number') {
-              streamUsage = json.usage
-            }
-            const delta = json.choices?.[0]?.delta
-            if (delta) {
-              const contentChunk = delta.content || ''
-              const reasoningChunk = delta.reasoning_content || delta.reasoning || delta.thinking || ''
-
-              if (reasoningChunk) {
-                fullThoughts += reasoningChunk
-                onChunk({ content: reasoningChunk, isThoughts: true })
-              }
-              if (contentChunk) {
-                fullContent += contentChunk
-                onChunk({ content: contentChunk, isThoughts: false })
-              }
-
-              // Handle streamed tool calls
-              if (delta?.tool_calls) {
-                for (const tc of delta.tool_calls) {
-                  const idx = tc.index ?? 0
-                  if (!toolCallAccumulator.has(idx)) {
-                    toolCallAccumulator.set(idx, { id: tc.id || '', name: tc.function?.name || '', argsJson: '' })
-                  }
-                  const entry = toolCallAccumulator.get(idx)!
-                  if (tc.id) entry.id = tc.id
-                  if (tc.function?.name) entry.name = tc.function.name
-                  if (tc.function?.arguments) entry.argsJson += tc.function.arguments
-                }
-              }
-            }
-          } catch {
-            // ignore JSON parse errors for incomplete chunk lines
-          }
-          // Capture finish reason
-          try {
-            const json = JSON.parse(dataStr)
-            if (json.choices?.[0]?.finish_reason) {
-              streamFinishReason = json.choices[0].finish_reason
-            }
-          } catch {}
-        }
+        for (const line of lines) processLine(line)
       }
+      sseBuffer += decoder.decode()
+      if (sseBuffer.trim()) processLine(sseBuffer)
 
       const streamToolCalls: RawToolCall[] = []
       for (const entry of toolCallAccumulator.values()) {

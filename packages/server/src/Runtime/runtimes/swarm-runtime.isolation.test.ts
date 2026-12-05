@@ -11,12 +11,12 @@ import { SwarmRuntime } from "./swarm-runtime.js";
 import { ContextAssembler } from "../kernel/context-assembler.js";
 import { ProviderRegistry } from "../providers/provider-registry.js";
 import { ProviderAbortError } from "../providers/provider-errors.js";
-import { EventBroker } from "../../event-broker/event-broker-gate.js";
-import { swarmGate } from "../../swarm/swarm-gate.js";
-import { agentGate } from "../../agents/agent-gate.js";
-import { moduleGate } from "../../modules/module-gate.js";
-import { skillsGate } from "../../skills/skills-gate.js";
-import { searchProviderGate } from "../../search-providers/search-provider-gate.js";
+import { EventBroker } from "../../EventBroker/event-broker-gate.js";
+import { swarmGate } from "../../Swarm/swarm-gate.js";
+import { agentGate } from "../../Agents/agent-gate.js";
+import { moduleGate } from "../../Modules/module-gate.js";
+import { skillsGate } from "../../Skills/skills-gate.js";
+import { searchProviderGate } from "../../SearchProviders/search-provider-gate.js";
 import {
   expandedToolSchemas,
   recordToolExpansion,

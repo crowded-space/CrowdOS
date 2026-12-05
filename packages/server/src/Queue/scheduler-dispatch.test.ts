@@ -10,11 +10,11 @@ const gates = vi.hoisted(() => ({
   append: vi.fn(),
   dispatch: vi.fn(),
 }));
-vi.mock("../agents/agent-gate.js", () => ({ agentGate: { getById: gates.getById } }));
-vi.mock("../messages/message-gate.js", () => ({ messageGate: { append: gates.append } }));
+vi.mock("../Agents/agent-gate.js", () => ({ agentGate: { getById: gates.getById } }));
+vi.mock("../Messages/message-gate.js", () => ({ messageGate: { append: gates.append } }));
 vi.mock("../shared/core/message-dispatch.js", () => ({ dispatchChannelMessage: gates.dispatch }));
 
-import { EventBroker } from "../event-broker/event-broker-gate.js";
+import { EventBroker } from "../EventBroker/event-broker-gate.js";
 import { dispatchScheduledRun } from "./scheduler-dispatch.js";
 import type { scheduleRow } from "./scheduler-local-store.js";
 

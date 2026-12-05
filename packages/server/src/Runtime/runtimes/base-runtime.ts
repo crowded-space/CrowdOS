@@ -1,30 +1,15 @@
 import type { ContextPacket, RuntimeResult, IRuntime, LLMResponse, RuntimeType } from '../types.js'
-import type { EventBroker } from '../../event-broker/event-broker-gate.js'
+import type { EventBroker } from '../../EventBroker/event-broker-gate.js'
 import { RuntimeKernel } from '../kernel/runtime-kernel.js'
 import { ProviderAbortError, ProviderTimeoutError, isProviderError } from '../providers/provider-errors.js'
 import type { AgentAbortError } from '@crowdspace/pi-core'
 
 export interface BaseRuntimeOptions {
-  /**
-   * Kernel used for this runtime. Injected so a runtime can be constructed in
-   * QUIET mode (swarm workers) without a second class hierarchy: a worker runs
-   * the same agentic loop, it simply does not commit its transcript to the
-   * channel.
-   */
+  /** Kernel used for this runtime (quiet mode disables channel message persistence). */
   kernel?: RuntimeKernel
-  /**
-   * When false, reflection memory notes are not written. §31 defines an L3
-   * worker as stateless — a worker that accumulates private memory across
-   * tasks is not an L3, and quietly giving it one would break the tier model.
-   * Defaults to true.
-   */
+  /** §31: L3 workers are stateless and must not write reflection notes. Defaults to true. */
   persistMemories?: boolean
-  /**
-   * §31 stateless worker: true for a task-scoped worker that must not
-   * accumulate private memory. Unlike `persistMemories` (which only suppresses
-   * the reflection note), this is propagated onto every tool call so the
-   * executor can refuse memory-writing TOOLS too. Defaults to false.
-   */
+  /** §31: Propagated onto tool calls so memory-writing tools are refused. Defaults to false. */
   stateless?: boolean
 }
 
@@ -42,15 +27,12 @@ export abstract class BaseRuntime implements IRuntime {
 
   abstract execute(packet: ContextPacket, broker: EventBroker): Promise<RuntimeResult>
 
-  /**
-   * Fire-and-forget reflection memory note (HQ3).
-   * Memory persistence is not required for correctness of the current response,
-   * so it must never block the interactive hot path. Failures are logged only.
-   */
+  /** Fire-and-forget reflection memory note; failures are logged only. */
   protected writeReflectionNoteAsync(note: {
     agentId: string
     channelId: string
     workspaceId?: string | null
+    authorityLevel?: number
     importanceScore?: number
     hook: string
     brief: string
@@ -58,11 +40,11 @@ export abstract class BaseRuntime implements IRuntime {
     interpreted: string
     futureRelevance: string
   }): void {
-    // Stateless workers (§31) must not accumulate memory across tasks.
-    if (!this.persistMemories) return
+    // §31/§5.4: stateless / L3 workers must not accumulate private memory.
+    if (!this.persistMemories || this.stateless || note.authorityLevel === 3) return
     void (async () => {
       try {
-        const { createMemoryNote } = await import("../../memories/memories-gate.js")
+        const { createMemoryNote } = await import("../../Memories/memories-gate.js")
         await createMemoryNote({
           agentId: note.agentId,
           channelId: note.channelId,
@@ -104,8 +86,6 @@ export abstract class BaseRuntime implements IRuntime {
       totalTokens: totalUsage?.totalTokens ?? 0,
     }
     // User-initiated cancellation is not a failure — report cleanly, persist nothing.
-    // Typed errors first (CAN-1); string fallback retained for unknown shapes
-    // (e.g. pi-core loop errors that only carry a message).
     const isAbort =
       packet.abortSignal?.aborted === true ||
       error instanceof ProviderAbortError ||
@@ -154,12 +134,7 @@ export abstract class BaseRuntime implements IRuntime {
     }
   }
 
-  /**
-   * Pre-stream failure retry (CAN-1): up to 2 retries with exponential backoff
-   * (1s, then 2s). Only connect-phase timeouts and network failures that occur
-   * BEFORE the first stream chunk are eligible. Never retries once the stream
-   * started, and never retries a caller-initiated abort.
-   */
+  /** Pre-stream failure retry: up to 2 retries (1s, 2s) before first stream chunk. */
   protected async invokeProviderWithPreStreamRetry(
     attempt: (markStreamStarted: () => void) => Promise<LLMResponse>
   ): Promise<LLMResponse> {

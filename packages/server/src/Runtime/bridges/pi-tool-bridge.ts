@@ -1,6 +1,6 @@
 ﻿import type { AgentTool } from '@crowdspace/pi-core';
-import { toolsGate } from '../../tools/tools-gate.js';
-import type { EventBroker } from '../../event-broker/event-broker-gate.js';
+import { toolsGate } from '../../Tools/tools-gate.js';
+import type { EventBroker } from '../../EventBroker/event-broker-gate.js';
 import { DEFERRED_TOOL_IDS } from '../kernel/middlewares/tool-schema-middleware.js';
 
 export interface PiToolBridgeContext {

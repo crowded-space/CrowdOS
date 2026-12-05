@@ -1,6 +1,7 @@
 ﻿import { eq } from "drizzle-orm";
 import { getDb } from "../../../shared/config/database.js";
 import { compressedSummaries } from "../../../db/schema.js";
+import { wrapUntrusted } from "../../../shared/core/untrusted-wrapper.js";
 import type { IContextMiddleware, MutableContextPacket, ContextBuildContext } from "../context-types.js";
 
 export class HistoryCompressionMiddleware implements IContextMiddleware {
@@ -11,12 +12,22 @@ export class HistoryCompressionMiddleware implements IContextMiddleware {
     const { channelId, userInput } = ctx;
 
     // 1. Avoid duplicate prompt if last message in history matches current userInput
-    // History content is bracket-tagged [From @Name | ...] raw — strip tag before compare (agent-context only)
     if (packet.history.length > 0) {
       const lastMsg = packet.history[packet.history.length - 1];
       if (lastMsg.role === "user") {
-        const stripped = lastMsg.content.replace(/^\[From @[^\]]+\]\s*/, "").trim();
-        if (stripped === userInput.trim()) {
+        const stripPrefix = (s: string) => s.replace(/^\[From @[^\]]+\]\s*/, "").trim();
+        let candidate = stripPrefix(lastMsg.content.trim());
+        const untrustedMatch = candidate.match(/^<untrusted\s+source="history">([\s\S]*)<\/untrusted>$/);
+        if (untrustedMatch) {
+          candidate = stripPrefix(
+            untrustedMatch[1]
+              .replace(/&lt;/g, "<")
+              .replace(/&gt;/g, ">")
+              .replace(/&amp;/g, "&")
+          );
+        }
+        const trimmedInput = userInput.trim();
+        if (candidate === trimmedInput || candidate === wrapUntrusted("history", trimmedInput)) {
           packet.history.pop();
         }
       }

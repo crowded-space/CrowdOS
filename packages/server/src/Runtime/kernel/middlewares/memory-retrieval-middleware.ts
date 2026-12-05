@@ -8,7 +8,7 @@ export class MemoryRetrievalMiddleware implements IContextMiddleware {
     const { agent, channelId, userInput, workspaceId } = ctx;
 
     try {
-      const { retrieveMemoryCandidates, buildMemoryPreviewBlock } = await import("../../../memories/memories-gate.js");
+      const { retrieveMemoryCandidates, buildMemoryPreviewBlock } = await import("../../../Memories/memories-gate.js");
       const candidates = await retrieveMemoryCandidates({
         agentId: agent.id,
         channelId,

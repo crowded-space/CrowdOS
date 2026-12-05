@@ -1,5 +1,5 @@
 import type { ContextPacket, RuntimeResult, RuntimeEvent } from '../types.js'
-import type { EventBroker } from '../../event-broker/event-broker-gate.js'
+import type { EventBroker } from '../../EventBroker/event-broker-gate.js'
 import { BaseRuntime } from './base-runtime.js'
 
 export class ConversationalRuntime extends BaseRuntime {
@@ -50,19 +50,21 @@ export class ConversationalRuntime extends BaseRuntime {
           packet.workspaceId
         )
 
-        // Auto-write monologue reflection note — off the hot path (HQ3)
-        const { hook, brief: cleanBrief } = this.summarizeThoughts(llmResponse.thoughts)
-        this.writeReflectionNoteAsync({
-          agentId: packet.agentId,
-          channelId: packet.channelId,
-          workspaceId: packet.workspaceId,
-          importanceScore: 0.6,
-          hook,
-          brief: cleanBrief,
-          observed: `Reasoning cycle for user input: "${packet.userInput.slice(0, 100)}"`,
-          interpreted: llmResponse.thoughts.trim(),
-          futureRelevance: "Retain self-reflection insights for continuous conversational alignment.",
-        })
+        if (!this.stateless && packet.authorityLevel !== 3) {
+          const { hook, brief: cleanBrief } = this.summarizeThoughts(llmResponse.thoughts)
+          this.writeReflectionNoteAsync({
+            agentId: packet.agentId,
+            channelId: packet.channelId,
+            workspaceId: packet.workspaceId,
+            authorityLevel: packet.authorityLevel,
+            importanceScore: 0.6,
+            hook,
+            brief: cleanBrief,
+            observed: `Reasoning cycle for user input: "${packet.userInput.slice(0, 100)}"`,
+            interpreted: llmResponse.thoughts.trim(),
+            futureRelevance: "Retain self-reflection insights for continuous conversational alignment.",
+          })
+        }
       }
 
       await this.kernel.persistMessage(
@@ -95,7 +97,9 @@ export class ConversationalRuntime extends BaseRuntime {
       }
     } catch (err) {
       console.error(`[ConversationalRuntime] Error:`, err)
-      await this.kernel.setAgentStatus(broker, packet.agentId, 'idle')
+      try {
+        await this.kernel.setAgentStatus(broker, packet.agentId, 'idle')
+      } catch {}
       return await this.buildFailedResult(packet, err, broker, totalUsage)
     }
   }

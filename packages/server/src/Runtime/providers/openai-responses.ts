@@ -121,83 +121,87 @@ export async function callOpenAIResponses(
   let fullThoughts = ''
   const decoder = new TextDecoder()
   let sseBuffer = ''
-  const callItems = new Map<string, { name: string; argsJson: string }>()
+  const callItems = new Map<string, { callId: string; name: string; argsJson: string }>()
   const toolCallAccumulator: RawToolCall[] = []
   let streamUsage: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | undefined
   let streamFinish = ''
+
+  const processLine = (line: string) => {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('data: ')) return
+    const dataStr = trimmed.slice(6).trim()
+    if (!dataStr || dataStr === '[DONE]') return
+    let json: any
+    try {
+      json = JSON.parse(dataStr)
+    } catch {
+      return
+    }
+    if (json.response?.usage && typeof json.response.usage.input_tokens === 'number') {
+      const u = json.response.usage
+      streamUsage = { inputTokens: u.input_tokens, outputTokens: u.output_tokens, totalTokens: u.total_tokens }
+    }
+    if (json.response?.status) streamFinish = json.response.status
+
+    switch (json.type) {
+      case 'response.output_item.added':
+        if (json.item?.type === 'function_call') {
+          callItems.set(json.item.item_id ?? json.item.id ?? '', {
+            callId: json.item.call_id ?? json.item.id ?? '',
+            name: json.item.name || '',
+            argsJson: json.item.arguments || '',
+          })
+        }
+        break
+      case 'response.output_text.delta':
+        if (json.delta) {
+          fullContent += json.delta
+          onChunk({ content: json.delta, isThoughts: false })
+        }
+        break
+      case 'response.reasoning_text.delta':
+      case 'response.reasoning_summary_text.delta':
+        if (json.delta) {
+          fullThoughts += json.delta
+          onChunk({ content: json.delta, isThoughts: true })
+        }
+        break
+      case 'response.function_call_arguments.delta': {
+        const entry = callItems.get(json.item_id ?? '')
+        if (entry) entry.argsJson += json.delta || ''
+        break
+      }
+      case 'response.function_call_arguments.done': {
+        const entry = callItems.get(json.item_id ?? '')
+        if (entry) entry.argsJson = json.arguments || entry.argsJson
+        break
+      }
+      case 'response.failed':
+      case 'response.error':
+        if (json.response?.error || json.error) {
+          throw new Error(`[ResponsesAdapter] API error: ${JSON.stringify(json.response?.error || json.error)}`)
+        }
+        break
+      default:
+        break
+    }
+  }
 
   for await (const chunkBytes of guarded.stream(reader)) {
     sseBuffer += decoder.decode(chunkBytes, { stream: true })
     const lines = sseBuffer.split('\n')
     sseBuffer = lines.pop() || ''
-
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed.startsWith('data: ')) continue
-      const dataStr = trimmed.slice(6).trim()
-      if (!dataStr || dataStr === '[DONE]') continue
-      let json: any
-      try {
-        json = JSON.parse(dataStr)
-      } catch {
-        continue
-      }
-      // Real token accounting: usage rides the terminal response events.
-      if (json.response?.usage && typeof json.response.usage.input_tokens === 'number') {
-        const u = json.response.usage
-        streamUsage = { inputTokens: u.input_tokens, outputTokens: u.output_tokens, totalTokens: u.total_tokens }
-      }
-      if (json.response?.status) streamFinish = json.response.status
-
-      switch (json.type) {
-        case 'response.output_item.added':
-          if (json.item?.type === 'function_call') {
-            callItems.set(json.item.item_id ?? json.item.id ?? '', {
-              name: json.item.name || '',
-              argsJson: json.item.arguments || '',
-            })
-          }
-          break
-        case 'response.output_text.delta':
-          if (json.delta) {
-            fullContent += json.delta
-            onChunk({ content: json.delta, isThoughts: false })
-          }
-          break
-        case 'response.reasoning_text.delta':
-        case 'response.reasoning_summary_text.delta':
-          if (json.delta) {
-            fullThoughts += json.delta
-            onChunk({ content: json.delta, isThoughts: true })
-          }
-          break
-        case 'response.function_call_arguments.delta': {
-          const entry = callItems.get(json.item_id ?? '')
-          if (entry) entry.argsJson += json.delta || ''
-          break
-        }
-        case 'response.function_call_arguments.done': {
-          const entry = callItems.get(json.item_id ?? '')
-          if (entry) entry.argsJson = json.arguments || entry.argsJson
-          break
-        }
-        case 'response.failed':
-        case 'response.error':
-          if (json.response?.error || json.error) {
-            throw new Error(`[ResponsesAdapter] API error: ${JSON.stringify(json.response?.error || json.error)}`)
-          }
-          break
-        default:
-          break
-      }
-    }
+    for (const line of lines) processLine(line)
   }
+  sseBuffer += decoder.decode()
+  if (sseBuffer.trim()) processLine(sseBuffer)
 
   for (const entry of callItems.values()) {
+    const id = entry.callId || ('call_' + toolCallAccumulator.length)
     try {
-      toolCallAccumulator.push({ id: 'call_' + toolCallAccumulator.length, name: entry.name, input: JSON.parse(entry.argsJson || '{}') })
+      toolCallAccumulator.push({ id, name: entry.name, input: JSON.parse(entry.argsJson || '{}') })
     } catch {
-      toolCallAccumulator.push({ id: 'call_' + toolCallAccumulator.length, name: entry.name, input: {} })
+      toolCallAccumulator.push({ id, name: entry.name, input: {} })
     }
   }
 
@@ -214,13 +218,8 @@ export async function callOpenAIResponses(
       completionTokens,
       totalTokens: streamUsage?.totalTokens ?? (promptTokens + completionTokens),
     },
-    finishReason: toolCallAccumulator.length > 0 ? 'tool_use' : 'stop',
+    finishReason: toolCallAccumulator.length > 0 ? 'tool_use' : streamFinish === 'incomplete' ? 'max_tokens' : 'stop',
   }
-}
-
-/** ponytail: stream needs line access without picking internals — keeps the guard contract intact. */
-const response = {
-  bodyOf: (guarded: GuardedProviderCall) => guarded.response.body,
 }
 
 export function parseResponsesResponse(json: any, request: LLMRequest): LLMResponse {

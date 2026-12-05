@@ -1,5 +1,5 @@
 ﻿import type { IContextMiddleware, MutableContextPacket, ContextBuildContext } from "../context-types.js";
-import { moduleGate } from "../../../modules/module-gate.js";
+import { moduleGate } from "../../../Modules/module-gate.js";
 import { SOURCE_INTEGRITY_POINTER } from "./identity-authority-middleware.js";
 
 export class ConstraintSafetyMiddleware implements IContextMiddleware {

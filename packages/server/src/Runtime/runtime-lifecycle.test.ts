@@ -21,9 +21,9 @@ import {
   type LLMRequest,
   type LLMResponse,
 } from "./runtime-gate.js";
-import { toolsGate, toolRegistry } from "../tools/tools-gate.js";
+import { toolsGate, toolRegistry } from "../Tools/tools-gate.js";
 import { filesystemGate } from "../Filesystem/filesystem-gate.js";
-import { EventBroker, isValidMode } from "../event-broker/event-broker-gate.js";
+import { EventBroker, isValidMode } from "../EventBroker/event-broker-gate.js";
 import { composerModeToRuntime, type ComposerMode } from "./types.js";
 import { getDb } from "../shared/config/database.js";
 import { agents, channels } from "../db/schema.js";
@@ -358,7 +358,7 @@ describe("Agent Runtime, Routing, Tools & Lifecycle Integrated QA Suite", () => 
 
     it("ToolExecutor rejects path traversal attacks on file tools when authorized", async () => {
       if (!testAgent) return;
-      const { skillsGate } = await import("../skills/skills-gate.js");
+      const { skillsGate } = await import("../Skills/skills-gate.js");
       const testSkill = await skillsGate.create({
         name: "Test FS Skill " + Date.now(),
         description: "FS capability",

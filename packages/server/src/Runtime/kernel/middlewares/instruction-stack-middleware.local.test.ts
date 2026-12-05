@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { setLocalStoreDirForTests } from "../../../shared/core/local-file.js";
-import { localUpsertInstructionModule } from "../../../modules/module-local-store.js";
-import { localReplaceInstructionStack } from "../../../agents/agent-instruction-stack-local-store.js";
+import { localUpsertInstructionModule } from "../../../Modules/module-local-store.js";
+import { localReplaceInstructionStack } from "../../../Agents/agent-instruction-stack-local-store.js";
 import { InstructionStackMiddleware } from "./instruction-stack-middleware.js";
 
 // Local-first regression: without a DATABASE_URL the instruction stack used to
@@ -50,8 +50,8 @@ describe("InstructionStackMiddleware (local tier)", () => {
     setLocalStoreDirForTests(testDir);
     // Warm the gate imports: the middleware loads the agents/modules gates
     // dynamically, and their dependency tree must not be charged to a test.
-    const { agentGate } = await import("../../../agents/agent-gate.js");
-    const { moduleGate } = await import("../../../modules/module-gate.js");
+    const { agentGate } = await import("../../../Agents/agent-gate.js");
+    const { moduleGate } = await import("../../../Modules/module-gate.js");
     void agentGate;
     void moduleGate;
   });

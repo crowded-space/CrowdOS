@@ -10,7 +10,7 @@ const { append, listGate } = vi.hoisted(() => ({
   append: vi.fn(async (m: unknown) => m),
   listGate: { wait: Promise.resolve() },
 }));
-vi.mock("../messages/message-gate.js", () => ({ messageGate: { append } }));
+vi.mock("../Messages/message-gate.js", () => ({ messageGate: { append } }));
 // Hold the boot list phase open so a disarm can land inside it. Everything
 // else in the store stays real.
 vi.mock("./scheduler-local-store.js", async (importOriginal) => {
@@ -24,10 +24,10 @@ vi.mock("./scheduler-local-store.js", async (importOriginal) => {
   };
 });
 
-import { agentGate } from "../agents/agent-gate.js";
-import { channelGate } from "../channels/channel-gate.js";
-import { runsGate } from "../runs/runs-gate.js";
-import { runtimeGate } from "../runtime/runtime-gate.js";
+import { agentGate } from "../Agents/agent-gate.js";
+import { channelGate } from "../Channels/channel-gate.js";
+import { runsGate } from "../Runs/runs-gate.js";
+import { runtimeGate } from "../Runtime/runtime-gate.js";
 import { activeRuns } from "../shared/core/active-runs.js";
 import { queueGate } from "./queue-gate.js";
 // Warm the socket-server module graph the fire path imports lazily; in
@@ -38,7 +38,7 @@ import {
   EventBroker,
   resetSharedBrokerForTests,
   setSharedBroker,
-} from "../event-broker/event-broker-gate.js";
+} from "../EventBroker/event-broker-gate.js";
 
 const WS = "ws-rearm";
 const T0 = new Date("2026-10-20T10:00:00.000Z");

@@ -8,7 +8,7 @@ let maintenanceConn: InstanceType<typeof IORedis> | null = null;
 
 async function handleLibrarianDelta(): Promise<void> {
   try {
-    const [{ getSharedBroker }] = await Promise.all([import("../event-broker/event-broker-gate.js")]);
+    const [{ getSharedBroker }] = await Promise.all([import("../EventBroker/event-broker-gate.js")]);
     // ponytail: single shared instance; no orphan fallback.
     const broker = (getSharedBroker as () => unknown | null)?.();
     if (!broker) throw new Error("EventBroker not initialized (no shared broker registered).");
@@ -40,7 +40,7 @@ async function handleHeartbeatTouch(): Promise<void> {
 
 async function handleOrphanSweep(): Promise<void> {
   try {
-    const [{ getSharedBroker }] = await Promise.all([import("../event-broker/event-broker-gate.js")]);
+    const [{ getSharedBroker }] = await Promise.all([import("../EventBroker/event-broker-gate.js")]);
     // ponytail: single shared instance; no orphan fallback.
     const broker = (getSharedBroker as () => unknown | null)?.();
     if (!broker) throw new Error("EventBroker not initialized (no shared broker registered).");
@@ -57,11 +57,11 @@ async function handleOrphanSweep(): Promise<void> {
 
 async function handleOrphanResume(): Promise<void> {
   try {
-    const [{ getSharedBroker }] = await Promise.all([import("../event-broker/event-broker-gate.js")]);
+    const [{ getSharedBroker }] = await Promise.all([import("../EventBroker/event-broker-gate.js")]);
     // ponytail: single shared instance; no orphan fallback.
     const broker = (getSharedBroker as () => unknown | null)?.();
     if (!broker) throw new Error("EventBroker not initialized (no shared broker registered).");
-    const { runsGate } = await import("../runs/runs-gate.js");
+    const { runsGate } = await import("../Runs/runs-gate.js");
     const fn = (runsGate as unknown as { sweepOrphanedRuns: (b: unknown) => Promise<number> }).sweepOrphanedRuns;
     if (typeof fn === "function") await fn(broker);
   } catch (err) {
@@ -72,7 +72,7 @@ async function handleOrphanResume(): Promise<void> {
 
 async function handleSuppressExpiry(): Promise<void> {
   try {
-    const mod = await import("../memories/memories-gate.js");
+    const mod = await import("../Memories/memories-gate.js");
     const gate = (mod as Record<string, unknown>).memoriesGate as
       | { runMemorySweep?: () => Promise<unknown> }
       | undefined;
@@ -97,21 +97,22 @@ async function handleRetention(): Promise<void> {
       | (() => Promise<void>)
       | undefined;
     if (typeof fn === "function") await fn();
-    // ART-3: the artifacts retention sweep existed but was never wired -
-    // without this call artifacts grow unboundedly (retention job only
-    // reconciled budgets).
-    const { artifactsGate } = await import("../artifacts/artifacts-gate.js");
+  } catch (err) {
+    console.error("[maintenance:retention] reconcileBudgetUsage failed", (err as Error)?.message || err);
+  }
+
+  try {
+    const { artifactsGate } = await import("../Artifacts/artifacts-gate.js");
     await artifactsGate.runRetentionSweep();
   } catch (err) {
-    console.error("[maintenance:retention] partial failure", (err as Error)?.message || err);
-    throw err;
+    console.error("[maintenance:retention] runRetentionSweep failed", (err as Error)?.message || err);
   }
 }
 
 async function handleApprovalExpire(): Promise<void> {
   try {
-    const { approvalGate } = await import("../approvals/approval-gate.js");
-    const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+    const { approvalGate } = await import("../Approvals/approval-gate.js");
+    const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
     // ponytail: single shared instance; no orphan fallback.
     const broker = (getSharedBroker as () => unknown | null)?.();
     if (!broker) throw new Error("EventBroker not initialized (no shared broker registered).");
@@ -129,9 +130,9 @@ async function handleApprovalExpire(): Promise<void> {
 // local-only workspaces use the gate's scoped file-store path.
 async function handleThreadExpire(): Promise<void> {
   try {
-    const { threadGate } = await import("../threads/thread-gate.js");
+    const { threadGate } = await import("../Threads/thread-gate.js");
     const { runWithDb, getDb, isDatabaseConfigured } = await import("../shared/config/database.js");
-    const { forEachWorkspaceDb, listWorkspaceRecords } = await import("../workspace/workspace-gate.js");
+    const { forEachWorkspaceDb, listWorkspaceRecords } = await import("../Workspace/workspace-gate.js");
     let total = 0;
     const sweptDbWorkspaces = new Set<string>();
     await forEachWorkspaceDb(async (db, workspaceId) => {
@@ -145,7 +146,7 @@ async function handleThreadExpire(): Promise<void> {
     // targets, and the ambient sweep below cannot cover them with a global
     // pool present, so sweep each unswept registry workspace in its local tier.
     if (isDatabaseConfigured()) {
-      const { tierContextFor } = await import("../workspace/workspace-gate.js");
+      const { tierContextFor } = await import("../Workspace/workspace-gate.js");
       const { resolveTier } = await import("../shared/config/database.js");
       const records = await listWorkspaceRecords().catch(() => []);
       for (const record of records) {
@@ -183,7 +184,7 @@ async function handleThreadExpire(): Promise<void> {
 
 async function handleSnapshotFull(): Promise<void> {
   try {
-    const [{ getSharedBroker }] = await Promise.all([import("../event-broker/event-broker-gate.js")]);
+    const [{ getSharedBroker }] = await Promise.all([import("../EventBroker/event-broker-gate.js")]);
     // ponytail: single shared instance; warn-and-skip snapshot emit when unregistered.
     const broker = (getSharedBroker as () => { emit: (t: string, p: unknown) => void } | null)?.();
     if (!broker) {

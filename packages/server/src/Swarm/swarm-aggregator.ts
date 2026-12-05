@@ -97,7 +97,7 @@ export function aggregateSwarmOutputs(
     }
   }
 
-  const { dedupeNotes, conflictNotes } = dedupeAndConflicts(successfulOutputs);
+  const { dedupedLines, dedupeNotes, conflictNotes } = dedupeAndConflicts(successfulOutputs);
 
   const honestSummary = `Completed ${completedCount}/${totalCount} tasks${failedTasks.length ? `; failed: ${failedTasks.map((f) => `${f.id} (${f.reason.slice(0, 80)})`).join(", ")}` : ""}${blockedTasks.length ? `; blocked: ${blockedTasks.length}` : ""}`;
 
@@ -118,7 +118,7 @@ export function aggregateSwarmOutputs(
       sections.push((sec.output ?? "").trim() || "(empty worker output — honestly reported)");
       sections.push("");
     } else {
-      sections.push(`## ${sec.id} — failed`);
+      sections.push(`## ${sec.id} — ${sec.status === "blocked" ? "blocked" : "failed"}`);
       sections.push(`Error: ${(sec.error ?? "unknown failure").trim()}`);
       if (sec.output) {
         sections.push(`Partial output: ${String(sec.output).slice(0, 1000)}`);
@@ -128,7 +128,7 @@ export function aggregateSwarmOutputs(
   }
   // Append consolidated deduped view if we have successful outputs
   if (successfulOutputs.length > 0) {
-    const dedup = dedupeAndConflicts(successfulOutputs).dedupedLines.join("\n");
+    const dedup = dedupedLines.join("\n");
     if (dedup) {
       sections.push("---");
       sections.push("Consolidated successful outputs (deduped):");

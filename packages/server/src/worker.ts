@@ -1,9 +1,10 @@
-import { queueGate } from "./queue/queue-gate.js";
-import { runtimeGate } from "./runtime/runtime-gate.js";
-import { agentGate } from "./agents/agent-gate.js";
-import { memoriesGate } from "./memories/memories-gate.js";
+import { queueGate } from "./Queue/queue-gate.js";
+import { runtimeGate } from "./Runtime/runtime-gate.js";
+import { agentGate } from "./Agents/agent-gate.js";
+import { memoriesGate } from "./Memories/memories-gate.js";
 import { getDb, closeDatabaseConnection } from "./shared/config/database.js";
 import { installProcessGuards } from "./shared/core/process-guards.js";
+import { approvalGate } from "./Approvals/approval-gate.js";
 
 // Before boot: a rejected job promise or a stray timer callback must be
 // recorded, never fatal. The drain handlers below still own real shutdown.
@@ -42,12 +43,13 @@ async function main() {
   // APR-1: approval sweeper also runs in worker for bullmq deployments (idempotent).
   // Worker-local shared instance: no socket server in this process (documented).
   try {
-    const { startApprovalSweeper } = await import("./approvals/approval-sweeper.js");
-    const { EventBroker, setSharedBroker } = await import("./event-broker/event-broker-gate.js");
+    const { EventBroker, setSharedBroker } = await import("./EventBroker/event-broker-gate.js");
     const workerBroker = new EventBroker();
     setSharedBroker(workerBroker);
-    startApprovalSweeper(workerBroker);
-  } catch {}
+    approvalGate.startSweeper(workerBroker);
+  } catch (err) {
+    console.warn("[worker] approval sweeper init failed:", err);
+  }
 
   console.log("[worker] scheduling maintenance repeatables and starting workers…");
   try {
@@ -73,6 +75,9 @@ async function main() {
     }
     isDraining = true;
     console.log(`[worker] ${signal} received — draining queues…`);
+    try {
+      approvalGate.stopSweeper();
+    } catch {}
     let drainFailed = false;
     try {
       // Bound the graceful close so a stuck job can't hold shutdown forever; DB still closes below.

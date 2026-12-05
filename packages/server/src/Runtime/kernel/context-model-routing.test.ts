@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { setLocalStoreDirForTests } from "../../shared/core/local-file.js";
-import { localUpsertModelModule } from "../../modules/module-local-store.js";
+import { localUpsertModelModule } from "../../Modules/module-local-store.js";
 import { ContextPipelineManager } from "./context-pipeline-manager.js";
 
 const MODULE_ID = "model-routing-regression";

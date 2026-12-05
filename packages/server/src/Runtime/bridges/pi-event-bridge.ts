@@ -1,5 +1,5 @@
 import type { AgentEvent, EventStream } from '@crowdspace/pi-core';
-import type { EventBroker } from '../../event-broker/event-broker-gate.js';
+import type { EventBroker } from '../../EventBroker/event-broker-gate.js';
 import { createChunkCoalescer, type ChunkCoalescer } from '../../shared/core/stream-coalescer.js';
 import type { ToolCallRecord, RuntimeEvent } from '../types.js';
 

@@ -10,9 +10,9 @@
 // mode §21 deferral introduces, so it gets an explicit guard.
 import { describe, expect, it } from "vitest";
 
-import { toolRegistry } from "../../tools/tools-gate.js";
+import { toolRegistry } from "../../Tools/tools-gate.js";
 import { DEFERRED_TOOL_IDS } from "./middlewares/tool-schema-middleware.js";
-import { BUILTIN_CAPABILITIES } from "../../capabilities/capabilities-gate.js";
+import { BUILTIN_CAPABILITIES } from "../../Capabilities/capabilities-gate.js";
 
 /** Tools named by at least one capability descriptor (discoverable + expandable). */
 function capabilityNamedTools(): Set<string> {

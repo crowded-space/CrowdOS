@@ -1,9 +1,9 @@
 import { inArray, lt, and, asc, or } from "drizzle-orm";
 import { getDb, isDatabaseConfigured, runWithDb } from "../shared/config/database.js";
-import { forEachWorkspaceDb } from "../workspace/workspace-gate.js";
+import { forEachWorkspaceDb } from "../Workspace/workspace-gate.js";
 import { runs } from "../db/schema.js";
 import { applyTransition } from "./runs-repository.js";
-import type { EventBroker } from "../event-broker/event-broker-gate.js";
+import type { EventBroker } from "../EventBroker/event-broker-gate.js";
 import { emitRunStatus } from "../shared/core/run-status-emitter.js";
 
 const ORPHAN_AFTER_MS = (() => {

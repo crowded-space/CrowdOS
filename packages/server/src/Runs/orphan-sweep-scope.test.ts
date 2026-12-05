@@ -20,7 +20,7 @@ vi.mock("../shared/config/database.js", () => ({
   runWithDb: async (_db: unknown, fn: () => unknown) => fn(),
 }));
 
-vi.mock("../workspace/workspace-gate.js", () => ({
+vi.mock("../Workspace/workspace-gate.js", () => ({
   forEachWorkspaceDb: async (fn: (db: unknown, workspaceId: string | null) => Promise<void>) => {
     await fn({}, "ws-scoped");
   },

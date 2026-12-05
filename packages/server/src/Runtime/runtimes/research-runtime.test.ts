@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { ResearchRuntime, dedupeEvidence, sortByFreshness } from "./research-runtime.js"
-import { searchProviderGate } from "../../search-providers/search-provider-gate.js"
-import { artifactsGate } from "../../artifacts/artifacts-gate.js"
+import { searchProviderGate } from "../../SearchProviders/search-provider-gate.js"
+import { artifactsGate } from "../../Artifacts/artifacts-gate.js"
 import { ProviderRegistry } from "../providers/provider-registry.js"
-import { EventBroker } from "../../event-broker/event-broker-gate.js"
+import { EventBroker } from "../../EventBroker/event-broker-gate.js"
 import { estimateTokens } from "../kernel/context-budget.js"
 import type { ContextPacket } from "../types.js"
-import type { SearchResult } from "../../search-providers/search-provider-gate.js"
+import type { SearchResult } from "../../SearchProviders/search-provider-gate.js"
 
 const origEnv = { ...process.env }
 
@@ -268,6 +268,75 @@ describe("ResearchRuntime evidence bundle + synthesis (RT-1)", () => {
     expect(capturedArtifacts.length).toBeGreaterThanOrEqual(2)
     const cite = capturedArtifacts.find((a) => (a as any).type === "citations")
     expect((cite as any).metadata.rawCount).toBe(0)
+  })
+
+  it("rethrows abort during synthesis and returns cancelled without persisting", async () => {
+    const controller = new AbortController()
+    const abortProvider: any = {
+      provider: "google",
+      supportsStreaming: false,
+      supportsTools: false,
+      async call(_config: any, req: any) {
+        const sys = String(req.systemPrompt || "")
+        if (sys.includes("Decompose")) {
+          return {
+            content: JSON.stringify({ subQuestions: ["q1"] }),
+            usage: { promptTokens: 5, completionTokens: 5, totalTokens: 10 },
+            finishReason: "stop",
+          }
+        }
+        controller.abort()
+        const { ProviderAbortError } = await import("../providers/provider-errors.js")
+        throw new ProviderAbortError("aborted during synthesis", "google")
+      },
+    }
+    ProviderRegistry.register(abortProvider)
+
+    const runtime = new ResearchRuntime()
+    const broker = new EventBroker()
+    const kernel: any = (runtime as any).kernel
+    vi.spyOn(kernel, "setAgentStatus").mockResolvedValue(undefined)
+    vi.spyOn(kernel, "emitThinking").mockImplementation(() => {})
+    const persistSpy = vi.spyOn(kernel, "persistMessage").mockResolvedValue(1)
+
+    const packet = makePacket({ abortSignal: controller.signal })
+    const res = await runtime.execute(packet as unknown as ContextPacket, broker)
+
+    expect(res.status).toBe("cancelled")
+    expect(persistSpy).not.toHaveBeenCalled()
+    expect(capturedArtifacts).toHaveLength(0)
+  })
+
+  it("template fallback when synthesis LLM throws before billing reports zero synthesis tokens", async () => {
+    const failingSynthProvider: any = {
+      provider: "google",
+      supportsStreaming: false,
+      supportsTools: false,
+      async call(_config: any, req: any) {
+        const sys = String(req.systemPrompt || "")
+        if (sys.includes("Decompose")) {
+          return {
+            content: JSON.stringify({ subQuestions: ["q1"] }),
+            usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+            finishReason: "stop",
+          }
+        }
+        throw new Error("synthesis service unavailable")
+      },
+    }
+    ProviderRegistry.register(failingSynthProvider)
+
+    const runtime = new ResearchRuntime()
+    const broker = new EventBroker()
+    const kernel: any = (runtime as any).kernel
+    vi.spyOn(kernel, "setAgentStatus").mockResolvedValue(undefined)
+    vi.spyOn(kernel, "emitThinking").mockImplementation(() => {})
+    vi.spyOn(kernel, "persistMessage").mockResolvedValue(1)
+
+    const res = await runtime.execute(makePacket() as unknown as ContextPacket, broker)
+
+    expect(res.status).toBe("completed")
+    expect(res.usage).toEqual({ promptTokens: 0, completionTokens: 0, totalTokens: 0 })
   })
 })
 

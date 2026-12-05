@@ -28,20 +28,20 @@ vi.mock("../../shared/sockets/register-socket-server.js", () => ({
   globalBroker: null,
 }));
 
-vi.mock("../../tools/safety/guard.js", () => ({
+vi.mock("../../Tools/safety/guard.js", () => ({
   Guard: { validatePath: () => "/tmp/perftest" },
 }));
 
-vi.mock("../../tools/safety/hardened-exec.js", () => ({
+vi.mock("../../Tools/safety/hardened-exec.js", () => ({
   execHardened: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
 }));
 
-vi.mock("../../agents/agent-gate.js", () => ({
+vi.mock("../../Agents/agent-gate.js", () => ({
   agentGate: { list: async () => [] },
 }));
 
 import { Column, Param, SQL, StringChunk } from "drizzle-orm";
-import type { AgentProfile } from "../../agents/agent-gate.js";
+import type { AgentProfile } from "../../Agents/agent-gate.js";
 import * as schemaModule from "../../db/schema.js";
 import { contextPipeline } from "./context-pipeline-manager.js";
 

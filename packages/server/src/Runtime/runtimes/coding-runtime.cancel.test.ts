@@ -7,7 +7,7 @@ vi.hoisted(() => {
 
 import { CodingRuntime } from "./coding-runtime.js";
 import { ProviderRegistry } from "../providers/provider-registry.js";
-import { EventBroker } from "../../event-broker/event-broker-gate.js";
+import { EventBroker } from "../../EventBroker/event-broker-gate.js";
 import { ProviderAbortError, ProviderTimeoutError } from "../providers/provider-errors.js";
 import type { ContextPacket, IProviderAdapter, LLMRequest, LLMResponse } from "../types.js";
 
@@ -191,4 +191,38 @@ describe("CAN-1 · CodingRuntime kill-mid-stream", () => {
     expect(result.status).toBe("cancelled");
     expect(attempts).toBe(0);
   }, 15000);
+
+  it("post-completion abort skips persisting finalContent and finalThoughts", async () => {
+    const controller = new AbortController();
+    const adapter: IProviderAdapter = {
+      provider: "cancel-test",
+      supportsStreaming: true,
+      supportsTools: true,
+      async call(_config, _request, onChunk): Promise<LLMResponse> {
+        onChunk?.({ content: "partial", isThoughts: false });
+        // Abort after response is produced but before runtime persists
+        controller.abort();
+        return {
+          content: "should not persist",
+          thoughts: "internal thoughts",
+          usage: { promptTokens: 5, completionTokens: 3, totalTokens: 8 },
+          finishReason: "stop",
+        };
+      },
+    };
+    ProviderRegistry.register(adapter);
+
+    const broker = new EventBroker();
+    const runtime = new CodingRuntime();
+    const kernel = (runtime as any).kernel;
+    const persistSpy = vi.spyOn(kernel, "persistMessage").mockResolvedValue(1);
+    vi.spyOn(kernel, "setAgentStatus").mockResolvedValue(undefined);
+    vi.spyOn(kernel, "emitThinking").mockImplementation(() => {});
+
+    const result = await runtime.execute(makePacket({ abortSignal: controller.signal }), broker);
+
+    expect(result.status).toBe("cancelled");
+    expect(result.finalResponse).toBe("");
+    expect(persistSpy).not.toHaveBeenCalled();
+  });
 });

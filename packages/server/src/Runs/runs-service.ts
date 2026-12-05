@@ -20,7 +20,7 @@ export async function resumeRun(runId: string, workspaceId?: string | null): Pro
   // audit MEDIUM-5: route the resume transition through the shared buffered
   // emitter — a throwing/missing broker keeps the event for a later flush
   // instead of dropping it in a bare try/catch.
-  const { getSharedBroker } = await import("../event-broker/event-broker-gate.js");
+  const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
   await emitRunStatus(getSharedBroker(), {
     runId: result.row.id,
     agentId: result.row.agentId,
@@ -67,7 +67,7 @@ export async function undoCompensation(
     // workspace-local. Same resolver the Repo panel and file tools use.
     try {
       const run = await getRunById(runId, workspaceId);
-      const { channelMountGate } = await import("../channel-mounts/channel-mount-gate.js");
+      const { channelMountGate } = await import("../ChannelMounts/channel-mount-gate.js");
       const root = await channelMountGate.effectiveRoot({
         channelId: run?.channelId ?? null,
         workspaceId: run?.workspaceId ?? "default",
@@ -79,7 +79,7 @@ export async function undoCompensation(
       // into the server's own tree. Fail loudly.
       return { ok: false, error: "no resolvable workspace root for compensation undo" };
     }
-    const { Guard } = await import("../tools/tools-gate.js");
+    const { Guard } = await import("../Tools/tools-gate.js");
     const fs = await import("node:fs/promises");
     const pathMod = await import("node:path");
     if (inverse.op === "delete") {

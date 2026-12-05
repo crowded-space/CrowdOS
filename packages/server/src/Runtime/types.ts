@@ -1,6 +1,6 @@
 import type { TokenUsage } from '../types/tool.types.js'
-import type { EventBroker } from '../event-broker/event-broker-gate.js'
-import type { VisibleCapability } from '../capabilities/capabilities-gate.js'
+import type { EventBroker } from '../EventBroker/event-broker-gate.js'
+import type { VisibleCapability } from '../Capabilities/capabilities-gate.js'
 
 export type { TokenUsage }
 

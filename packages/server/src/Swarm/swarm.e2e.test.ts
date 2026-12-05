@@ -9,8 +9,8 @@ const E2E_ROSTER = [
   { id: 'agent-worker-1', name: 'Crow-Worker-1', authorityLevel: 3, status: 'idle', modelModuleId: 'mod-worker-e2e' },
   { id: 'agent-worker-2', name: 'Crow-Worker-2', authorityLevel: 3, status: 'idle', modelModuleId: 'mod-worker-e2e' },
 ];
-vi.mock('../agents/agent-gate.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../agents/agent-gate.js')>();
+vi.mock('../Agents/agent-gate.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../Agents/agent-gate.js')>();
   return {
     ...actual,
     agentGate: {
@@ -25,7 +25,7 @@ vi.mock('../agents/agent-gate.js', async (importOriginal) => {
 // through the real pipeline. Pointing that resolution at the test adapter keeps
 // the delegation path genuine — a worker really is an agent with its own model
 // and instructions — without reaching a live provider.
-vi.mock('../modules/module-gate.js', () => ({
+vi.mock('../Modules/module-gate.js', () => ({
   moduleGate: {
     model: {
       get: async () => ({
@@ -41,9 +41,9 @@ vi.mock('../modules/module-gate.js', () => ({
 
 import { swarmGate } from './swarm-gate.js';
 import { resetSwarmForTests } from './swarm-repository.js';
-import { ProviderRegistry } from '../runtime/providers/provider-registry.js';
-import { EventBroker } from '../event-broker/event-broker-gate.js';
-import type { ContextPacket, IProviderAdapter } from '../runtime/types.js';
+import { ProviderRegistry } from '../Runtime/providers/provider-registry.js';
+import { EventBroker } from '../EventBroker/event-broker-gate.js';
+import type { ContextPacket, IProviderAdapter } from '../Runtime/types.js';
 
 describe('Swarm SW-1 e2e', () => {
   let broker: EventBroker;
@@ -149,7 +149,7 @@ describe('Swarm SW-1 e2e', () => {
     } as unknown as ContextPacket & { _modelConfig: unknown };
 
     // 1. Plan
-    const { RuntimeKernel } = await import('../runtime/kernel/runtime-kernel.js');
+    const { RuntimeKernel } = await import('../Runtime/kernel/runtime-kernel.js');
     const kernel = new RuntimeKernel();
     const planResult = await swarmGate.plan(packet, kernel as any, broker);
     expect(planResult.plan.tasks).toHaveLength(2);
@@ -205,7 +205,7 @@ describe('Swarm SW-1 e2e', () => {
     expect(verification.verdict).toBe('pass');
 
     // 5. Full SwarmRuntime e2e via runtime execute (uses same provider)
-    const { SwarmRuntime } = await import('../runtime/runtimes/swarm-runtime.js');
+    const { SwarmRuntime } = await import('../Runtime/runtimes/swarm-runtime.js');
     const runtime = new SwarmRuntime();
     const result = await runtime.execute(packet, broker);
     expect(result.status).toBe('completed');
@@ -306,7 +306,7 @@ describe('Swarm SW-1 e2e', () => {
 
     // Verifier should still allow honest partial as pass (since we have 1 success honestly reported)
     // Mock verifier provider for this test: we directly call fallback verifier without LLM (honest fallback)
-    const { RuntimeKernel } = await import('../runtime/kernel/runtime-kernel.js');
+    const { RuntimeKernel } = await import('../Runtime/kernel/runtime-kernel.js');
     const kernel = new RuntimeKernel();
     // Register a provider that will fail to trigger fallback path
     const failProvider: IProviderAdapter = {

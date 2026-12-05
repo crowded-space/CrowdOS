@@ -25,8 +25,8 @@ type InstructionPatch = {
 async function collectLocalInstructions(ctx: ContextBuildContext): Promise<string[]> {
   const { agent } = ctx;
   const workspaceId = ctx.workspaceId;
-  const { agentGate } = await import("../../../agents/agent-gate.js");
-  const { moduleGate } = await import("../../../modules/module-gate.js");
+  const { agentGate } = await import("../../../Agents/agent-gate.js");
+  const { moduleGate } = await import("../../../Modules/module-gate.js");
 
   const links = (await agentGate
     .getInstructionStack(agent.id, undefined, workspaceId)

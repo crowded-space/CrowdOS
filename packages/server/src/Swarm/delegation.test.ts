@@ -4,7 +4,7 @@ import { swarmGate } from "./swarm-gate.js";
 import { DelegationRejectedError, delegate, completeDelegation, estimateTokens } from "./delegation-service.js";
 import { listAllDelegations, resetDelegationRepositoryForTests } from "./delegation-repository.js";
 import { resetSwarmForTests } from "./swarm-repository.js";
-import { EventBroker } from "../event-broker/event-broker-gate.js";
+import { EventBroker } from "../EventBroker/event-broker-gate.js";
 
 describe("SW-2 Delegation contracts", () => {
   let broker: EventBroker;
@@ -238,7 +238,7 @@ describe("SW-2 Delegation contracts", () => {
       metadata: { runtimeType: "swarm", provider: "test", modelName: "m", modelModuleId: "mod", startedAt: new Date() },
       _modelConfig: { provider: "test", modelName: "m" },
       runId: c2,
-    } as unknown as import("../runtime/types.js").ContextPacket & { _modelConfig: unknown };
+    } as unknown as import("../Runtime/types.js").ContextPacket & { _modelConfig: unknown };
     let workerCalled = false;
     const executor = async () => {
       workerCalled = true;
@@ -266,7 +266,7 @@ describe("SW-2 Delegation contracts", () => {
       history: [],
       metadata: { runtimeType: "swarm", provider: "test", modelName: "m" },
       runId,
-    } as unknown as import("../runtime/types.js").ContextPacket;
+    } as unknown as import("../Runtime/types.js").ContextPacket;
     await swarmGate.dispatch({ plan, runId, packet, broker, workerExecutor: async () => "ok" });
 
     const all = await listAllDelegations();

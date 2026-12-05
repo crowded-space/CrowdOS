@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { EventBroker } from "../event-broker/event-broker-gate.js";
+import type { EventBroker } from "../EventBroker/event-broker-gate.js";
 import { createDelegation, getDelegationByChild, updateDelegationSummary } from "./delegation-repository.js";
 import type { DelegationRow } from "./delegation-repository.js";
 
@@ -40,7 +40,8 @@ export function estimateTokens(text: string): number {
   return Math.ceil(text.length / CHARS_PER_TOKEN);
 }
 
-export async function getChainDepth(parentRunId: string): Promise<number> {
+async function walkDelegationChain(parentRunId: string): Promise<{ visited: Set<string>; depth: number }> {
+  const visited = new Set<string>([parentRunId]);
   let depth = 0;
   let cur: string | null = parentRunId;
   const guard = new Set<string>();
@@ -50,28 +51,20 @@ export async function getChainDepth(parentRunId: string): Promise<number> {
     const row = await getDelegationByChild(cur);
     if (!row) break;
     depth++;
-    cur = row.parentRunId;
-    if (depth > 100) break;
+    const p = row.parentRunId;
+    if (!visited.has(p)) visited.add(p);
+    cur = p;
+    if (depth > 100 || visited.size > 100) break;
   }
-  return depth;
+  return { visited, depth };
+}
+
+export async function getChainDepth(parentRunId: string): Promise<number> {
+  return (await walkDelegationChain(parentRunId)).depth;
 }
 
 export async function getVisitedSet(parentRunId: string): Promise<Set<string>> {
-  const visited = new Set<string>([parentRunId]);
-  let cur: string | null = parentRunId;
-  const guard = new Set<string>();
-  while (cur) {
-    if (guard.has(cur)) break;
-    guard.add(cur);
-    const row = await getDelegationByChild(cur);
-    if (!row) break;
-    const p = row.parentRunId;
-    if (visited.has(p)) break;
-    visited.add(p);
-    cur = p;
-    if (visited.size > 100) break;
-  }
-  return visited;
+  return (await walkDelegationChain(parentRunId)).visited;
 }
 
 export async function summarizeChildResult(
@@ -86,7 +79,7 @@ export async function summarizeChildResult(
   let artifactRef: string | null = null;
   if (!opts.workspaceId) console.warn("[delegation] no workspaceId for artifact, using \"default\" scope");
   try {
-    const { artifactsGate } = await import("../artifacts/artifacts-gate.js");
+    const { artifactsGate } = await import("../Artifacts/artifacts-gate.js");
     const art = await artifactsGate.create({
       workspaceId: opts.workspaceId ?? "default",
       producerAgent: opts.producerAgent ?? "system",
@@ -134,7 +127,7 @@ export async function delegate(input: {
     throw new DelegationRejectedError("cycle", `delegation rejected: cycle detected — parent and child are same id ${parentRunId}`);
   }
 
-  const visited = await getVisitedSet(parentRunId);
+  const { visited, depth: parentDepth } = await walkDelegationChain(parentRunId);
   if (visited.has(childRunId)) {
     throw new DelegationRejectedError(
       "cycle",
@@ -142,7 +135,6 @@ export async function delegate(input: {
     );
   }
 
-  const parentDepth = await getChainDepth(parentRunId);
   const newDepth = parentDepth + 1;
   const maxDepth = getMaxDepth();
   if (!isGuardDisabled() && newDepth > maxDepth) {
@@ -210,14 +202,13 @@ export async function completeDelegation(input: {
   } else {
     // No prior delegate() call — create row lazily (e.g., inline child execution).
     // Same guards as delegate(): cycle check + depth check, not depth-only.
-    const visited = await getVisitedSet(parentRunId);
+    const { visited, depth: parentDepth } = await walkDelegationChain(parentRunId);
     if (visited.has(childRunId)) {
       throw new DelegationRejectedError(
         "cycle",
         `delegation rejected: cycle detected — child ${childRunId} is ancestor of parent ${parentRunId} (visited: ${[...visited].join(",")})`
       );
     }
-    const parentDepth = await getChainDepth(parentRunId);
     const newDepth = parentDepth + 1;
     const maxDepth = getMaxDepth();
     if (!isGuardDisabled() && newDepth > maxDepth) {
