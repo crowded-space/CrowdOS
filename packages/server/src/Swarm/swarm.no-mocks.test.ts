@@ -33,7 +33,7 @@ describe('Swarm SW-1 — no mocked template strings (grep ban)', () => {
     .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
     .map((f) => path.join(swarmDir, f));
 
-  const swarmRuntimePath = path.join(serverSrc, 'runtime', 'runtimes', 'swarm-runtime.ts');
+  const swarmRuntimePath = path.join(serverSrc, 'Runtime', 'runtimes', 'swarm-runtime.ts');
   const allChecked = [...swarmFiles, swarmRuntimePath];
 
   for (const file of allChecked) {
@@ -47,7 +47,7 @@ describe('Swarm SW-1 — no mocked template strings (grep ban)', () => {
   }
 
   it('legacy AgentSpawnManager file is retired', async () => {
-    const spawnPath = path.join(serverSrc, 'agents', 'agent-spawn-manager.ts');
+    const spawnPath = path.join(serverSrc, 'Agents', 'agent-spawn-manager.ts');
     expect(fs.existsSync(spawnPath)).toBe(false);
   });
 });

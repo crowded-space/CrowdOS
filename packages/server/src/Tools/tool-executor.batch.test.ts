@@ -1,5 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+// Hermetic DB fake via src/test-setup.ts so transitive and concurrent dynamic
+// imports of database.js never fall through to a real Postgres pool on CI.
+vi.hoisted(() => {
+  process.env.__SOCKET_FAKE_DB__ = "1";
+});
+
 vi.mock("../Skills/skills-gate.js", () => ({
   skillsGate: {
     getResolvedToolsForAgent: async () => [
@@ -17,24 +23,7 @@ vi.mock("../Skills/skills-gate.js", () => ({
   },
 }));
 
-vi.mock("../shared/config/database.js", () => ({
-  getDb: () => ({
-    query: {
-      agents: {
-        findFirst: async () => ({
-          id: "agent-probe",
-          name: "probe-agent",
-          authorityLevel: 3,
-          isOmniscient: true,
-        }),
-      },
-    },
-  }),
-  runWithDb: <T>(db: unknown, fn: () => T): T => fn(),
-  dbScopeKey: () => "global",
-  isDatabaseConfigured: () => true,
-}));
-
+import * as databaseMod from "../shared/config/database.js";
 import { ToolExecutor, classifyToolEffect } from "./tool-executor.js";
 import { toolRegistry } from "./tool-registry.js";
 import type { ToolResult } from "./tool-types.js";
@@ -79,6 +68,16 @@ function registerProbe(id: string, kind: "read" | "write", delayMs: number): voi
 }
 
 beforeAll(() => {
+  const fakeDb = (databaseMod as unknown as {
+    __socketTestDb?: { reset(): void; store: { agents: Record<string, unknown>[] } };
+  }).__socketTestDb;
+  fakeDb?.reset();
+  fakeDb?.store.agents.push({
+    id: "agent-probe",
+    name: "probe-agent",
+    authorityLevel: 3,
+    isOmniscient: true,
+  });
   registerProbe("rwp_read_a", "read", 120);
   registerProbe("rwp_read_b", "read", 100);
   registerProbe("rwp_write_a", "write", 80);
@@ -95,6 +94,10 @@ beforeAll(() => {
 });
 
 afterAll(() => {
+  const fakeDb = (databaseMod as unknown as {
+    __socketTestDb?: { reset(): void };
+  }).__socketTestDb;
+  fakeDb?.reset();
   for (const id of [
     "rwp_read_a", "rwp_read_b", "rwp_write_a", "rwp_write_b", "rwp_read_c", "rwp_write_c",
     "rwp_read_p1", "rwp_read_p2", "rwp_write_p1", "rwp_write_p2",

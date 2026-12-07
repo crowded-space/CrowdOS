@@ -92,7 +92,7 @@ describe("THR-015 thread message page via the Messages gate port", () => {
   });
 
   it("thread-service no longer imports message-local-store (gate lint regression)", () => {
-    const src = readFileSync(join(SRC, "threads", "thread-service.ts"), "utf8");
+    const src = readFileSync(join(SRC, "Threads", "thread-service.ts"), "utf8");
     // The module specifier, not prose: a bare comment mention stays allowed.
     expect(src).not.toContain("message-local-store.js");
     expect(src).toContain("messageGate.getThreadPage");

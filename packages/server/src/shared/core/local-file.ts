@@ -295,7 +295,7 @@ async function readText(path: string): Promise<string | null> {
   try {
     return await fs.readFile(path, "utf8");
   } catch (err: any) {
-    if (err?.code === "ENOENT") return null;
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return null;
     throw err;
   }
 }

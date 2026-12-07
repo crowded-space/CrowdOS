@@ -5,6 +5,7 @@ import { toolRegistry, resolveToolRoot } from "./tool-registry.js";
 import { validateAndCoerceToolArgs } from "./tool-arg-validator.js";
 import { skillsGate } from "../Skills/skills-gate.js";
 import { timeAsync, recordTiming } from "../shared/core/perf-metrics.js";
+import { getDb, runWithDb } from "../shared/config/database.js";
 import type { ToolResult, ToolExecutionContext, ToolEffectClass } from "./tool-types.js";
 import { ToolTimeoutError } from "./tool-types.js";
 import { approvalGate, APPROVAL_REUSABLE_TTL_MS } from "../Approvals/approval-gate.js";
@@ -388,7 +389,6 @@ export class ToolExecutor {
       }
       if (!agentDb) {
         try {
-          const { getDb } = await import("../shared/config/database.js");
           agentDb = getDb();
         } catch {
           agentDb = null;
@@ -437,12 +437,10 @@ export class ToolExecutor {
       // came from. Ambient authz disagreed with tenant identity in split-DB.
       // Local-only calls pass no handle, and resolution degrades through
       // the owning gates without requiring a database.
-      const { runWithDb } = await import("../shared/config/database.js");
       const withAgentDb = <T>(fn: () => Promise<T>): Promise<T> =>
         agentDb
           ? (runWithDb as (db: unknown, cb: () => Promise<T>) => Promise<T>)(agentDb, fn)
           : fn();
-      const { skillsGate } = await import("../Skills/skills-gate.js");
       const allowedTools = await withAgentDb(() =>
         skillsGate.getResolvedToolsForAgent(agentId, ctxWorkspaceId),
       );
@@ -701,7 +699,6 @@ export class ToolExecutor {
           try {
             const chId = (partialCtx as unknown as { channelId?: string })?.channelId;
             const wsId = (partialCtx as unknown as { workspaceId?: string })?.workspaceId;
-            const { getDb } = await import("../shared/config/database.js");
             const { channelSettings, workspaceSafetySettings } = await import("../db/schema.js");
             const { eq, and } = await import("drizzle-orm");
             const db = getDb();

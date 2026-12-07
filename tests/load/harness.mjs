@@ -5,9 +5,17 @@
  */
 import { setTimeout as sleep } from 'node:timers/promises';
 
+function readFlag(name) {
+  const prefix = `--${name}=`;
+  const idx = process.argv.findIndex((a) => a === `--${name}` || a.startsWith(prefix));
+  if (idx === -1) return undefined;
+  const arg = process.argv[idx];
+  return arg.startsWith(prefix) ? arg.slice(prefix.length) : process.argv[idx + 1];
+}
+
 const BASE_URL = process.env.BASE_URL || 'http://localhost:12077';
-const VUS = Number(process.env.VUS || process.argv.find(a=>a.startsWith('--vus'))?.split('=')[1] || 20);
-const DURATION_S = Number(process.env.DURATION || process.argv.find(a=>a.startsWith('--duration'))?.split('=')[1] || 30);
+const VUS = Number(process.env.VUS || readFlag('vus') || 20);
+const DURATION_S = Number(process.env.DURATION || readFlag('duration') || 30);
 const AUTH = process.env.API_KEY || process.env.AUTH_TOKEN || '';
 
 function headers() {

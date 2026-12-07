@@ -249,6 +249,7 @@ vi.mock("./shared/config/database.js", async (importOriginal) => {
   isNoDatabaseError: (err: unknown): boolean =>
     Boolean(err) && typeof err === "object" && (err as { code?: string }).code === "NO_DATABASE",
   isConnectionError: () => false,
+  isSchemaMismatchError: () => false,
   noteDbFailure: () => {},
   noteDbSuccess: () => {},
   resolveTier: () => ({ tier: "dual", url: "mock" }),

@@ -1,15 +1,20 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Cross-domain boundary: this suite exercises Queue timers, so the message
-// store (another domain) is faked at its gate. The real store and the real
-// local scheduler rows are used throughout.
-const { append, listGate } = vi.hoisted(() => ({
-  append: vi.fn(async (m: unknown) => m),
-  listGate: { wait: Promise.resolve() },
-}));
+// Hermetic inline-scheduler suite: runs under vi.useFakeTimers(), so CI's
+// job-wide DATABASE_URL must not initialize a real Postgres pool whose
+// socket/idle timers freeze under fake timers.
+const { append, listGate, savedDatabaseUrl } = vi.hoisted(() => {
+  const prev = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+  return {
+    append: vi.fn(async (m: unknown) => m),
+    listGate: { wait: Promise.resolve() },
+    savedDatabaseUrl: prev,
+  };
+});
 vi.mock("../Messages/message-gate.js", () => ({ messageGate: { append } }));
 // Hold the boot list phase open so a disarm can land inside it. Everything
 // else in the store stays real.
@@ -100,6 +105,11 @@ beforeEach(() => {
   listGate.wait = Promise.resolve();
   activeRuns.clear();
   setSharedBroker(new EventBroker());
+});
+
+afterAll(() => {
+  if (savedDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+  else process.env.DATABASE_URL = savedDatabaseUrl;
 });
 
 afterEach(() => {

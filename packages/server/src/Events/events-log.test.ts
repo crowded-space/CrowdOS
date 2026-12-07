@@ -241,7 +241,8 @@ describe("§30 workspace isolation · channel logs never cross", () => {
     const written = readdirSync(eventsDir());
     expect(written).toHaveLength(1);
     expect(written[0]).toMatch(/^[A-Za-z0-9_-]+\.jsonl$/);
-    expect(existsSync(join(dir, "..", "..", "etc", "passwd"))).toBe(false);
+    expect(existsSync(join(eventsDir(), "..", "..", "etc", "passwd"))).toBe(false);
+    expect(existsSync(join(eventsDir(), "..", "..", "etc", "passwd.jsonl"))).toBe(false);
   });
 });
 

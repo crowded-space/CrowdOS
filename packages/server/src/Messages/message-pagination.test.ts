@@ -19,6 +19,7 @@ import {
   workspaceOfChannel,
   InvalidMessageInputError,
 } from "./message-service.js";
+import * as dbSchema from "../db/schema.js";
 import { messages } from "../db/schema.js";
 import { messageGate } from "./message-gate.js";
 import { channelGate } from "../Channels/channel-gate.js";
@@ -95,7 +96,7 @@ const BASE_TS = Date.UTC(2026, 0, 1);
 
 describe.skipIf(!DATABASE_URL)("PERF-5 · keyset pagination page walk (real dev DB)", () => {
   let client: ReturnType<typeof postgres> | null = null;
-  let db: ReturnType<typeof drizzle> | null = null;
+  let db: ReturnType<typeof drizzle<typeof dbSchema>> | null = null;
   let connectionError = "";
 
   beforeAll(async () => {
@@ -111,7 +112,7 @@ describe.skipIf(!DATABASE_URL)("PERF-5 · keyset pagination page walk (real dev 
       connectionError = "messages table missing — run db:bootstrap first";
       return;
     }
-    db = drizzle(client);
+    db = drizzle(client, { schema: dbSchema });
 
     await client`delete from "channels" where "id" = ${CHANNEL_ID}`;
     await client`
@@ -159,9 +160,9 @@ describe.skipIf(!DATABASE_URL)("PERF-5 · keyset pagination page walk (real dev 
       ctx.skip();
       return;
     }
-    requireDb();
+    const testDb = requireDb();
 
-    const page1 = await getChannelMessagesPage(CHANNEL_ID, {});
+    const page1 = await getChannelMessagesPage(CHANNEL_ID, { db: testDb });
     expect(page1.messages).toHaveLength(50);
     expect(seqs(page1)).toEqual(Array.from({ length: 50 }, (_, i) => TOTAL - i));
     expect(page1.cursor).not.toBeNull();
@@ -169,7 +170,7 @@ describe.skipIf(!DATABASE_URL)("PERF-5 · keyset pagination page walk (real dev 
 
     const page2 = await getChannelMessagesPage(
       CHANNEL_ID,
-      { before: { timestamp: new Date(page1.cursor!.before.timestamp), seq: page1.cursor!.before.seq } }
+      { before: { timestamp: new Date(page1.cursor!.before.timestamp), seq: page1.cursor!.before.seq }, db: testDb }
     );
     expect(page2.messages).toHaveLength(50);
     expect(seqs(page2)).toEqual(Array.from({ length: 50 }, (_, i) => TOTAL - 50 - i));
@@ -177,7 +178,7 @@ describe.skipIf(!DATABASE_URL)("PERF-5 · keyset pagination page walk (real dev 
 
     const page3 = await getChannelMessagesPage(
       CHANNEL_ID,
-      { before: { timestamp: new Date(page2.cursor!.before.timestamp), seq: page2.cursor!.before.seq } }
+      { before: { timestamp: new Date(page2.cursor!.before.timestamp), seq: page2.cursor!.before.seq }, db: testDb }
     );
     expect(page3.messages).toHaveLength(20);
     expect(seqs(page3)).toEqual(Array.from({ length: 20 }, (_, i) => 20 - i));
@@ -192,9 +193,9 @@ describe.skipIf(!DATABASE_URL)("PERF-5 · keyset pagination page walk (real dev 
       ctx.skip();
       return;
     }
-    requireDb();
+    const testDb = requireDb();
 
-    const page = await getChannelMessagesPage(CHANNEL_ID, { limit: 30 });
+    const page = await getChannelMessagesPage(CHANNEL_ID, { limit: 30, db: testDb });
     const pairs = page.messages.map((m) => ({
       ts: new Date(m.timestamp).getTime(),
       seq: m.sequenceNumber,
@@ -211,9 +212,9 @@ describe.skipIf(!DATABASE_URL)("PERF-5 · keyset pagination page walk (real dev 
       ctx.skip();
       return;
     }
-    requireDb();
+    const testDb = requireDb();
 
-    const page = await getChannelMessagesPage(CHANNEL_ID, { limit: 10 });
+    const page = await getChannelMessagesPage(CHANNEL_ID, { limit: 10, db: testDb });
     expect(page.messages).toHaveLength(10);
     expect(seqs(page)[0]).toBe(TOTAL);
     expect(seqs(page)[9]).toBe(TOTAL - 9);
@@ -237,10 +238,11 @@ describe.skipIf(!DATABASE_URL)("PERF-5 · keyset pagination page walk (real dev 
       ctx.skip();
       return;
     }
-    requireDb();
+    const testDb = requireDb();
 
     const beyond = await getChannelMessagesPage(CHANNEL_ID, {
       before: { timestamp: new Date(BASE_TS), seq: 1 },
+      db: testDb,
     });
     expect(beyond.messages).toEqual([]);
     expect(beyond.cursor).toBeNull();

@@ -58,10 +58,21 @@ jobs:
         run: npm test --workspace @crowdspace/server -- src/Shared/core/failureModes.test.ts src/Observability/tracing.test.ts src/Memories/embeddings.test.ts
       - name: Full suite
         run: npm test --workspace @crowdspace/server
+      - name: Build
+        run: npm run build
       - name: Load smoke (SCL-1 — 100 sends / 10 swarms)
-        run: node tests/load/harness.mjs --vus 20 --duration 10
+        run: |
+          PORT=3001 node packages/server/dist/index.js &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3001/health >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl -sf http://localhost:3001/health >/dev/null
+          node tests/load/harness.mjs --vus 20 --duration 10
         env:
           BASE_URL: http://localhost:3001
       # 8h soak is staged: smoke runs on nightly, full 8h is manual via workflow_dispatch with SOAK_DURATION=8h
-      - name: Build
-        run: npm run build

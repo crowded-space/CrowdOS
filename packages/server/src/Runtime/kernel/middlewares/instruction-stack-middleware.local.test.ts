@@ -1,7 +1,15 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+// Local-tier suite: ensure env.ts boots without CI's job-wide DATABASE_URL so
+// InstructionStackMiddleware exercises collectLocalInstructions().
+const savedDatabaseUrl = vi.hoisted(() => {
+  const prev = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+  return prev;
+});
 import { setLocalStoreDirForTests } from "../../../shared/core/local-file.js";
 import { localUpsertInstructionModule } from "../../../Modules/module-local-store.js";
 import { localReplaceInstructionStack } from "../../../Agents/agent-instruction-stack-local-store.js";
@@ -59,6 +67,8 @@ describe("InstructionStackMiddleware (local tier)", () => {
   afterAll(() => {
     setLocalStoreDirForTests(null);
     rmSync(testDir, { recursive: true, force: true });
+    if (savedDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = savedDatabaseUrl;
   });
 
   it("pushes the agent's stack instructions in priority order", async () => {

@@ -58,6 +58,17 @@ describe("unprovisioned tenant handle falls back to local", () => {
     expect(await channelGate.get(id)).toBeNull();
   });
 
+  it("normalizes PG findFirst undefined miss to null in getChannel and getCategory", async () => {
+    const emptyPgHandle = {
+      query: {
+        channels: { findFirst: async () => undefined },
+        categories: { findFirst: async () => undefined },
+      },
+    };
+    expect(await channelGate.get("nonexistent-ch", emptyPgHandle)).toBeNull();
+    expect(await channelGate.getCategory("nonexistent-cat", emptyPgHandle)).toBeNull();
+  });
+
   it("serves the message page locally", async () => {
     const ws = "ws-unprov-msg-" + Date.now();
     const cat: any = await channelGate.createCategory({ name: "General", workspaceId: ws, createdBy: "t", position: 0 });

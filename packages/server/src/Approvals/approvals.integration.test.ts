@@ -51,9 +51,15 @@ const createdRunIds: string[] = [];
 const createdApprovalIds: string[] = [];
 let approvalRepo: ApprovalRepo | null = null;
 let runsRepo: RunsRepo | null = null;
+let dbMod: typeof import("../shared/config/database.js") | null = null;
+
+function withTestDb<T>(fn: () => Promise<T>): Promise<T> {
+  return dbMod!.runWithDb(dbMod!.getDb(), fn);
+}
 
 beforeAll(async () => {
   if (!probe.ok) return;
+  dbMod = await import("../shared/config/database.js");
   approvalRepo = await import("./approval-repository.js");
   runsRepo = await import("../Runs/runs-repository.js");
 });
@@ -71,13 +77,15 @@ afterAll(async () => {
 });
 
 async function createRunForTest(): Promise<string> {
-  const run = await runsRepo!.createRun({ agentId: `apr-int-agent-${randomUUID().slice(0,6)}`, channelId: `apr-ch-${randomUUID().slice(0,6)}`, workspaceId: "default", runtimeType: "agentic" });
-  if (!run) throw new Error("createRun returned null (RUNS_ENABLED false?)");
-  createdRunIds.push(run.id);
-  // walk to running so waiting_for_approval is legal
-  await runsRepo!.applyTransition(run.id, "starting");
-  await runsRepo!.applyTransition(run.id, "running");
-  return run.id;
+  return withTestDb(async () => {
+    const run = await runsRepo!.createRun({ agentId: `apr-int-agent-${randomUUID().slice(0,6)}`, channelId: `apr-ch-${randomUUID().slice(0,6)}`, workspaceId: "default", runtimeType: "agentic" });
+    if (!run) throw new Error("createRun returned null (RUNS_ENABLED false?)");
+    createdRunIds.push(run.id);
+    // walk to running so waiting_for_approval is legal
+    await runsRepo!.applyTransition(run.id, "starting");
+    await runsRepo!.applyTransition(run.id, "running");
+    return run.id;
+  });
 }
 
 describe.skipIf(!probe.ok)("Approvals APR-1 repository + risk mapping (DB integration)", () => {
@@ -178,7 +186,7 @@ describe.skipIf(!probe.ok)("Approvals APR-1 repository + risk mapping (DB integr
   it("TTL expiry sweeper flips pending→expired and run resumes as denied (default-deny)", async () => {
     const runId = await createRunForTest();
     // Transition to waiting_for_approval to simulate pause
-    const w = await runsRepo!.applyTransition(runId, "waiting_for_approval", { reason: "approval_required:test" });
+    const w = await withTestDb(() => runsRepo!.applyTransition(runId, "waiting_for_approval", { reason: "approval_required:test" }));
     expect(w?.to).toBe("waiting_for_approval");
 
     // Create pending that already expired (expiresAt in past)
@@ -203,12 +211,12 @@ describe.skipIf(!probe.ok)("Approvals APR-1 repository + risk mapping (DB integr
 
     // Simulate sweeper's run resume (also done by approvalSweeper.startApprovalSweeper)
     // For this isolated test, manually resume
-    const runAfter = await runsRepo!.getRunById(runId);
+    const runAfter = await withTestDb(() => runsRepo!.getRunById(runId));
     if (runAfter?.status === "waiting_for_approval") {
-      const resumed = await runsRepo!.applyTransition(runId, "running", { reason: "approval_expired_default_deny" });
+      const resumed = await withTestDb(() => runsRepo!.applyTransition(runId, "running", { reason: "approval_expired_default_deny" }));
       expect(resumed?.to).toBe("running");
     }
-    const finalRun = await runsRepo!.getRunById(runId);
+    const finalRun = await withTestDb(() => runsRepo!.getRunById(runId));
     expect(finalRun?.status).toBe("running");
   });
 

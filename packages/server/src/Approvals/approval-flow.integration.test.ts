@@ -29,9 +29,15 @@ const createdRunIds: string[] = [];
 const createdApprovalIds: string[] = [];
 let approvalRepo: ApprovalRepo | null = null;
 let runsRepo: RunsRepo | null = null;
+let dbMod: typeof import("../shared/config/database.js") | null = null;
+
+function withTestDb<T>(fn: () => Promise<T>): Promise<T> {
+  return dbMod!.runWithDb(dbMod!.getDb(), fn);
+}
 
 beforeAll(async () => {
   if (!probe.ok) return;
+  dbMod = await import("../shared/config/database.js");
   approvalRepo = await import("./approval-repository.js");
   runsRepo = await import("../Runs/runs-repository.js");
 });
@@ -45,12 +51,14 @@ afterAll(async () => {
 });
 
 async function createRunningRun(): Promise<string> {
-  const run = await runsRepo!.createRun({ agentId: `apr-flow-agent-${randomUUID().slice(0,6)}`, channelId: `apr-flow-ch-${randomUUID().slice(0,6)}`, workspaceId: "default", runtimeType: "agentic" });
-  if (!run) throw new Error("createRun null");
-  createdRunIds.push(run.id);
-  await runsRepo!.applyTransition(run.id, "starting");
-  await runsRepo!.applyTransition(run.id, "running");
-  return run.id;
+  return withTestDb(async () => {
+    const run = await runsRepo!.createRun({ agentId: `apr-flow-agent-${randomUUID().slice(0,6)}`, channelId: `apr-flow-ch-${randomUUID().slice(0,6)}`, workspaceId: "default", runtimeType: "agentic" });
+    if (!run) throw new Error("createRun null");
+    createdRunIds.push(run.id);
+    await runsRepo!.applyTransition(run.id, "starting");
+    await runsRepo!.applyTransition(run.id, "running");
+    return run.id;
+  });
 }
 
 async function getAgentForTool(): Promise<{ id: string; name: string }> {

@@ -6,7 +6,16 @@ import type { FastifyInstance } from "fastify";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Local-tier suite: CI sets DATABASE_URL job-wide, which flips PUT
+// /runtime-overrides to 409 and sends InstructionStackMiddleware to Postgres.
+// Clear it before env.ts loads and restore on teardown.
+const savedDatabaseUrl = vi.hoisted(() => {
+  const prev = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+  return prev;
+});
 
 import { setLocalStoreDirForTests } from "../shared/core/local-file.js";
 import { validatorCompiler } from "../shared/core/validation.js";
@@ -43,6 +52,11 @@ beforeEach(async () => {
     memorySharingPolicy: "vertical",
   });
   agentId = created.id;
+});
+
+afterAll(() => {
+  if (savedDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+  else process.env.DATABASE_URL = savedDatabaseUrl;
 });
 
 afterEach(async () => {

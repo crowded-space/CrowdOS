@@ -40,7 +40,7 @@ function rel(p: string): string {
 describe("THR-016 thread_sequences single-owner (Threads)", () => {
   it("no shared allocator remains and only Threads names the table", () => {
     expect(existsSync(join(SRC, "shared", "core", "thread-sequence.ts"))).toBe(false);
-    expect(existsSync(join(SRC, "threads", "thread-sequence-allocator.ts"))).toBe(true);
+    expect(existsSync(join(SRC, "Threads", "thread-sequence-allocator.ts"))).toBe(true);
 
     const files = walkTs(SRC);
     const importers = files.filter((f) => readFileSync(f, "utf8").includes("thread-sequence-allocator.js")).map(rel);
@@ -55,7 +55,7 @@ describe("THR-016 thread_sequences single-owner (Threads)", () => {
     ]);
 
     // Gate-to-gate: the Messages append path calls the Threads gate port.
-    const messageService = readFileSync(join(SRC, "messages", "message-service.ts"), "utf8");
+    const messageService = readFileSync(join(SRC, "Messages", "message-service.ts"), "utf8");
     expect(messageService).toContain("threadGate.allocateSequence(input.threadId, 1, tx)");
     expect(messageService).not.toContain("thread-sequence");
   });

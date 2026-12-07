@@ -95,13 +95,13 @@ async function resolveCategoryForRead(categoryId: string, workspaceId?: string |
 export async function getCategoryById(id: string, dbOverride?: any): Promise<any | null> {
   if (dbOverride) {
     try {
-      return await dbOverride.query.categories.findFirst({ where: eq(categories.id, id) });
+      return (await dbOverride.query.categories.findFirst({ where: eq(categories.id, id) })) ?? null;
     } catch (err) {
       if (!isSchemaMismatchError(err)) throw err;
       console.warn(`[channels] tenant PG schema missing; getCategoryById served locally`);
     }
   }
-  return (await localGetCategory(id)) ?? (await pgCatchNull(() => getDb().query.categories.findFirst({ where: eq(categories.id, id) })));
+  return (await localGetCategory(id)) ?? (await pgCatchNull(() => getDb().query.categories.findFirst({ where: eq(categories.id, id) }))) ?? null;
 }
 
 export async function listCategories(opts?: { limit?: number; offset?: number; workspaceId?: string | null; db?: any }) {
@@ -592,9 +592,9 @@ export async function createChannel(body: CreateChannelBody, dbOverride?: any, w
 export async function getChannel(id: string, dbOverride?: any, workspaceId?: string | null) {
   if (dbOverride) {
     try {
-      return await dbOverride.query.channels.findFirst({
+      return (await dbOverride.query.channels.findFirst({
       where: eq(channels.id, id),
-    });
+    })) ?? null;
     } catch (err) {
       // Unprovisioned tenant schema (stale BYODB): answer from local.
       if (!isSchemaMismatchError(err)) throw err;
@@ -605,7 +605,7 @@ export async function getChannel(id: string, dbOverride?: any, workspaceId?: str
     const scoped = await localGetChannel(id, workspaceId);
     if (scoped) return scoped;
   }
-  return (await localGetChannel(id)) ?? (await pgCatchNull(() => getDb().query.channels.findFirst({ where: eq(channels.id, id) })));
+  return (await localGetChannel(id)) ?? (await pgCatchNull(() => getDb().query.channels.findFirst({ where: eq(channels.id, id) }))) ?? null;
 }
 
 function isProtectedGeneralChannel(channel: { name?: unknown }): boolean {
