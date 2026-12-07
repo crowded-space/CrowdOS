@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import type { ContextPacket, RuntimeResult, RuntimeEvent, ToolCallRecord, HistoryMessage, ResumeContext, TokenUsage } from '../types.js'
+import type { ContextPacket, RuntimeResult, RuntimeEvent, ToolCallRecord, HistoryMessage, ResumeContext, TokenUsage, ModelModuleConfig } from '../types.js'
 import type { EventBroker } from '../../EventBroker/event-broker-gate.js'
 import { BaseRuntime } from './base-runtime.js'
-import { enforcePerIterationBudget } from '../kernel/context-budget.js'
+import { enforcePerIterationBudget, resolvePacketContextCap } from '../kernel/context-budget.js'
+import { compactContext, shouldProactivelyCompact } from '../kernel/context-compactor.js'
+import { isContextLengthError } from '../providers/provider-errors.js'
 import { formatToolOutputWithSpillover } from '../kernel/tool-output-formatter.js'
 import { DoomLoopGuard } from '../kernel/doom-loop-guard.js'
 import { toolsGate } from '../../Tools/tools-gate.js'
@@ -71,6 +73,44 @@ export class AgenticRuntime extends BaseRuntime {
         // §21 lazy expansion: union in any capability schemas expanded during this run.
         tempPacket = this.withExpandedTools(tempPacket)
 
+        const modelConfig = (packet as unknown as { _modelConfig?: ModelModuleConfig })._modelConfig
+        const effectiveCap = resolvePacketContextCap(tempPacket)
+        const activeUserInput = iteration > 1 && perIterationBudgetEnabled ? '' : tempPacket.userInput
+        const activeMemoryPreview = iteration > 1 && perIterationBudgetEnabled ? undefined : tempPacket.memoryPreviewBlock
+
+        if (
+          perIterationBudgetEnabled &&
+          effectiveCap &&
+          shouldProactivelyCompact({
+            systemPrompt: tempPacket.systemPrompt,
+            history: localHistory,
+            userInput: activeUserInput,
+            memoryPreviewBlock: activeMemoryPreview,
+            tools: tempPacket.tools,
+            capTokens: effectiveCap,
+          })
+        ) {
+          const compaction = await compactContext({
+            history: localHistory,
+            systemPrompt: tempPacket.systemPrompt,
+            userInput: activeUserInput,
+            memoryPreviewBlock: activeMemoryPreview,
+            tools: tempPacket.tools,
+            capTokens: effectiveCap,
+            workspaceId: packet.workspaceId,
+            channelId: packet.channelId,
+            modelConfig,
+            abortSignal: packet.abortSignal,
+          })
+          if (compaction.usage) {
+            addUsage(totalUsage, compaction.usage as CacheableTokenUsage)
+          }
+          if (compaction.compacted) {
+            localHistory.splice(0, localHistory.length, ...compaction.history)
+            tempPacket = { ...tempPacket, history: [...localHistory] }
+          }
+        }
+
         // PERF-3: re-check the same char/token budget the assembler enforced,
         // now that monologue + tool-result turns have been appended. The memory
         // preview is injected on iteration 1 only — later calls rely on history.
@@ -81,11 +121,45 @@ export class AgenticRuntime extends BaseRuntime {
           })
         }
 
-        const llmResponse = await this.kernel.callLLM(
-          tempPacket,
-          broker,
-          iteration > 1 && perIterationBudgetEnabled ? '' : undefined
-        )
+        let llmResponse
+        try {
+          llmResponse = await this.kernel.callLLM(
+            tempPacket,
+            broker,
+            iteration > 1 && perIterationBudgetEnabled ? '' : undefined
+          )
+        } catch (llmErr) {
+          if (!isContextLengthError(llmErr)) throw llmErr
+          const compaction = await compactContext({
+            history: localHistory,
+            systemPrompt: tempPacket.systemPrompt,
+            userInput: activeUserInput,
+            memoryPreviewBlock: activeMemoryPreview,
+            tools: tempPacket.tools,
+            capTokens: effectiveCap,
+            force: true,
+            workspaceId: packet.workspaceId,
+            channelId: packet.channelId,
+            modelConfig,
+            abortSignal: packet.abortSignal,
+          })
+          if (compaction.usage) {
+            addUsage(totalUsage, compaction.usage as CacheableTokenUsage)
+          }
+          localHistory.splice(0, localHistory.length, ...compaction.history)
+          tempPacket = { ...tempPacket, history: [...localHistory] }
+          if (perIterationBudgetEnabled) {
+            tempPacket = enforcePerIterationBudget(tempPacket, {
+              dropMemoryPreview: iteration > 1,
+              iterationIndex: iteration,
+            })
+          }
+          llmResponse = await this.kernel.callLLM(
+            tempPacket,
+            broker,
+            iteration > 1 && perIterationBudgetEnabled ? '' : undefined
+          )
+        }
 
         addUsage(totalUsage, llmResponse.usage as CacheableTokenUsage)
 

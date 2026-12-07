@@ -40,7 +40,7 @@ export function isProviderError(err: unknown): err is ProviderError {
 export const RETRYABLE_HTTP_STATUSES: ReadonlySet<number> = new Set([408, 429, 500, 502, 503, 504, 529]);
 
 const CONTEXT_LENGTH_RE =
-  /context_length_exceeded|maximum context length|prompt is too long|exceeds the maximum number of tokens|input token count exceeds/i;
+  /context_length_exceeded|maximum context length|prompt is too long|exceeds the maximum number of tokens|input token count exceeds|request_too_large|payload too large|request entity too large|token limit exceeded/i;
 
 export function parseRetryAfterMs(header: string | null | undefined, maxMs = 30_000): number | undefined {
   if (!header) return undefined;
@@ -88,6 +88,10 @@ export class ProviderContextLengthError extends ProviderHttpError {
   }
 }
 
+export function isContextLengthError(err: unknown): err is ProviderContextLengthError {
+  return err instanceof ProviderContextLengthError;
+}
+
 export function createProviderHttpError(
   adapterName: string,
   provider: string,
@@ -95,7 +99,10 @@ export function createProviderHttpError(
   bodyText: string,
   retryAfterHeader?: string | null,
 ): ProviderHttpError {
-  if (status === 400 && CONTEXT_LENGTH_RE.test(bodyText)) {
+  if (
+    status === 413 ||
+    ((status === 400 || status === 422) && CONTEXT_LENGTH_RE.test(bodyText))
+  ) {
     return new ProviderContextLengthError(adapterName, provider, status, bodyText);
   }
   const retryAfterMs = parseRetryAfterMs(retryAfterHeader);

@@ -9,8 +9,8 @@ The shape is three linked choices. First, the loop owns ordering while Tools own
 
 ## How it works
 1. The run is already `running` with a heartbeat; the agentic loop marks the agent working + thinking and snapshots history for this iteration (`agentic-runtime.ts:35`, `runtime-kernel.ts:238`).
-2. Per iteration (max `policies.maxIterations`): abort-check, then `enforcePerIterationBudget` re-clamps the prompt (preview dropped after iteration 1 unless `PER_ITERATION_BUDGET=false`) (`agentic-runtime.ts:67`).
-3. `callLLM` streams the turn through the coalescer; usage accumulates and thoughts persist as internal messages with a fire-and-forget reflection note (`agentic-runtime.ts:107`, `runtime-kernel.ts:75`).
+2. Per iteration (max `policies.maxIterations`): abort-check, proactive compaction check (`shouldProactivelyCompact` → `compactContext` when `PER_ITERATION_BUDGET !== 'false'`), then `enforcePerIterationBudget` re-clamps the prompt (preview dropped after iteration 1 unless `PER_ITERATION_BUDGET=false`) (`agentic-runtime.ts`, `context-compactor.ts`).
+3. `callLLM` streams the turn through the coalescer; on `isContextLengthError` (`ProviderContextLengthError` from HTTP `413` or `400`/`422` matching `CONTEXT_LENGTH_RE`), the loop catches once per step, runs `compactContext` with `force: true`, updates `localHistory` in-place (persisting across steps `k+1`/`k+2`), folds summarizer tokens into `totalUsage`, and retries `callLLM` at most once (a second overflow fails cleanly); usage accumulates and thoughts persist as internal messages with a fire-and-forget reflection note (`agentic-runtime.ts`, `coding-runtime.ts`, `provider-errors.ts`, `runtime-kernel.ts:75`).
 4. An `agent_complete` native call breaks the loop with its `response` as the final answer — no tools run that turn (`agentic-runtime.ts:107`).
 5. Otherwise executable calls fan out through `toolsGate.executeBatch`, which classifies read vs write (unknown names default `write`/serial) and runs early reads bounded-parallel then the serial tail, ordered results always (`agentic-runtime.ts:174`, `tool-executor.ts:230-236`).
 6. Each call may pause: bash `ASK` (or FS policy miss) checks a reusable grant, else creates a `pending` approval, walks `running → waiting_for_approval`, emits `approval.requested`, and waits broker-event fast path + 1s→5s poll under a TTL+2.5s ceiling (`tool-executor.ts:415`, `tool-executor.ts:468`, `tool-executor.ts:316`).
@@ -32,7 +32,7 @@ Related: <./Runtime router and flavors.md> (how the agentic flavor is selected),
 Real: iteration cap with per-iteration budget re-check, ordered batch execution with read/write split, 8k output clamp, per-call checkpoint touches, resume skip with `[resumed]` markers, and the full approval pause/wait/resume cycle. Flag-gated: per-iteration budget (`PER_ITERATION_BUDGET=false` disables the re-check), batch scheduler shape (`TOOL_RWP=false` restores legacy scheduling). Stub: none in this loop.
 
 ## Alignment notes
-`none found`
+- Stage 4B overflow recovery & compaction parity: both `AgenticRuntime` (`localHistory` in-place splice) and `CodingRuntime` (`reactiveCompactionState` closure shared between async `transformContext` and `piAdapter` without modifying `packages/pi-core`) perform proactive `shouldProactivelyCompact` → `compactContext` and max-1-retry reactive `ProviderContextLengthError` recovery, persisting compacted history into subsequent steps and folding summarizer usage into `totalUsage`.
 
 ## User Decision:
 

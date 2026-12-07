@@ -2,6 +2,7 @@ import type {
   ContextPacket,
   RuntimeResult,
   LLMRequest,
+  LLMResponse,
   ModelModuleConfig,
   HistoryMessage,
   RawToolCall,
@@ -22,7 +23,9 @@ import {
 } from '@crowdspace/pi-core';
 import { PiToolBridge, type PiToolBridgeContext } from '../bridges/pi-tool-bridge.js';
 import { PiEventBridge } from '../bridges/pi-event-bridge.js';
-import { enforcePerIterationBudget } from '../kernel/context-budget.js';
+import { enforcePerIterationBudget, resolvePacketContextCap } from '../kernel/context-budget.js';
+import { compactContext, shouldProactivelyCompact } from '../kernel/context-compactor.js';
+import { isContextLengthError } from '../providers/provider-errors.js';
 import { formatToolOutputWithSpillover, clampToolOutputSync } from '../kernel/tool-output-formatter.js';
 import { DoomLoopGuard } from '../kernel/doom-loop-guard.js';
 import { toolsGate } from '../../Tools/tools-gate.js';
@@ -146,6 +149,8 @@ export class CodingRuntime extends BaseRuntime {
       const resumeContext = (packet as unknown as { resumeContext?: ResumeContext | null }).resumeContext ?? null;
       const completedIds = new Set(resumeContext?.completedCallIds ?? []);
       const perIterationBudgetEnabled = process.env.PER_ITERATION_BUDGET !== 'false';
+      let reactiveCompactionState: { baseRawCount: number; compactedHistory: HistoryMessage[] } | null = null;
+      let lastRawNonSystemCount = 0;
 
       // Construct dynamic PiModelAdapter that invokes the registered ProviderAdapter.
       // The run's abortSignal rides through pi-core (CAN-1): loop boundaries,
@@ -179,27 +184,56 @@ export class CodingRuntime extends BaseRuntime {
         };
 
         // CAN-1: pre-stream retry policy + caller signal into the provider fetch
-        const response = await this.invokeProviderWithPreStreamRetry(async (markStreamStarted) =>
-          adapter.call(
-            {
-              ...modelConfig,
-              ...config,
-            },
-            llmRequest,
-            (chunk) => {
-              markStreamStarted();
-              if (onChunk) {
-                onChunk({
-                  content: chunk.content,
-                  thoughts: chunk.thoughts,
-                  isThoughts: chunk.isThoughts,
-                });
-              }
-            },
-            { signal: signal ?? packet.abortSignal }
-          ),
-          signal ?? packet.abortSignal
-        );
+        const invokeAdapterOnce = () =>
+          this.invokeProviderWithPreStreamRetry(async (markStreamStarted) =>
+            adapter.call(
+              {
+                ...modelConfig,
+                ...config,
+              },
+              llmRequest,
+              (chunk) => {
+                markStreamStarted();
+                if (onChunk) {
+                  onChunk({
+                    content: chunk.content,
+                    thoughts: chunk.thoughts,
+                    isThoughts: chunk.isThoughts,
+                  });
+                }
+              },
+              { signal: signal ?? packet.abortSignal }
+            ),
+            signal ?? packet.abortSignal
+          );
+
+        let response: LLMResponse;
+        try {
+          response = await invokeAdapterOnce();
+        } catch (err) {
+          if (!isContextLengthError(err)) throw err;
+          const compaction = await compactContext({
+            history,
+            systemPrompt: llmRequest.systemPrompt,
+            userInput: llmRequest.userPrompt,
+            tools: llmRequest.tools,
+            capTokens: resolvePacketContextCap(packet),
+            force: true,
+            workspaceId: packet.workspaceId,
+            channelId: packet.channelId,
+            modelConfig,
+            abortSignal: signal ?? packet.abortSignal,
+          });
+          if (compaction.usage) {
+            addUsage(totalUsage, compaction.usage as CacheableTokenUsage);
+          }
+          reactiveCompactionState = {
+            baseRawCount: lastRawNonSystemCount || history.length,
+            compactedHistory: compaction.history,
+          };
+          llmRequest.history = compaction.history;
+          response = await invokeAdapterOnce();
+        }
         if (response.usage) {
           addUsage(totalUsage, response.usage as CacheableTokenUsage);
         }
@@ -263,20 +297,32 @@ export class CodingRuntime extends BaseRuntime {
           );
           return additions.length > 0 ? [...currentTools, ...additions] : currentTools;
         },
-        transformContext: (messages, ctx) => {
-          if (!perIterationBudgetEnabled) return [...messages];
+        transformContext: async (messages, ctx) => {
           const systemMsgs: PiMessage[] = [];
-          const nonSystemMsgs: HistoryMessage[] = [];
+          const rawNonSystem: HistoryMessage[] = [];
           for (const m of messages) {
             if (m.role === 'system') {
               systemMsgs.push(m);
             } else {
-              nonSystemMsgs.push(piToHistoryMessage(m));
+              rawNonSystem.push(piToHistoryMessage(m));
             }
           }
+          lastRawNonSystemCount = rawNonSystem.length;
+
+          let workingHistory: HistoryMessage[] = reactiveCompactionState
+            ? [
+                ...reactiveCompactionState.compactedHistory,
+                ...rawNonSystem.slice(reactiveCompactionState.baseRawCount),
+              ]
+            : rawNonSystem;
+
+          if (!perIterationBudgetEnabled) {
+            return [...systemMsgs, ...workingHistory.map(historyToPiMessage)];
+          }
+
           const tempPacket: ContextPacket = {
             ...packet,
-            history: nonSystemMsgs,
+            history: workingHistory,
             memoryPreviewBlock: ctx.step > 1 ? undefined : packet.memoryPreviewBlock,
             tools: ctx.tools.map((t) => ({
               name: t.name,
@@ -284,10 +330,50 @@ export class CodingRuntime extends BaseRuntime {
               inputSchema: t.parameters as Record<string, unknown>,
             })),
           };
-          const budgeted = enforcePerIterationBudget(tempPacket, {
-            dropMemoryPreview: ctx.step > 1,
-            iterationIndex: ctx.step,
-          });
+          const effectiveCap = resolvePacketContextCap(tempPacket);
+          const activeUserInput = ctx.step > 1 ? '' : packet.userInput;
+          if (
+            effectiveCap &&
+            shouldProactivelyCompact({
+              systemPrompt: tempPacket.systemPrompt,
+              history: workingHistory,
+              userInput: activeUserInput,
+              memoryPreviewBlock: tempPacket.memoryPreviewBlock,
+              tools: tempPacket.tools,
+              capTokens: effectiveCap,
+            })
+          ) {
+            const compaction = await compactContext({
+              history: workingHistory,
+              systemPrompt: tempPacket.systemPrompt,
+              userInput: activeUserInput,
+              memoryPreviewBlock: tempPacket.memoryPreviewBlock,
+              tools: tempPacket.tools,
+              capTokens: effectiveCap,
+              workspaceId: packet.workspaceId,
+              channelId: packet.channelId,
+              modelConfig,
+              abortSignal: ctx.signal ?? packet.abortSignal,
+            });
+            if (compaction.usage) {
+              addUsage(totalUsage, compaction.usage as CacheableTokenUsage);
+            }
+            if (compaction.compacted) {
+              workingHistory = compaction.history;
+              reactiveCompactionState = {
+                baseRawCount: lastRawNonSystemCount,
+                compactedHistory: compaction.history,
+              };
+            }
+          }
+
+          const budgeted = enforcePerIterationBudget(
+            { ...tempPacket, history: workingHistory },
+            {
+              dropMemoryPreview: ctx.step > 1,
+              iterationIndex: ctx.step,
+            },
+          );
           return [...systemMsgs, ...budgeted.history.map(historyToPiMessage)];
         },
         executeToolBatch: async (calls, ctx) => {
@@ -465,7 +551,7 @@ export class CodingRuntime extends BaseRuntime {
       });
 
       const { finalContent, finalThoughts, usage } = await activeBridge.waitForCompletion();
-      const rawBestUsage = usage.totalTokens >= totalUsage.totalTokens ? usage : totalUsage;
+      const rawBestUsage = totalUsage.totalTokens >= usage.totalTokens ? totalUsage : usage;
       const bestUsage = mergeCacheUsage(rawBestUsage, totalUsage);
 
       if (packet.abortSignal?.aborted) {
@@ -560,7 +646,7 @@ export class CodingRuntime extends BaseRuntime {
       } catch {}
 
       const errWithMeta = err as { usage?: CacheableTokenUsage; stopReason?: string; name?: string; message?: string };
-      const rawBestUsage = errWithMeta?.usage && errWithMeta.usage.totalTokens >= totalUsage.totalTokens
+      const rawBestUsage = errWithMeta?.usage && errWithMeta.usage.totalTokens > totalUsage.totalTokens
         ? errWithMeta.usage
         : totalUsage;
       const bestUsage = mergeCacheUsage(rawBestUsage, totalUsage);

@@ -14,7 +14,8 @@ import { skillsGate } from "../../Skills/skills-gate.js";
 import { channelMountGate } from "../../ChannelMounts/channel-mount-gate.js";
 import { setLocalStoreDirForTests, localStoreDirsForTests } from "../../shared/core/local-file.js";
 import * as databaseMod from "../../shared/config/database.js";
-import type { ContextPacket, IProviderAdapter, IRuntime, LLMRequest, LLMResponse } from "../types.js";
+import { createProviderHttpError } from "../providers/provider-errors.js";
+import type { ContextPacket, HistoryMessage, IProviderAdapter, IRuntime, LLMRequest, LLMResponse } from "../types.js";
 
 /**
  * §23 Conformance Requirement: every runtime — composed, forked, or dedicated —
@@ -901,6 +902,176 @@ describe("§23 behavioral runtime contract parity (agentic & coding)", () => {
         totalTokens: 150,
         cacheReadTokens: 80,
         cacheWriteTokens: 20,
+      });
+    },
+  );
+
+  it.each(PARITY_RUNTIMES)(
+    "%s: (10) reactive ProviderContextLengthError triggers compaction + 1 retry, persists compacted history across k+1/k+2, and accounts summarizer tokens",
+    async (runtimeType, createRuntime) => {
+      const root = await makeTempRoot();
+      const storeBase = await makeTempRoot();
+      setLocalStoreDirForTests(storeBase);
+      await fs.writeFile(path.join(root, "step.txt"), "ok", "utf8");
+
+      const provider = `conf-overflow-recover-${runtimeType}-${++providerCounter}`;
+      let mainCalls = 0;
+      let summarizerCalls = 0;
+      const historyLengths: number[] = [];
+      const sawSummaryFlags: boolean[] = [];
+
+      const seedHistory: HistoryMessage[] = [
+        { role: "user", content: "Earlier user turn 1", timestamp: new Date() },
+        { role: "assistant", content: "Earlier assistant turn 1", isSelf: true, timestamp: new Date() },
+        { role: "user", content: "Earlier user turn 2", timestamp: new Date() },
+        { role: "assistant", content: "Earlier assistant turn 2", isSelf: true, timestamp: new Date() },
+        { role: "user", content: "Earlier user turn 3", timestamp: new Date() },
+        { role: "assistant", content: "Earlier assistant turn 3", isSelf: true, timestamp: new Date() },
+      ];
+
+      const adapter: IProviderAdapter = {
+        provider,
+        supportsStreaming: false,
+        supportsTools: true,
+        async call(_cfg, req: LLMRequest): Promise<LLMResponse> {
+          if (req.systemPrompt.includes("You are a conversation context compactor.")) {
+            summarizerCalls++;
+            return {
+              content: "## Goal\nRecover\n## Completed\nTurns 1-2\n## Files Touched\nstep.txt\n## Key Decisions\nCompact\n## Open Items\nContinue",
+              usage: { promptTokens: 25, completionTokens: 15, totalTokens: 40 },
+              finishReason: "stop",
+            };
+          }
+
+          mainCalls++;
+          const hist = req.history ?? [];
+          historyLengths.push(hist.length);
+          sawSummaryFlags.push(hist.some((m) => m.content.includes("[CONVERSATION COMPACTED SUMMARY]")));
+
+          if (mainCalls === 1) {
+            throw createProviderHttpError("TestAdapter", provider, 413, "payload too large");
+          }
+          if (mainCalls === 2) {
+            return {
+              content: "Step 1 recovered.",
+              toolCalls: [{ id: "call_rec_1", name: "read_file", input: { path: "step.txt" } }],
+              usage: { promptTokens: 50, completionTokens: 10, totalTokens: 60 },
+              finishReason: "tool_use",
+            };
+          }
+          if (mainCalls === 3) {
+            return {
+              content: "Step k+1.",
+              toolCalls: [{ id: "call_rec_2", name: "read_file", input: { path: "step.txt" } }],
+              usage: { promptTokens: 55, completionTokens: 10, totalTokens: 65 },
+              finishReason: "tool_use",
+            };
+          }
+          return {
+            content: "Step k+2 completed.",
+            usage: { promptTokens: 60, completionTokens: 12, totalTokens: 72 },
+            finishReason: "stop",
+          };
+        },
+      };
+      ProviderRegistry.register(adapter);
+
+      vi.spyOn(channelMountGate, "effectiveRoot").mockResolvedValue({ path: root } as never);
+      vi.spyOn(agentGate, "getById").mockResolvedValue({
+        id: "agent-conformance",
+        name: "ConformanceAgent",
+        authorityLevel: 1,
+        isOmniscient: false,
+      } as never);
+      vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockResolvedValue(["read_file"]);
+
+      const runtime = createRuntime();
+      spyKernel(runtime);
+
+      const res = await runtime.execute(
+        makePacket(runtimeType, provider, {
+          workspaceId: "ws-overflow-conf",
+          channelId: `ch-overflow-${runtimeType}`,
+          history: seedHistory,
+        }),
+        new EventBroker(),
+      );
+
+      expect(res.status).toBe("completed");
+      expect(mainCalls).toBe(4);
+      expect(summarizerCalls).toBe(1);
+      // Initial call had full uncompacted history; retry + k+1 + k+2 all carry the compacted summary
+      expect(sawSummaryFlags).toEqual([false, true, true, true]);
+      expect(historyLengths[1]).toBeLessThan(historyLengths[0]);
+      expect(historyLengths[2]).toBeLessThan(historyLengths[0] + 2);
+      expect(historyLengths[2]).toBeLessThanOrEqual(historyLengths[1] + 3);
+      expect(historyLengths[3]).toBe(historyLengths[2] + 2);
+      // Summarizer (25/15/40) + 3 successful main calls (50/10/60 + 55/10/65 + 60/12/72)
+      expect(res.usage).toEqual({
+        promptTokens: 190,
+        completionTokens: 47,
+        totalTokens: 237,
+      });
+    },
+  );
+
+  it.each(PARITY_RUNTIMES)(
+    "%s: (11) reactive overflow retry is capped at max 1 retry per step and fails cleanly if retry also overflows",
+    async (runtimeType, createRuntime) => {
+      const storeBase = await makeTempRoot();
+      setLocalStoreDirForTests(storeBase);
+
+      const provider = `conf-overflow-cap-${runtimeType}-${++providerCounter}`;
+      let mainCalls = 0;
+      let summarizerCalls = 0;
+
+      const seedHistory: HistoryMessage[] = [
+        { role: "user", content: "Turn 1", timestamp: new Date() },
+        { role: "assistant", content: "Reply 1", isSelf: true, timestamp: new Date() },
+        { role: "user", content: "Turn 2", timestamp: new Date() },
+        { role: "assistant", content: "Reply 2", isSelf: true, timestamp: new Date() },
+        { role: "user", content: "Turn 3", timestamp: new Date() },
+        { role: "assistant", content: "Reply 3", isSelf: true, timestamp: new Date() },
+      ];
+
+      const adapter: IProviderAdapter = {
+        provider,
+        supportsStreaming: false,
+        supportsTools: true,
+        async call(_cfg, req: LLMRequest): Promise<LLMResponse> {
+          if (req.systemPrompt.includes("You are a conversation context compactor.")) {
+            summarizerCalls++;
+            return {
+              content: "## Goal\nTest\n## Completed\nNone\n## Files Touched\nNone\n## Key Decisions\nNone\n## Open Items\nFail",
+              usage: { promptTokens: 20, completionTokens: 10, totalTokens: 30 },
+              finishReason: "stop",
+            };
+          }
+          mainCalls++;
+          throw createProviderHttpError("TestAdapter", provider, 400, "context_length_exceeded");
+        },
+      };
+      ProviderRegistry.register(adapter);
+
+      const runtime = createRuntime();
+      spyKernel(runtime);
+
+      const res = await runtime.execute(
+        makePacket(runtimeType, provider, {
+          workspaceId: "ws-overflow-cap",
+          channelId: `ch-overflow-cap-${runtimeType}`,
+          history: seedHistory,
+        }),
+        new EventBroker(),
+      );
+
+      expect(res.status).toBe("failed");
+      expect(mainCalls).toBe(2);
+      expect(summarizerCalls).toBe(1);
+      expect(res.usage).toEqual({
+        promptTokens: 20,
+        completionTokens: 10,
+        totalTokens: 30,
       });
     },
   );
