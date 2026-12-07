@@ -23,7 +23,19 @@ export function projectJobStatusEvent(
     agentName?: unknown;
     channelName?: unknown;
     runtimeType?: unknown;
+    rolledBackFrom?: unknown;
     status?: unknown;
+    tokens?: unknown;
+    promptTokens?: unknown;
+    cost?: unknown;
+    contextPct?: unknown;
+    usage?: {
+      totalTokens?: unknown;
+      promptTokens?: unknown;
+      completionTokens?: unknown;
+      costUsd?: unknown;
+      cost?: unknown;
+    } | null;
   },
   fallbackRuntime: string | null,
   nowIso: string,
@@ -57,6 +69,34 @@ export function projectJobStatusEvent(
     typeof payload.channelName === 'string' && payload.channelName.trim() !== ''
       ? payload.channelName.trim()
       : (prev?.channelName ?? undefined);
+  const rawTokens =
+    typeof payload.tokens === 'number' && Number.isFinite(payload.tokens)
+      ? payload.tokens
+      : typeof payload.usage?.totalTokens === 'number' && Number.isFinite(payload.usage.totalTokens)
+        ? payload.usage.totalTokens
+        : prev?.tokens ?? null;
+  const rawPromptTokens =
+    typeof payload.promptTokens === 'number' && Number.isFinite(payload.promptTokens)
+      ? payload.promptTokens
+      : typeof payload.usage?.promptTokens === 'number' && Number.isFinite(payload.usage.promptTokens)
+        ? payload.usage.promptTokens
+        : prev?.promptTokens ?? null;
+  const rawCost =
+    typeof payload.cost === 'number' && Number.isFinite(payload.cost)
+      ? payload.cost
+      : typeof payload.usage?.costUsd === 'number' && Number.isFinite(payload.usage.costUsd)
+        ? payload.usage.costUsd
+        : typeof payload.usage?.cost === 'number' && Number.isFinite(payload.usage.cost)
+          ? payload.usage.cost
+          : prev?.cost ?? null;
+  const rawContextPct =
+    typeof payload.contextPct === 'number' && Number.isFinite(payload.contextPct)
+      ? Math.max(0, Math.min(100, Math.round(payload.contextPct)))
+      : prev?.contextPct ?? null;
+  const rolledBackFrom =
+    typeof payload.rolledBackFrom === 'string' && payload.rolledBackFrom.trim() !== ''
+      ? payload.rolledBackFrom.trim()
+      : (prev?.rolledBackFrom ?? null);
   return {
     runId,
     channelId,
@@ -69,8 +109,11 @@ export function projectJobStatusEvent(
     elapsedMs: Number.isFinite(seenMs) && Number.isFinite(nowMs)
       ? Math.max(0, nowMs - seenMs)
       : null,
-    tokens: prev?.tokens ?? null,
-    cost: prev?.cost ?? null,
+    tokens: rawTokens,
+    cost: rawCost,
+    ...(rawPromptTokens !== null ? { promptTokens: rawPromptTokens } : {}),
+    ...(rawContextPct !== null ? { contextPct: rawContextPct } : {}),
+    ...(rolledBackFrom ? { rolledBackFrom } : {}),
     firstSeenAt,
     updatedAt: nowIso,
     ...(nextWorkspaceId ? { workspaceId: nextWorkspaceId } : {}),

@@ -12,11 +12,10 @@ Non-goals (other areas): component rendering (each UI doc), lock/unlock UX (Lock
 
 ## Expect
 
-- `[Observed]` `useCrowdOSStore` is a single ~3.2k-line store holding every domain slice: workspaces, agents, messages, 5 module lists, profiles, tools, roles, budgets, UI/layout state, pagination, approvals, artifacts, cancel/c mute/reconnect state (`crowd-os-store.ts:279-475`).
-- `[Observed]` Tenant slices (agents, messages, modules, profiles, archived channels) are cleared on workspace switch, on logout-ish leave, and on any failed/partial refresh — never carried across workspaces (`crowd-os-store.ts:2331-2348`).
-- `[Observed]` Message mirror in localStorage is capped at 200 per channel; seq cursors persist debounced (~500 ms, `requestIdleCallback` when available) (`message-pagination.ts:15`, `crowd-os-store.ts:99-116,225-246`).
-- `[Observed]` With `DEMO_FALLBACK` off (default), backend failure surfaces `workspaceError` and clears slices instead of showing seed data (`crowd-os-store.ts:2028-2039`).
-- `[Observed]` Streaming chunks coalesce to ≤32 ms cadence (`requestAnimationFrame` when available) into virtual `stream-<agentId>` messages, replaced by the final `message:new` (`crowd-os-store.ts:698-784,793-873`).
+- `[Observed]` `useCrowdOSStore` (`stores/crowd-os-store.ts`) composes modular domain slices under `stores/slices/` (`store-types.ts`, `stream-slice.ts`, `messages-slice.ts`, `runs-slice.ts`, `approvals-slice.ts`, `workspace-slice.ts`) while preserving the full `CrowdOSState` external selector surface and type exports.
+- `[Observed]` Streaming chunks coalesce to ≤32 ms cadence (`requestAnimationFrame` when available); `streamParsers` in `stream-slice.ts` are keyed by `${channelId}:${runId || agentId}` and retain background channel buffers & working tool cards across channel switches (`stashChannelStreams` / `materializeChannelStreams`). `message:stream` skips legacy `<call_tool>` scanning when native `tool:start` is active, tags `streamTurnId` for stable React keys across `stream-*` → `message:new`, and `tool:output_delta` coalesces rolling live stdout/stderr tails (32KB cap) onto working `tool_execution` messages.
+- `[Observed]` `mapBackendMessages` (`store-types.ts`) hydrates both server-merged `tool_execution` cards and raw persisted `toolCalls[]` rows from `/api/channels/:id/messages` so tool cards survive reload. `projectJobStatusEvent` (`job-projection.ts`) projects real `tokens`, `promptTokens`, `cost`, `contextPct`, and `rolledBackFrom` when present (leaving absent fields `null`), and `lastResolvedRuntimeByChannel` tracks the latest resolved runtime and rollback source per channel.
+- `[Observed]` LocalStorage init uses guarded JSON parsing (`safeParseJson`) so corrupt keys fall back cleanly instead of throwing during store creation, and `registerStreamSlice` returns a complete `dispose()` invoked on Vite HMR dispose that clears timers and unsubscribes all registered socket listeners.
 - `[Observed]` `runtime:snapshot` applies overrides always but replaces the agent roster only on workspaceId match; untagged snapshots never clobber the roster (`crowd-os-store.ts:1201-1262`).
   - `[Observed]` `runtime:snapshot` applies overrides always but replaces the agent roster only on workspaceId match; untagged snapshots never clobber the roster (`crowd-os-store.ts:1201-1262`).
   - `[Observed]` B4 browser panel slice: `browserFrameByWorkspace: Record<workspaceId, { dataUrl; ts }>` keeps ONLY the latest frame per workspace (replacement is the buffer cap) and `browserStateByWorkspace: Record<workspaceId, { open; url; title }>` stores the change-only socket state; `startBrowserWatch(workspaceId?)`/`stopBrowserWatch(workspaceId?)` emit `browser:subscribe`/`browser:unsubscribe` for the given workspace, else the active one, and are tied to `BrowserPanel` mount; the panel pins its effect-run workspace id so cleanup unsubscribes the workspace it actually subscribed, not a newer active one.
@@ -42,7 +41,13 @@ Non-goals (other areas): component rendering (each UI doc), lock/unlock UX (Lock
 
 | Piece | Role |
 |---|---|
-| `stores/crowd-os-store.ts` (~3.2k lines) | All slices + ~60 actions + all socket ingestion + REST tenant fetch + localStorage mirrors |
+| `stores/crowd-os-store.ts` (~550 lines) | Store composer assembling the 5 domain slices + catalog/agents/modules/UI/budget actions + deep-link registration + HMR dispose |
+| `stores/slices/store-types.ts` | Shared `CrowdOSState`, domain row types (`jobRow`, `resolvedRuntimeInfo`, `ApprovalRequest`, `ArtifactRow`, `draftRow`, `outboxEntry`), guarded storage helpers, and `mapBackendMessages` (`toolCalls[]` hydration) |
+| `stores/slices/stream-slice.ts` | Realtime socket ingestion (`registerStreamSocketHandlers`), `${channelId}:${runId || agentId}` `streamParsers` with background retention, `tool:output_delta` live tail coalescing, and full `dispose()` |
+| `stores/slices/messages-slice.ts` | Messages, keyset pagination, `setActiveChannel` (stashes/materializes live streams + hydrates `toolCalls`), mode/pin, drafts, outbox, edit/regenerate |
+| `stores/slices/runs-slice.ts` | `jobsByRun`, `runRuntimeByRun`, `lastResolvedRuntimeByChannel`, `cancelRun`/`stopRun`/`retryRun`, `hydrateRuns`, and diff/artifact mutations |
+| `stores/slices/approvals-slice.ts` | `approvalRequests`, `inboxDeferred`, `decideApproval`, `hydratePendingApprovals`, `inboxItems`, and approval/artifact socket handlers |
+| `stores/slices/workspace-slice.ts` | Workspaces roster/tenant fetch, enter/leave/clearTenantSlices, DB sync actions, and category/channel CRUD/reorder |
 | `stores/screen-lock-store.ts` (73 lines) | `locked`/`lastActivity` + lock/unlock; delegates PIN to `pin.ts`, refetch to `crowdOsStore` |
 | `stores/message-pagination.ts` (56 lines) | `PageCursor`, `encodeBeforeParam`, `parseMessagesEnvelope`, `prependOlderMessages`, `capMessagesMirror` |
 | `stores/initial-data.ts` | Seed data: 5 tools, 4 roles, 3 model profiles, 4 instruction + 2 model + 2 toolkit modules, 5 agents, default workspace, 1 system message |
@@ -58,7 +63,7 @@ No props (stores, not components). `CrowdOSState` (`crowd-os-store.ts:279-475`) 
 - Children: none.
 - sibling/helper imports: `socket` + `emitChannelJoin` (`config/socket`), `stripToolCalls` (`@community-agent/shared`), pagination helpers, `apiClient`/`setActiveWorkspaceId` (`api/client`), `screenLockStore` (cycle: screen-lock store also imports `crowdOsStore` for unlock refetch).
 - REST: roster/budget/categories/channels/agents/modules/profiles via mixed `apiClient` + bare `fetch` with hardcoded `BACKEND_URL = ''` (relative URLs); PIN on bare calls depends on the global fetch patch (Client Infra).
-- Socket subscribes: `connect`, `disconnect`, `connect_error`, `message:new`, `message:stream`, `tool:start/complete`, `agent:status/thinking/spawned/paused/resumed`, `workspace:sync`, `budget:exceeded/warning`, `delegation:start/completed` (as-any), `escalation:created`, `strike:initiated`, `sandbox:updated`, `approval.requested/decided`, `artifact.created/updated`, `diff.created`, `run.status_changed`.
+- Socket subscribes: `connect`, `disconnect`, `connect_error`, `message:new`, `message:stream`, `tool:start`, `tool:output_delta`, `tool:complete`, `agent:status/thinking/paused/resumed`, `workspace:sync`, `budget:exceeded/warning`, `delegation:start/completed`, `escalation:created`, `strike:initiated`, `sandbox:updated`, `approval.requested/decided`, `artifact.created/updated`, `diff.created`, `browser:frame/state`, `run.status_changed`.
 
 ## Emits-Listens
 
@@ -116,7 +121,7 @@ Seed timestamps MUST be fixed constants, never import-time Date. Session-relativ
 
 ## Gaps
 
-- KNOWN god-store risks (recorded honestly): (a) ~3.2k lines, single subscriber graph — any broad selector re-renders on unrelated slice churn; (b) socket listeners + streaming buffers registered as import side effects inside `create()`, with module-level mutable state outside the store; (c) HMR cleanup omits newer events (`agent:spawned`, `delegation:*`, `runtime:snapshot`, `approval.*`, `artifact.*`, `run.status_changed`, governance) → duplicate handlers after reload; (d) `JSON.parse` of localStorage mirrors at init is unguarded — corrupt values throw during store creation; (e) `setInterval(...).unref?.()` prune timer is never cleared; (f) store↔screen-lock-store import cycle (`crowdOsStore` imports `screenLockStore`, which imports `crowdOsStore`).
+- Remaining store hygiene gaps: (a) store↔screen-lock-store import cycle (`workspace-slice.ts` imports `screenLockStore`, which imports `crowdOsStore`); (b) mixed HTTP plumbing (`fetch` with `buildStoreAuthHeaders` alongside `apiClient`). (Resolved in Stage 6B: monolithic 4.8k-line file decomposed into 5 slices under `stores/slices/`, guarded JSON hydration via `safeParseJson`, full socket/timer HMR cleanup in `stream-slice.ts:dispose`.)
 - Mixed HTTP plumbing: tenant fetch uses bare `fetch` (PIN via global monkey-patch) while roster/approvals/artifacts use `apiClient`; `BACKEND_URL = ''` is duplicated in both files.
 - `apiClient.setActivePin` is never called anywhere observed, so `apiClient`'s own `x-pin` header path is permanently empty — PIN delivery depends entirely on the `pin.ts` fetch patch.
 - `reconnectDigest` is in-memory only (no survival across reload despite the storage taxonomy reserving it).

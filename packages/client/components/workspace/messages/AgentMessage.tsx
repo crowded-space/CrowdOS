@@ -51,6 +51,8 @@ export default function AgentMessage({
   const canRetry = !!realRunId && (turnStatus === 'failed' || isCancelled || (metadata as any)?.status === 'failed' || (metadata as any)?.status === 'cancelled');
   const runtimeBadge = (metadata as any)?.runtimeType || (metadata as any)?.runtime || (metadata as any)?.runId ? String((metadata as any)?.runtimeType || (metadata as any)?.runtime || '').toLowerCase() : null;
   const runtimeLabel = runtimeBadge ? runtimeBadge.charAt(0).toUpperCase() + runtimeBadge.slice(1) : null;
+  const rolledBackFromRaw = typeof (metadata as any)?.rolledBackFrom === 'string' ? (metadata as any).rolledBackFrom.trim() : '';
+  const rolledBackFromLabel = rolledBackFromRaw ? rolledBackFromRaw.charAt(0).toUpperCase() + rolledBackFromRaw.slice(1) : null;
   const isCancelling = activeChannelId ? !!(cancellingByAgent[`${activeChannelId}:${authorId}`] || cancellingByAgent[`${activeChannelId}:*`]) : false;
 
   // Aggregate all tool calls (turnSteps + folded toolExecutions) into a single list for the collapsible container
@@ -159,6 +161,15 @@ export default function AgentMessage({
                 {runtimeLabel}
               </span>
             )}
+            {rolledBackFromLabel && (
+              <span
+                data-rollback-from={rolledBackFromRaw}
+                title={`Rolled back from ${rolledBackFromLabel} to ${runtimeLabel || 'Agentic'}`}
+                className="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300"
+              >
+                Rolled back from {rolledBackFromLabel}
+              </span>
+            )}
             {showRegeneratedFrom && (
               <button
                 type="button"
@@ -224,7 +235,7 @@ export default function AgentMessage({
             </button>
             {monologueExpanded && (
               <div className="text-xs text-zinc-300 leading-relaxed border-t border-indigo-500/10 pt-2 pl-2.5 border-l-2 border-indigo-500/30 font-sans overflow-x-auto">
-                <MentionParser text={metadata.monologue} />
+                {isStreaming ? <StreamingMention text={metadata.monologue} /> : <MentionParser text={metadata.monologue} />}
               </div>
             )}
           </div>
@@ -305,7 +316,7 @@ export default function AgentMessage({
                 >
                   {allTools.map((te, idx) => (
                     <ToolExecutionMessage
-                      key={`tool-${idx}-${te.name}-${te.status}`}
+                      key={te.callId ? `tool-${te.callId}` : `tool-${idx}-${te.name}`}
                       toolExecution={te}
                       timestamp={timestamp}
                       inline

@@ -41,6 +41,7 @@ Card taxonomy (human amber-accented editable, agent level-badged, centered mono 
 - 2026-10-04 Phase E redaction + dividers: `RedactedText` shown-as-redacted + click-reveal in `MentionParser`/`ToolExecutionMessage`/`ThreadDrawer` run branch; `DateDivider` on honest day change; `UnreadDivider` deliberately unrendered (store keeps no last-read anchor — honest pending marker, never fabricated).
 - 2026-10-04 ledger links: delegation cost (`DelegationMessage.tsx`) and run costs (`RunCard.tsx`, `RunHeader.tsx`) link to the existing telemetry view via `setRightPanelView('telemetry')` as icon+text buttons; with no real cost the UI renders an honest dash, never a fabricated link. No new endpoints; run sources stay `jobsByRun`/`artifactsByRun` from `run.status_changed`.
 - 2026-10-10 streaming UX: completed markdown blocks are memoized (`CompletedStreamBlock`, keys index+length so the list only grows at the end) and only the pending tail re-renders per flush; the splitter is fence-aware so blank lines inside a closed code block never split it apart (`splitStreamBlocks`).
+- 2026-12-07 Stage 6B stream & telemetry polish: `MainChatArea` keys message rows by `streamTurnId` across `stream-*` → persisted `message:new` so `AgentMessage` never remounts (preserving `monologueExpanded` & `toolsExpanded`); `AgentMessage` renders streaming `metadata.monologue` via `StreamingMention`, displays an honest `Rolled back from <runtime>` pill when `metadata.rolledBackFrom` is present (Invariant #9), and keys `ToolExecutionMessage` by `callId`/index rather than status; `ToolExecutionMessage` renders live `tool:output_delta` stdout/stderr tails with a `LIVE` badge while `status === 'working'`; `ApprovalCard` docks above the composer while `RunCard`/`CheckpointRow`/`DiffViewer` anchor inline beneath their owning run turn; orphan tool fallback ids are deterministic (`orphan-tool-<authorId>-<callId|name-idx>`); channels with >100 items window to the latest tail with scroll-anchored upward expansion.
 
 ## User Decision:
 
@@ -55,7 +56,7 @@ Card taxonomy (human amber-accented editable, agent level-badged, centered mono 
 * Message identity and reasoning controls maintain at least 24×24 hit areas without changing card height. Sub-24px interactive controls are forbidden.
 ## Open gaps
 
-- Grouping edge cases unverified: tool-heavy threads may split; orphan-tool fallback IDs use `Date.now()/random` (area doc notes instability across re-renders).
+- Grouping edge cases unverified: tool-heavy threads may split (orphan-tool fallback ids are now deterministic `orphan-tool-<authorId>-<callId|name-idx>`).
 - Code blocks are syntax-highlighted (highlight.js via `code-highlight.ts`) with line numbers; unknown languages / >100k-char inputs fall back to escaped plain text.
 - Governance cards are display-only: no vote/appeal actions observed.
 - Attachment staging caps (4000 chars, 5 MB / 10 per message) live in the composer, not the renderer; large in-memory data-URL growth and upload progress are composer-side gaps, not verified here.

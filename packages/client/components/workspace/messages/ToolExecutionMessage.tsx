@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Settings, ChevronDown, ChevronUp, Cpu, Timer, Copy, Check } from 'lucide-react';
 import { ToolExecution } from '@/types/crowd-os';
 import { RedactedText } from './RedactedText';
@@ -10,13 +10,22 @@ interface ToolExecutionMessageProps {
 }
 
 export default function ToolExecutionMessage({ toolExecution, timestamp, inline = false }: ToolExecutionMessageProps) {
-  const [expanded, setExpanded] = useState(false);
+  const isWorkingInit = toolExecution?.status === 'working';
+  const hasLiveOutputInit = Boolean(isWorkingInit && toolExecution?.output);
+  const [expanded, setExpanded] = useState(hasLiveOutputInit);
   const [copiedInput, setCopiedInput] = useState(false);
   const [copiedOutput, setCopiedOutput] = useState(false);
 
+  const hasLiveOutput = Boolean(toolExecution?.status === 'working' && toolExecution?.output);
+  useEffect(() => {
+    if (hasLiveOutput) {
+      setExpanded(true);
+    }
+  }, [hasLiveOutput]);
+
   if (!toolExecution) return null;
 
-  const { name, input, output, durationMs, status } = toolExecution;
+  const { name, input, output, durationMs, status, liveStream } = toolExecution;
 
   const isSuccess = status === 'success';
   const isWorking = status === 'working';
@@ -142,8 +151,14 @@ export default function ToolExecutionMessage({ toolExecution, timestamp, inline 
           {(output || isWorking) && (
             <div>
               <div className="flex items-center justify-between mb-1">
-                <span className="text-[10px] text-zinc-500 font-bold flex items-center gap-1">
+                <span className="text-[10px] text-zinc-500 font-bold flex items-center gap-1.5">
                   <span>SYSTEM OUTFALL:</span>
+                  {isWorking && output && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[9px] font-mono text-amber-300">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping" />
+                      <span>{liveStream === 'stderr' ? 'LIVE stderr' : 'LIVE'}</span>
+                    </span>
+                  )}
                 </span>
                 {output && (
                   <button
@@ -155,10 +170,21 @@ export default function ToolExecutionMessage({ toolExecution, timestamp, inline 
                   </button>
                 )}
               </div>
-              <pre className={`p-2.5 rounded font-mono text-[10px] overflow-x-auto max-h-60 scrollbar-thin border border-zinc-900 pointer-events-auto leading-normal ${
-                isWorking ? 'bg-zinc-900/40 text-amber-300/80 animate-pulse' : isSuccess ? 'bg-zinc-900 text-teal-300/95' : 'bg-zinc-900 text-rose-350'
-              }`}>
-                {isWorking ? 'Executing in virtual sandbox container...' : (output ? <RedactedText text={output} mono /> : null)}
+              <pre
+                data-live-output={isWorking && output ? 'true' : undefined}
+                className={`p-2.5 rounded font-mono text-[10px] overflow-x-auto max-h-60 scrollbar-thin border border-zinc-900 pointer-events-auto leading-normal whitespace-pre-wrap break-words ${
+                  isWorking
+                    ? output
+                      ? 'bg-zinc-900/70 text-amber-200/95'
+                      : 'bg-zinc-900/40 text-amber-300/80 animate-pulse'
+                    : isSuccess
+                      ? 'bg-zinc-900 text-teal-300/95'
+                      : 'bg-zinc-900 text-rose-350'
+                }`}
+              >
+                {isWorking
+                  ? (output ? <RedactedText text={output} mono /> : 'Executing in virtual sandbox container...')
+                  : (output ? <RedactedText text={output} mono /> : null)}
               </pre>
             </div>
           )}

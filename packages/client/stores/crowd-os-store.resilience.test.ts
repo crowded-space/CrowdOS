@@ -503,3 +503,248 @@ describe("Stage 3: stream finalization metadata preservation & pending approval 
     ]);
   });
 });
+
+describe("Stage 6B: background stream retention, streamTurnId continuity, tool:output_delta, and persisted toolCalls hydration", () => {
+  it("retains background channel stream buffers across channel switches and preserves streamTurnId on finalization", async () => {
+    vi.stubGlobal("localStorage", makeLocalStorage());
+    vi.resetModules();
+    const { useCrowdOSStore: freshStore } = await import("./crowd-os-store");
+
+    freshStore.setState({
+      workspaces: [
+        {
+          ...WS_SEED,
+          channels: [
+            { id: "ch-a", name: "alpha" },
+            { id: "ch-b", name: "beta" },
+          ],
+        } as any,
+      ],
+      agents: [{ id: "agent-1", name: "Scout", species: "Crow", level: 1, status: "idle", createdAt: "", lastActive: "" }],
+      activeWorkspaceId: "ws-seed",
+      activeChannelId: "ch-a",
+      messages: [],
+    } as any);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonRes(true, 200, { messages: [], cursor: null })),
+    );
+
+    // Chunks arrive for background channel ch-b while user is viewing ch-a
+    socketMocks.handlers["message:stream"]({
+      channelId: "ch-b",
+      agentId: "agent-1",
+      runId: "run-b-1",
+      streamTurnId: "turn-b-stable",
+      chunk: "Background delta ",
+      isThoughts: false,
+      streamed: true,
+    });
+    socketMocks.handlers["message:stream"]({
+      channelId: "ch-b",
+      agentId: "agent-1",
+      runId: "run-b-1",
+      streamTurnId: "turn-b-stable",
+      chunk: "preserved.",
+      isThoughts: false,
+      streamed: true,
+    });
+
+    // Wait past coalescer window; ch-a must stay clean
+    await new Promise((r) => setTimeout(r, 50));
+    expect(freshStore.getState().messages.filter((m) => m.channelId === "ch-a")).toHaveLength(0);
+
+    // Switch to ch-b: retained stream buffer materializes immediately with its streamTurnId
+    await freshStore.getState().setActiveChannel("ch-b");
+    const liveStreamMsg = freshStore.getState().messages.find((m) => m.id === "stream-agent-1" && m.channelId === "ch-b");
+    expect(liveStreamMsg?.content).toBe("Background delta preserved.");
+    expect(liveStreamMsg?.streamTurnId).toBe("turn-b-stable");
+
+    // Final message:new replaces stream-* while keeping the exact same streamTurnId key
+    socketMocks.handlers["message:new"]({
+      id: "persisted-b-1",
+      channelId: "ch-b",
+      workspaceId: "ws-seed",
+      authorId: "agent-1",
+      authorName: "Scout",
+      authorType: "agent",
+      content: "Background delta preserved.",
+      streamTurnId: "turn-b-stable",
+      metadata: { runId: "run-b-1", runtimeType: "agentic", streamTurnId: "turn-b-stable" },
+      timestamp: "2026-01-01T00:00:10.000Z",
+    });
+
+    const msgs = freshStore.getState().messages;
+    expect(msgs.some((m) => m.id === "stream-agent-1")).toBe(false);
+    const persisted = msgs.find((m) => m.id === "persisted-b-1");
+    expect(persisted?.streamTurnId).toBe("turn-b-stable");
+  });
+
+  it("streams live tool:output_delta onto working tool card, skips legacy <call_tool> scan when native tool:start is active, and replaces output on tool:complete", async () => {
+    vi.stubGlobal("localStorage", makeLocalStorage());
+    vi.resetModules();
+    const { useCrowdOSStore: freshStore } = await import("./crowd-os-store");
+
+    freshStore.setState({
+      workspaces: [WS_SEED as any],
+      agents: [{ id: "agent-1", name: "Scout", species: "Crow", level: 1, status: "idle", createdAt: "", lastActive: "" }],
+      activeWorkspaceId: "ws-seed",
+      activeChannelId: "ch-general",
+      messages: [],
+    } as any);
+
+    socketMocks.handlers["tool:start"]({
+      channelId: "ch-general",
+      agentId: "agent-1",
+      runId: "run-live-1",
+      callId: "call-42",
+      toolName: "execute_bash",
+      input: { command: "echo hi" },
+    });
+
+    // Stream chunk mentioning <call_tool> must NOT create a duplicate legacy stream-tool-* card
+    socketMocks.handlers["message:stream"]({
+      channelId: "ch-general",
+      agentId: "agent-1",
+      runId: "run-live-1",
+      chunk: '<call_tool name="legacy">{"x":1}</call_tool>Working...',
+      isThoughts: false,
+      streamed: true,
+    });
+
+    socketMocks.handlers["tool:output_delta"]({
+      channelId: "ch-general",
+      agentId: "agent-1",
+      runId: "run-live-1",
+      callId: "call-42",
+      chunk: "line 1\n",
+      stream: "stdout",
+    });
+    socketMocks.handlers["tool:output_delta"]({
+      channelId: "ch-general",
+      agentId: "agent-1",
+      runId: "run-live-1",
+      callId: "call-42",
+      chunk: "line 2\n",
+      stream: "stderr",
+    });
+
+    await new Promise((r) => setTimeout(r, 60));
+
+    const workingMessages = freshStore.getState().messages;
+    expect(workingMessages.some((m) => m.id === "stream-tool-agent-1")).toBe(false);
+    const liveTool = workingMessages.find((m) => m.id === "tool-call-42");
+    expect(liveTool?.toolExecution).toMatchObject({
+      callId: "call-42",
+      name: "execute_bash",
+      status: "working",
+      output: "line 1\nline 2\n",
+      liveStream: "stderr",
+    });
+
+    socketMocks.handlers["tool:complete"]({
+      channelId: "ch-general",
+      agentId: "agent-1",
+      runId: "run-live-1",
+      callId: "call-42",
+      toolName: "execute_bash",
+      success: true,
+      output: "final output",
+      durationMs: 145,
+    });
+
+    const completedTool = freshStore.getState().messages.find((m) => m.id === "tool-call-42");
+    expect(completedTool?.toolExecution).toMatchObject({
+      callId: "call-42",
+      status: "success",
+      output: "final output",
+      durationMs: 145,
+    });
+  });
+
+  it("hydrates persisted toolCalls rows from /api/channels/:id/messages and projects rolledBackFrom/usage telemetry", async () => {
+    vi.stubGlobal("localStorage", makeLocalStorage());
+    vi.resetModules();
+    const { useCrowdOSStore: freshStore } = await import("./crowd-os-store");
+
+    freshStore.setState({
+      workspaces: [WS_SEED as any],
+      activeWorkspaceId: "ws-seed",
+      activeChannelId: "ch-general",
+      messages: [],
+    } as any);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown) => {
+        const url = typeof input === "string" ? input : String((input as Request).url ?? input);
+        if (url.includes("/api/channels/ch-general/messages")) {
+          return jsonRes(true, 200, {
+            messages: [
+              {
+                id: "m-agent-1",
+                channelId: "ch-general",
+                authorId: "agent-1",
+                authorName: "Scout",
+                authorType: "agent",
+                content: "Done inspecting.",
+                toolCalls: [
+                  {
+                    callId: "call-persisted-1",
+                    name: "grep_files",
+                    args: { pattern: "foo" },
+                    result: "src/a.ts:1:foo",
+                    durationMs: 22,
+                  },
+                ],
+                timestamp: "2026-01-01T00:00:05.000Z",
+                sequenceNumber: 2,
+              },
+            ],
+            cursor: null,
+          });
+        }
+        return jsonRes(true, 200, {});
+      }),
+    );
+
+    await freshStore.getState().setActiveChannel("ch-general");
+    const msgs = freshStore.getState().messages;
+    const toolCard = msgs.find((m) => m.type === "tool_execution");
+    expect(toolCard).toBeDefined();
+    expect(toolCard?.toolExecution).toMatchObject({
+      callId: "call-persisted-1",
+      name: "grep_files",
+      output: "src/a.ts:1:foo",
+      status: "success",
+      durationMs: 22,
+    });
+
+    // run.status_changed records rolledBackFrom + real usage into jobsByRun & lastResolvedRuntimeByChannel
+    socketMocks.handlers["run.status_changed"]({
+      runId: "run-rb-1",
+      channelId: "ch-general",
+      workspaceId: "ws-seed",
+      agentId: "agent-1",
+      runtimeType: "agentic",
+      rolledBackFrom: "research",
+      to: "completed",
+      usage: { totalTokens: 1250, promptTokens: 900, costUsd: 0.0045 },
+    });
+
+    const state = freshStore.getState();
+    expect(state.lastResolvedRuntimeByChannel["ch-general"]).toMatchObject({
+      runtime: "agentic",
+      rolledBackFrom: "research",
+      runId: "run-rb-1",
+    });
+    expect(state.jobsByRun["run-rb-1"]).toMatchObject({
+      runtime: "agentic",
+      rolledBackFrom: "research",
+      tokens: 1250,
+      promptTokens: 900,
+      cost: 0.0045,
+    });
+  });
+});

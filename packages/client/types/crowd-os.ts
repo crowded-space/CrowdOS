@@ -39,9 +39,11 @@ export interface DelegationInfo {
 }
 
 export interface ToolExecution {
+  callId?: string;
   name: string;
   input: string; // JSON string input
-  output?: string; // Result output
+  output?: string; // Result output (or live streaming tail while working)
+  liveStream?: 'stdout' | 'stderr';
   durationMs: number;
   status: 'success' | 'error' | 'working';
 }
@@ -69,6 +71,8 @@ export type AgentTurnStatus = 'idle' | 'thinking' | 'executing' | 'completed' | 
 
 export interface Message {
   id: string;
+  /** Stable per-turn identity shared across `stream-*` and persisted `message:new` so React never remounts on finalization. */
+  streamTurnId?: string;
   type: MessageType;
   content: string;
   authorId: string;

@@ -129,6 +129,8 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
     cancellingByAgent,
     approvalRequests,
     artifactsByRun,
+    runRuntimeByRun,
+    lastResolvedRuntimeByChannel,
     jobsByRun,
     draftByChannel,
     draftExpandNonce,
@@ -162,6 +164,8 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
     cancellingByAgent: s.cancellingByAgent,
     approvalRequests: s.approvalRequests,
     artifactsByRun: s.artifactsByRun,
+    runRuntimeByRun: s.runRuntimeByRun,
+    lastResolvedRuntimeByChannel: s.lastResolvedRuntimeByChannel,
     jobsByRun: s.jobsByRun,
     draftByChannel: s.draftByChannel,
     draftExpandNonce: s.draftExpandNonce,
@@ -177,6 +181,11 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
   const MAX_MESSAGE_LEN = 4000;
   const MAX_ATTACHMENT_SIZE = 5 * 1024 * 1024;
   const COMPOSER_MAX_HEIGHT = 160;
+  const MESSAGE_WINDOW_THRESHOLD = 100;
+  const MESSAGE_WINDOW_INITIAL = 80;
+  const MESSAGE_WINDOW_STEP = 60;
+
+  const [visibleTailCount, setVisibleTailCount] = useState(MESSAGE_WINDOW_INITIAL);
 
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
@@ -432,6 +441,7 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
 
   useEffect(() => {
     setMissedCount(0);
+    setVisibleTailCount(MESSAGE_WINDOW_INITIAL);
     resume('instant');
   }, [activeChannelId, resume]);
 
@@ -463,6 +473,11 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
   useEffect(() => {
     if (!messageLocateTarget || messageLocateTarget.channelId !== activeChannelId) return;
     const targetId = messageLocateTarget.messageId;
+    const targetIdx = currentMessages.findIndex(m => m.id === targetId);
+    if (targetIdx !== -1 && currentMessages.length > MESSAGE_WINDOW_THRESHOLD && currentMessages.length - targetIdx > visibleTailCount) {
+      setVisibleTailCount(currentMessages.length + 20);
+      return;
+    }
     const el =
       document.getElementById(`msg-${targetId}`) ??
       document.getElementById(`grouped-msg-${targetId}`);
@@ -482,7 +497,7 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
       el.style.transition = '';
       if (useCrowdOSStore.getState().messageLocateTarget?.messageId === targetId) clearMessageLocate();
     };
-  }, [messageLocateTarget, activeChannelId, currentMessages, clearMessageLocate]);
+  }, [messageLocateTarget, activeChannelId, currentMessages, visibleTailCount, clearMessageLocate]);
 
   // Phase E: active run per channel = latest non-terminal jobsByRun row in
   // the active channel (SAME source as JobsView, never a second run model).
@@ -498,6 +513,98 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
     }
     return latest ? latest.runId : null;
   }, [jobsByRun, activeChannelId]);
+
+  // Stage 6B: honest live telemetry for StatusStrip & ModeSelector from real run/message observations only.
+  const channelTelemetry = useMemo(() => {
+    const activeJob = activeRunId ? jobsByRun[activeRunId] ?? null : null;
+    let latestChannelJob = activeJob;
+    if (!latestChannelJob && activeChannelId) {
+      for (const job of Object.values(jobsByRun)) {
+        if (job.channelId !== activeChannelId) continue;
+        if (!latestChannelJob || job.updatedAt > latestChannelJob.updatedAt) {
+          latestChannelJob = job;
+        }
+      }
+    }
+
+    let latestUsage: { totalTokens?: number; promptTokens?: number; costUsd?: number; cost?: number } | null = null;
+    let latestAgentId: string | null = latestChannelJob?.agentIds?.[0] ?? null;
+    for (let i = currentMessages.length - 1; i >= 0; i--) {
+      const m = currentMessages[i];
+      if (m.type !== 'agent') continue;
+      if (!latestAgentId) latestAgentId = m.authorId;
+      const u = (m.metadata as any)?.usage;
+      if (u && typeof u === 'object') {
+        latestUsage = u;
+        break;
+      }
+    }
+
+    const tokens =
+      typeof latestChannelJob?.tokens === 'number' && Number.isFinite(latestChannelJob.tokens)
+        ? latestChannelJob.tokens
+        : typeof latestUsage?.totalTokens === 'number' && Number.isFinite(latestUsage.totalTokens)
+          ? latestUsage.totalTokens
+          : null;
+
+    const promptTokens =
+      typeof latestChannelJob?.promptTokens === 'number' && Number.isFinite(latestChannelJob.promptTokens)
+        ? latestChannelJob.promptTokens
+        : typeof latestUsage?.promptTokens === 'number' && Number.isFinite(latestUsage.promptTokens)
+          ? latestUsage.promptTokens
+          : null;
+
+    const rawCost =
+      typeof latestChannelJob?.cost === 'number' && Number.isFinite(latestChannelJob.cost)
+        ? latestChannelJob.cost
+        : typeof latestUsage?.costUsd === 'number' && Number.isFinite(latestUsage.costUsd)
+          ? latestUsage.costUsd
+          : typeof latestUsage?.cost === 'number' && Number.isFinite(latestUsage.cost)
+            ? latestUsage.cost
+            : null;
+    const runCost = rawCost !== null && rawCost > 0
+      ? '$' + (rawCost < 0.01 ? rawCost.toFixed(4) : rawCost.toFixed(2))
+      : null;
+
+    const activeAgent = latestAgentId ? agents.find(a => a.id === latestAgentId) ?? null : null;
+    const agentCap = typeof activeAgent?.contextTokenCap === 'number' && activeAgent.contextTokenCap > 0
+      ? activeAgent.contextTokenCap
+      : null;
+    const contextPct =
+      typeof latestChannelJob?.contextPct === 'number' && Number.isFinite(latestChannelJob.contextPct)
+        ? latestChannelJob.contextPct
+        : promptTokens !== null && promptTokens > 0 && agentCap !== null
+          ? Math.min(100, Math.round((promptTokens / agentCap) * 100))
+          : null;
+
+    // Audit LOW-8 honesty: runStartedAt only for live runs with a real timestamp; elapsedMs only when > 0.
+    const runStartedAt = activeJob && typeof activeJob.firstSeenAt === 'string' && Number.isFinite(Date.parse(activeJob.firstSeenAt))
+      ? activeJob.firstSeenAt
+      : null;
+    const elapsedMs = !runStartedAt && typeof latestChannelJob?.elapsedMs === 'number' && latestChannelJob.elapsedMs > 0
+      ? latestChannelJob.elapsedMs
+      : null;
+
+    const lastResolved = activeChannelId ? lastResolvedRuntimeByChannel?.[activeChannelId] ?? null : null;
+    const resolvedRuntime = lastResolved?.runtime ?? latestChannelJob?.runtime ?? null;
+    const rolledBackFrom = lastResolved?.rolledBackFrom ?? latestChannelJob?.rolledBackFrom ?? null;
+    const runtimeHint = selectedMode === 'auto' && resolvedRuntime
+      ? `Auto routed to ${resolvedRuntime}${rolledBackFrom ? ` (rolled back from ${rolledBackFrom})` : ''}`
+      : rolledBackFrom
+        ? `Rolled back from ${rolledBackFrom} to ${resolvedRuntime || 'agentic'}`
+        : null;
+
+    return {
+      tokens,
+      runCost,
+      contextPct,
+      runStartedAt,
+      elapsedMs,
+      autoResolvedTo: selectedMode === 'auto' ? resolvedRuntime : null,
+      rolledBackFrom,
+      runtimeHint,
+    };
+  }, [activeRunId, activeChannelId, jobsByRun, currentMessages, agents, lastResolvedRuntimeByChannel, selectedMode]);
 
   // PERF-5: upward paging state (keyset cursor from store)
   const hasOlder = useCrowdOSStore(s => !!(activeChannelId && s.channelCursors[activeChannelId]));
@@ -529,12 +636,21 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
   // Check if any agent is currently active or executing in the swarm
   const isSwarmActive = agents.some(a => a.status === 'executing' || a.status === 'thinking');
 
-  // PERF-5: load the previous page when the user scrolls near the top,
-  // anchoring the viewport so prepended history doesn't shift the view.
+  // PERF-5 + Stage 6B windowing: expand windowed rendered rows first, then
+  // load older server pages via keyset cursor, anchoring scroll position.
   const maybeLoadOlder = async () => {
     const el = scrollContainerRef.current;
     if (!el || loadingOlderRef.current || isLoadingOlder) return;
-    if (!hasOlder || el.scrollTop > 160) return;
+    if (el.scrollTop > 160) return;
+    if (renderedMessagesCountRef.current > MESSAGE_WINDOW_THRESHOLD && visibleTailCountRef.current < renderedMessagesCountRef.current) {
+      const prevHeight = el.scrollHeight;
+      setVisibleTailCount((c) => Math.min(renderedMessagesCountRef.current, c + MESSAGE_WINDOW_STEP));
+      requestAnimationFrame(() => {
+        el.scrollTop += el.scrollHeight - prevHeight;
+      });
+      return;
+    }
+    if (!hasOlder) return;
     loadingOlderRef.current = true;
     const prevHeight = el.scrollHeight;
     try {
@@ -801,24 +917,23 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
       stickyMentions.length > 0)
   );
 
-  // Memoized message list with tool calls folded into parent agent bubble at very bottom.
-  // Structure per spec:  @AgentID → [Internal Monologue] → [Agent Final Message] → [Tool Called]
-  // Handles tools both before and after the agent final turn (stream + tool:start/complete ordering).
+  // Memoized message list with tool calls folded into parent agent bubble at very bottom,
+  // stable streamTurnId keys across stream -> finalization, deterministic orphan tool ids,
+  // and RunCard / CheckpointRow / DiffViewer anchored inline with their owning run turn.
   const renderedMessages = useMemo(() => {
     type Folded = Message & { _attachedTools?: ToolExecution[] };
     const folded: Folded[] = [];
     const pendingByAuthor: Record<string, ToolExecution[]> = {};
+    let orphanCounter = 0;
 
     for (const m of currentMessages) {
       if (m.type === 'tool_execution' && m.toolExecution) {
-        // Forward case: tool immediately after its agent — attach to that bubble
         const last = folded[folded.length - 1] as Folded | undefined;
         if (last && last.type === 'agent' && last.authorId === m.authorId) {
           if (!last._attachedTools) last._attachedTools = [];
           last._attachedTools.push(m.toolExecution);
           continue;
         }
-        // Backward case: tool appeared before its agent final message — queue for next agent
         if (!pendingByAuthor[m.authorId]) pendingByAuthor[m.authorId] = [];
         pendingByAuthor[m.authorId].push(m.toolExecution);
         continue;
@@ -834,17 +949,14 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
         continue;
       }
 
-      // Non-agent / non-tool: flush pending tools that were never paired (orphans) as standalone
-      // Only flush if they would otherwise cross a different-author boundary
       const hasPending = Object.values(pendingByAuthor).some(arr => arr.length > 0);
       if (hasPending) {
-        // Check if this message breaks contiguity for any pending author (human/governance/system etc.)
-        // For safety, flush all pending before this message so they render in original order as fallback.
         for (const [authorId, arr] of Object.entries(pendingByAuthor)) {
           if (arr.length > 0) {
             for (const te of arr) {
+              const stableOrphanSuffix = te.callId || `${te.name}-${orphanCounter++}`;
               folded.push({
-                id: `orphan-tool-${authorId}-${Date.now()}-${Math.random()}`,
+                id: `orphan-tool-${authorId}-${stableOrphanSuffix}`,
                 type: 'tool_execution',
                 content: '',
                 authorId,
@@ -861,21 +973,34 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
       folded.push(m as Folded);
     }
 
-    // Flush any remaining pending tools at end as orphans
     for (const [authorId, arr] of Object.entries(pendingByAuthor)) {
       if (arr.length > 0) {
         for (const te of arr) {
+          const stableOrphanSuffix = te.callId || `${te.name}-${orphanCounter++}`;
           folded.push({
-            id: `orphan-tool-${authorId}-${Date.now()}-${Math.random()}`,
+            id: `orphan-tool-${authorId}-${stableOrphanSuffix}`,
             type: 'tool_execution',
             content: '',
             authorId,
             authorName: authorId,
             channelId: currentMessages[0]?.channelId || 'unknown',
-            timestamp: new Date().toISOString(),
+            timestamp: '',
             toolExecution: te,
           } as Folded);
         }
+      }
+    }
+
+    // Track last folded message index per runId so RunCard / CheckpointRow / DiffViewer
+    // render inline directly beneath their owning turn instead of stacked at the top.
+    const lastIdxByRunId = new Map<string, number>();
+    let latestRunId: string | null = null;
+    for (let i = 0; i < folded.length; i++) {
+      const m = folded[i];
+      const rid = (m as any).metadata?.runId || (m as any).metadata?.run_id || (m as any).runId;
+      if (typeof rid === 'string' && rid) {
+        lastIdxByRunId.set(rid, i);
+        latestRunId = rid;
       }
     }
 
@@ -885,11 +1010,6 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
       const current = folded[i] as Folded;
       const prev = folded[i - 1] as Folded | undefined;
 
-      // Date divider on honest day change only: derived from the real
-      // message.timestamp via dayKeyForTimestamp/formatDayDivider.
-      // Orphan tool rows carry a fabricated client timestamp (flush at
-      // end stamps new Date()), so they never open a divider. No
-      // UnreadDivider here (no honest anchor — see note above it).
       const isOrphanToolRow = current.id.startsWith('orphan-tool-');
       const dayKey = dayKeyForTimestamp(current.timestamp);
       if (!isOrphanToolRow && dayKey && dayKey !== lastDividerDayKey) {
@@ -923,11 +1043,14 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
         (new Date(current.timestamp).getTime() - new Date(prev.timestamp).getTime()) < 300 * 1000;
 
       const matchedAgent = agents.find(ag => ag.id === current.authorId);
+      // Stage 6B: stable per-turn key shared across stream-* -> persisted message:new
+      // so AgentMessage never remounts (preserving monologueExpanded & toolsExpanded).
+      const rowKey = current.streamTurnId || (current.metadata as any)?.streamTurnId || current.id;
 
       if (isGroupable) {
         list.push(
           <div
-            key={current.id}
+            key={rowKey}
             className={current.type === 'human'
               ? "pl-4 pr-4 py-1 border-l-4 border-amber-500 bg-amber-500/5 hover:bg-amber-500/[0.08] transition -mt-1"
               : "pl-[52px] pr-4 py-1 hover:bg-zinc-900/10 rounded group transition -mt-1"}
@@ -939,11 +1062,8 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
           </div>
         );
       } else {
-        // UI audit §2.15/#22: stable row id so jump-to-message (search results)
-        // can scroll to the row. Grouped continuation rows carry
-        // `grouped-msg-<id>` above; the locate effect tries both.
         list.push(
-          <div key={current.id} id={`msg-${current.id}`}>
+          <div key={rowKey} id={`msg-${current.id}`}>
             <MessageRouter
               message={current}
               agentLevel={matchedAgent?.level ?? 3}
@@ -952,9 +1072,73 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
           </div>
         );
       }
+
+      // Anchor RunCard + CheckpointRow + DiffViewer inline directly beneath the run's last turn
+      const currentRunId = (current as any).metadata?.runId || (current as any).metadata?.run_id || (current as any).runId;
+      if (typeof currentRunId === 'string' && currentRunId && lastIdxByRunId.get(currentRunId) === i) {
+        const diffArtifacts = (artifactsByRun[currentRunId] || []).filter(a => a.artifactType === 'diff' || a.patch);
+        const runRuntime = runRuntimeByRun?.[currentRunId] ?? null;
+        const showCheckpoint = currentRunId === latestRunId && (runRuntime === 'coding' || runRuntime === 'swarm');
+        const showDiffs = currentRunId === latestRunId && diffArtifacts.length > 0;
+        list.push(
+          <div key={`run-inline-${currentRunId}`} data-inline-run={currentRunId} className="mx-auto max-w-3xl w-full space-y-2">
+            {showDiffs && showCheckpoint && (
+              <React.Suspense fallback={<div className="p-3 text-xs text-zinc-500 animate-pulse">Loading checkpoint…</div>}>
+                <CheckpointRow runId={currentRunId} runtime={runRuntime as string} />
+              </React.Suspense>
+            )}
+            {showDiffs && (
+              <React.Suspense fallback={<div className="p-3 text-xs text-zinc-500 animate-pulse">Loading diffs…</div>}>
+                <DiffViewer runId={currentRunId} />
+              </React.Suspense>
+            )}
+            <RunCard runId={currentRunId} onOpenThread={(id) => setOpenRunThreadId(id)} onOpenDiff={() => setRightPanelView('repo')} />
+          </div>
+        );
+      }
+    }
+
+    // If the currently active run produced diffs before its final message landed,
+    // render CheckpointRow + DiffViewer cleanly at the tail of the stream.
+    if (activeRunId && !lastIdxByRunId.has(activeRunId)) {
+      const activeDiffs = (artifactsByRun[activeRunId] || []).filter(a => a.artifactType === 'diff' || a.patch);
+      if (activeDiffs.length > 0) {
+        const activeRt = runRuntimeByRun?.[activeRunId] ?? null;
+        const showCp = activeRt === 'coding' || activeRt === 'swarm';
+        list.push(
+          <div key={`run-inline-${activeRunId}`} data-inline-run={activeRunId} className="mx-auto max-w-3xl w-full space-y-2">
+            {showCp && (
+              <React.Suspense fallback={<div className="p-3 text-xs text-zinc-500 animate-pulse">Loading checkpoint…</div>}>
+                <CheckpointRow runId={activeRunId} runtime={activeRt as string} />
+              </React.Suspense>
+            )}
+            <React.Suspense fallback={<div className="p-3 text-xs text-zinc-500 animate-pulse">Loading diffs…</div>}>
+              <DiffViewer runId={activeRunId} />
+            </React.Suspense>
+          </div>
+        );
+      }
     }
     return list;
-  }, [currentMessages, agents]);
+  }, [currentMessages, agents, artifactsByRun, runRuntimeByRun, activeRunId, setRightPanelView]);
+
+  const renderedMessagesCountRef = useRef(0);
+  renderedMessagesCountRef.current = renderedMessages.length;
+  const visibleTailCountRef = useRef(visibleTailCount);
+  visibleTailCountRef.current = visibleTailCount;
+
+  const isWindowed = renderedMessages.length > MESSAGE_WINDOW_THRESHOLD && visibleTailCount < renderedMessages.length;
+  const hiddenWindowCount = isWindowed ? renderedMessages.length - visibleTailCount : 0;
+  const visibleRenderedMessages = isWindowed
+    ? renderedMessages.slice(renderedMessages.length - visibleTailCount)
+    : renderedMessages;
+
+  const pendingChannelApprovals = useMemo(
+    () => (activeChannelId
+      ? approvalRequests.filter(r => (r.channelId === activeChannelId || !r.channelId) && r.status === 'pending')
+      : []),
+    [activeChannelId, approvalRequests],
+  );
 
   useEffect(() => {
     setOpenRunThreadId(null);
@@ -1188,62 +1372,28 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
             loading earlier messages…
           </div>
         )}
-        {activeChannelId && approvalRequests.filter(r => (r.channelId === activeChannelId || !r.channelId) && r.status === 'pending').map(req => (
-          <ApprovalCard key={req.id} approval={req} />
-        ))}
-        {(() => {
-          const latestRunId = (() => {
-            for (let i = currentMessages.length - 1; i >= 0; i--) {
-              const m = currentMessages[i];
-              const rid = (m as any).metadata?.runId || (m as any).metadata?.run_id || (m as any).runId;
-              if (rid) return rid as string;
-            }
-            return null;
-          })();
-          const diffArtifacts = latestRunId ? (artifactsByRun[latestRunId] || []).filter(a => a.artifactType === 'diff' || a.patch) : [];
-          // Phase C: the checkpoint gate reads the server runtime for the run
-          // (run.status_changed runtimeType, via runRuntimeByRun). Message
-          // metadata carries only the runId, never the runtime, so the gate
-          // hides instead of guessing when the runtime is unknown.
-          const latestRuntime = latestRunId ? (useCrowdOSStore.getState().runRuntimeByRun[latestRunId] ?? null) : null;
-          const showCheckpoint = latestRuntime === 'coding' || latestRuntime === 'swarm';
-          if (diffArtifacts.length > 0 && latestRunId) {
-            return (
-              <div className="mx-auto max-w-3xl w-full space-y-2">
-                {showCheckpoint && (
-                  <React.Suspense fallback={<div className="p-3 text-xs text-zinc-500 animate-pulse">Loading checkpoint…</div>}>
-                    <CheckpointRow runId={latestRunId} runtime={latestRuntime as string} />
-                  </React.Suspense>
-                )}
-                <React.Suspense fallback={<div className="p-3 text-xs text-zinc-500 animate-pulse">Loading diffs…</div>}>
-                  <DiffViewer runId={latestRunId} />
-                </React.Suspense>
-              </div>
-            );
-          }
-          return null;
-        })()}
-        {(() => {
-          const seen = new Set<string>();
-          const runIds: string[] = [];
-          for (const m of currentMessages) {
-            const rid = (m as any).metadata?.runId || (m as any).metadata?.run_id || (m as any).runId;
-            if (typeof rid === 'string' && rid && !seen.has(rid)) {
-              seen.add(rid);
-              runIds.push(rid);
-            }
-          }
-          if (runIds.length === 0) return null;
-          return (
-            <div className="mx-auto max-w-3xl w-full space-y-2">
-              {runIds.map((rid) => (
-                <RunCard key={rid} runId={rid} onOpenThread={(id) => setOpenRunThreadId(id)} onOpenDiff={() => setRightPanelView('repo')} />
-              ))}
-            </div>
-          );
-        })()}
-        {renderedMessages.length > 0 ? (
-          renderedMessages
+        {isWindowed && (
+          <div className="flex justify-center py-1 select-none">
+            <button
+              type="button"
+              onClick={() => {
+                const el = scrollContainerRef.current;
+                const prevHeight = el?.scrollHeight ?? 0;
+                setVisibleTailCount((c) => Math.min(renderedMessages.length, c + MESSAGE_WINDOW_STEP));
+                if (el) {
+                  requestAnimationFrame(() => {
+                    el.scrollTop += el.scrollHeight - prevHeight;
+                  });
+                }
+              }}
+              className="px-3 py-1 rounded-lg bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+            >
+              Show {Math.min(MESSAGE_WINDOW_STEP, hiddenWindowCount)} earlier messages ({hiddenWindowCount} hidden)
+            </button>
+          </div>
+        )}
+        {visibleRenderedMessages.length > 0 ? (
+          visibleRenderedMessages
         ) : (
           /* Empty Channel state — premium onboarding */
           <div className="relative flex flex-col items-center justify-center min-h-[60vh] text-center p-6 sm:p-8 animate-fade-in-up select-none">
@@ -1346,6 +1496,17 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
           </div>
         )}
         </div>
+        {/* Sticky bottom dock directly above composer: active pending approvals are always visible without scrolling up */}
+        {pendingChannelApprovals.length > 0 && (
+          <div
+            data-testid="approval-dock"
+            className="shrink-0 max-h-[36vh] overflow-y-auto px-3 sm:px-4 lg:px-6 py-2 space-y-2 border-t border-amber-500/20 bg-[#121214]/95 backdrop-blur-md scrollbar-thin"
+          >
+            {pendingChannelApprovals.map((req) => (
+              <ApprovalCard key={req.id} approval={req} />
+            ))}
+          </div>
+        )}
         {/* Composer-anchored Jump to present button — sits 8px above composer, calm surface */}
         {renderedMessages.length > 0 && isUserScrolledUp && (
           <div className="pointer-events-none absolute inset-x-0 bottom-2 z-20 flex justify-center px-3">
@@ -1650,6 +1811,7 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
               Mount/tooltips reuse the preflight + explorer view-models. */}
           <StatusStrip
             runtime={selectedMode}
+            runtimeHint={channelTelemetry.runtimeHint}
             pinned={isPinned}
             mount={shortPath(mountScope.path) !== '' ? {
               shortPath: shortPath(mountScope.path),
@@ -1662,13 +1824,13 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
                 }
               },
             } : null}
-            contextPct={null}
+            contextPct={channelTelemetry.contextPct}
             onContextOpen={() => setRightPanelView('telemetry')}
-            tokens={null}
-            runCost={null}
+            tokens={channelTelemetry.tokens}
+            runCost={channelTelemetry.runCost}
             onCostOpen={() => setRightPanelView('telemetry')}
-            elapsedMs={null}
-            runStartedAt={null}
+            elapsedMs={channelTelemetry.elapsedMs}
+            runStartedAt={channelTelemetry.runStartedAt}
           />
           <textarea
             ref={composerRef}
@@ -1775,6 +1937,8 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
                 onChange={(m) => setMode(m, activeChannelId || undefined)}
                 isPinned={isPinned}
                 onTogglePin={togglePin}
+                autoResolvedTo={channelTelemetry.autoResolvedTo}
+                rolledBackFrom={channelTelemetry.rolledBackFrom}
               />
               <button
                 onClick={handleSend}

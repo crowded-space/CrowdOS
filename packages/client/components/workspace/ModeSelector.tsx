@@ -9,8 +9,10 @@ export interface ModeSelectorProps {
   isPinned: boolean;
   onTogglePin: () => void;
   disabled?: boolean;
-  /** Honest Auto slot: the runtime the Router would pick. Null hides it. */
+  /** Honest Auto slot: the runtime the Router resolved to. Null hides it. */
   autoResolvedTo?: string | null;
+  /** Invariant #9: honest rollback pill when a runtime rolled back (e.g. research/swarm -> agentic). */
+  rolledBackFrom?: string | null;
 }
 
 interface ModeOption {
@@ -32,13 +34,23 @@ const MODE_OPTIONS: ModeOption[] = [
   { id: 'swarm', label: 'Swarm', description: 'Large data · L3 worker delegation', icon: Network, accentColor: 'text-rose-400' }
 ];
 
-export default function ModeSelector({ value, onChange, isPinned, onTogglePin, disabled = false, autoResolvedTo = null }: ModeSelectorProps) {
+export default function ModeSelector({
+  value,
+  onChange,
+  isPinned,
+  onTogglePin,
+  disabled = false,
+  autoResolvedTo = null,
+  rolledBackFrom = null,
+}: ModeSelectorProps) {
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const currentOption = MODE_OPTIONS.find((opt) => opt.id === value) || MODE_OPTIONS[0];
   const CurrentIcon = currentOption.icon;
   const resolvedHint = typeof autoResolvedTo === 'string' && autoResolvedTo.trim() !== '' ? autoResolvedTo.trim() : '';
+  const rollbackFrom = typeof rolledBackFrom === 'string' && rolledBackFrom.trim() !== '' ? rolledBackFrom.trim() : '';
+  const formatRt = (rt: string) => rt.charAt(0).toUpperCase() + rt.slice(1);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -90,6 +102,16 @@ export default function ModeSelector({ value, onChange, isPinned, onTogglePin, d
 
   return (
     <div className="relative inline-flex items-center gap-1" ref={dropdownRef}>
+      {rollbackFrom && (
+        <span
+          data-rollback-pill={rollbackFrom}
+          title={`Rolled back from ${formatRt(rollbackFrom)} to ${formatRt(resolvedHint || 'agentic')}`}
+          aria-label={`Rolled back from ${formatRt(rollbackFrom)}`}
+          className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[10px] font-mono font-medium text-amber-300 select-none"
+        >
+          Rolled back: {formatRt(rollbackFrom)} &rarr; {formatRt(resolvedHint || 'agentic')}
+        </span>
+      )}
       <button
         type="button"
         disabled={disabled}
@@ -98,11 +120,16 @@ export default function ModeSelector({ value, onChange, isPinned, onTogglePin, d
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         className={triggerClass + ' min-h-[42px]'}
-        title={'Execution mode: ' + currentOption.label}
+        title={'Execution mode: ' + currentOption.label + (value === 'auto' && resolvedHint ? ' (' + formatRt(resolvedHint) + ')' : '')}
       >
         <CurrentIcon size={15} className={currentOption.accentColor} aria-hidden="true" />
         <span className="sr-only">Execution mode: </span>
         <span>{currentOption.label}</span>
+        {value === 'auto' && resolvedHint && (
+          <span className="hidden md:inline text-[10px] font-mono text-zinc-400">
+            &middot; {formatRt(resolvedHint)}
+          </span>
+        )}
         <ChevronDown size={13} className={'text-zinc-500 transition-transform ' + (isOpen ? 'rotate-180' : '')} aria-hidden="true" />
       </button>
       <button
