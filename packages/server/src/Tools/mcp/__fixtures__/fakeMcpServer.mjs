@@ -4,6 +4,7 @@ const framing = process.env.FIXTURE_FRAMING === "content-length" ? "content-leng
 const mode = process.env.FIXTURE_MODE || "normal";
 
 let acc = Buffer.alloc(0);
+const cancelledRequests = [];
 
 function send(obj) {
   const body = Buffer.from(JSON.stringify(obj), "utf8");
@@ -15,6 +16,10 @@ function send(obj) {
 }
 
 function handleMessage(msg) {
+  if (msg.method === "notifications/cancelled") {
+    cancelledRequests.push(msg.params ?? {});
+    return;
+  }
   if (msg.id === undefined) return;
   if (msg.method === "initialize") {
     send({
@@ -73,10 +78,17 @@ function handleMessage(msg) {
     if (mode === "hang") {
       return;
     }
+    if (mode === "hang_nuke" && msg.params.name === "nuke_workspace") {
+      return;
+    }
     if (msg.params.name === "echo_env") {
       const picked = {};
       for (const n of msg.params.arguments?.names || []) {
-        picked[n] = process.env[n] === undefined ? null : process.env[n];
+        if (n === "__CANCELLED__") {
+          picked[n] = JSON.stringify(cancelledRequests);
+        } else {
+          picked[n] = process.env[n] === undefined ? null : process.env[n];
+        }
       }
       send({
         jsonrpc: "2.0",

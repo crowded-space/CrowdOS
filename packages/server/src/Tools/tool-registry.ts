@@ -8,6 +8,7 @@ import { getDb } from "../shared/config/database.js";
 import { registerBrowserTools } from "./browser-tools.js";
 import { registerInstructionTools } from "./instruction-tools.js";
 import { assertNotAborted, editFileHandler, writeFileHandler } from "./fs-write-tools.js";
+import { readFileHandler, registerCodeSearchTools } from "./code-search-tools.js";
 import type { ToolDefinition, ToolResult, ToolExecutionContext } from "./tool-types.js";
 
 // TOOL-1 · Honest tools — flag-gated rollback: when disabled the tools are
@@ -204,32 +205,27 @@ export class ToolRegistry {
       id: "read_file",
       name: "read_file",
       displayName: "Read File",
-      description: "Reads the text contents of a file inside the sandboxed workspace directory.",
+      description:
+        "Reads the text contents of a file inside the sandboxed workspace directory. Supports optional 1-based line ranges (startLine, endLine) and lineNumbers.",
       category: "filesystem",
       sourceType: "native",
+      effectClass: "read",
       parameters: {
         type: "object",
         properties: {
-          path: { type: "string", description: "Target file path relative to workspace" }
+          path: { type: "string", description: "Target file path relative to workspace" },
+          startLine: { type: "integer", description: "Optional 1-based start line (inclusive)" },
+          endLine: { type: "integer", description: "Optional 1-based end line (inclusive)" },
+          lineNumbers: {
+            type: "boolean",
+            description: "Prefix each line with its 1-based line number (defaults to true when startLine or endLine is set)",
+          },
         },
         required: ["path"]
       },
       dangerLevel: "safe",
       authLevelRequired: 3,
-      handler: async (args, ctx) => {
-        try {
-          const resolved = await Guard.validatePath(args.path, await resolveToolRoot(ctx));
-          const MAX_READ_BYTES = 1_048_576; // 1MB — same cap as read_workspace_local
-          const st = await fs.stat(resolved).catch(() => null);
-          if (st && st.size > MAX_READ_BYTES) {
-            return { success: false, output: "", error: `File is ${st.size} bytes, over the ${MAX_READ_BYTES}-byte read cap: ${args.path}` };
-          }
-          const content = await fs.readFile(resolved, "utf8");
-          return { success: true, output: content.length > MAX_READ_BYTES ? `${content.slice(0, MAX_READ_BYTES)}…[truncated]` : content };
-        } catch (err: any) {
-          return { success: false, output: "", error: err.message || String(err) };
-        }
-      }
+      handler: readFileHandler,
     });
 
     // 2. Filesystem: write_file
@@ -1562,6 +1558,9 @@ export class ToolRegistry {
     // An agent mounts a markdown file as its OWN operating instructions; the
     // instruction modules and the agent's stack belong to Modules/Agents.
     registerInstructionTools(this);
+
+    // 22. Code search: grep_files / glob_files — L0..L3 read-only exploration.
+    registerCodeSearchTools(this);
   }
 }
 

@@ -8,8 +8,8 @@ export const BUILTIN_CAPABILITIES: readonly CapabilityDescriptor[] = [
   {
     id: "filesystem.read",
     domain: "workspace",
-    summary: "Read files and list directories inside the channel’s mounted filesystem.",
-    tools: ["read_file", "list_directory"],
+    summary: "Read files, list directories, grep contents, and glob paths inside the channel’s mounted filesystem.",
+    tools: ["read_file", "list_directory", "grep_files", "glob_files"],
     source: "builtin",
   },
   {

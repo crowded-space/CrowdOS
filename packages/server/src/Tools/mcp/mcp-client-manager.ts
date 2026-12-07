@@ -38,6 +38,7 @@ interface McpPendingRequest {
   resolve: (res: any) => void;
   reject: (err: Error) => void;
   timer: NodeJS.Timeout;
+  cleanup?: () => void;
 }
 
 interface McpProcessSession {
@@ -484,13 +485,18 @@ export class McpClientManager extends EventEmitter {
         dangerLevel,
         authLevelRequired: MCP_DANGER_TO_AUTH_LEVEL[dangerLevel],
         timeoutMs: 45000,
-        handler: async (callArgs: Record<string, any>): Promise<ToolResult> => {
+        handler: async (callArgs: Record<string, any>, ctx?: ToolExecutionContext): Promise<ToolResult> => {
           const startTime = Date.now();
           try {
-            const callRes = await this.sendJsonRpc(session, 'tools/call', {
-              name: raw.name,
-              arguments: callArgs,
-            });
+            const callRes = await this.sendJsonRpc(
+              session,
+              'tools/call',
+              {
+                name: raw.name,
+                arguments: callArgs,
+              },
+              ctx?.abortSignal,
+            );
             const textOutputs: string[] = [];
             if (Array.isArray(callRes?.content)) {
               for (const c of callRes.content) {
@@ -545,6 +551,7 @@ export class McpClientManager extends EventEmitter {
       if (!pending) continue;
       session.pendingRequests.delete(msg.id);
       clearTimeout(pending.timer);
+      pending.cleanup?.();
       if (msg.error) {
         pending.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
       } else {
@@ -559,6 +566,7 @@ export class McpClientManager extends EventEmitter {
     session.pendingRequests.clear();
     for (const entry of entries) {
       clearTimeout(entry.timer);
+      entry.cleanup?.();
       entry.reject(err);
     }
   }
@@ -594,8 +602,16 @@ export class McpClientManager extends EventEmitter {
     (t as unknown as { unref?: () => void }).unref?.();
   }
 
-  private sendJsonRpc(session: McpProcessSession, method: string, params: any): Promise<any> {
+  private sendJsonRpc(
+    session: McpProcessSession,
+    method: string,
+    params: any,
+    abortSignal?: AbortSignal,
+  ): Promise<any> {
     return new Promise((resolve, reject) => {
+      if (abortSignal?.aborted) {
+        return reject(new Error(`MCP Request aborted for method '${method}'`));
+      }
       if (session.exited || !session.process || !session.process.stdin) {
         return reject(new McpServerCrashedError(session.config.id, null, null, `MCP server '${session.config.id}' is not running`));
       }
@@ -605,24 +621,44 @@ export class McpClientManager extends EventEmitter {
         return reject(new McpServerCrashedError(session.config.id, null, null, `MCP server '${session.config.id}' is disabled by circuit breaker: ${session.lastError ?? 'consecutive failures'}`));
       }
       const id = session.requestId++;
+      const onAbort = () => {
+        if (!session.pendingRequests.has(id)) return;
+        session.pendingRequests.delete(id);
+        clearTimeout(entry.timer);
+        this.sendNotification(session, 'notifications/cancelled', {
+          requestId: id,
+          reason: 'Aborted by caller',
+        });
+        reject(new Error(`MCP Request aborted for method '${method}'`));
+      };
       const entry: McpPendingRequest = {
         resolve,
         reject,
+        cleanup: abortSignal
+          ? () => {
+              abortSignal.removeEventListener('abort', onAbort);
+            }
+          : undefined,
         timer: setTimeout(() => {
           if (!session.pendingRequests.has(id)) return;
           session.pendingRequests.delete(id);
+          entry.cleanup?.();
           this.recordFailure(session, `'${method}' timed out`);
           this.killChild(session);
           reject(new Error(`MCP Request timed out for method '${method}'`));
         }, REQUEST_TIMEOUT_MS),
       };
       session.pendingRequests.set(id, entry);
+      if (abortSignal) {
+        abortSignal.addEventListener('abort', onAbort, { once: true });
+      }
 
       try {
         session.process.stdin.write(encodeFrame(session.framing, { jsonrpc: '2.0', id, method, params }));
       } catch (err: any) {
         session.pendingRequests.delete(id);
         clearTimeout(entry.timer);
+        entry.cleanup?.();
         entry.reject(new McpServerCrashedError(session.config.id, null, null, `stdin write failed: ${err.message}`));
       }
     });

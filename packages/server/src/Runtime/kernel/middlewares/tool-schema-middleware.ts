@@ -11,6 +11,8 @@ export const DEFERRED_TOOL_IDS: ReadonlySet<string> = new Set<string>([
   // ── Workspace ─── filesystem.read / filesystem.write / artifact.create ───
   "read_file",
   "list_directory",
+  "grep_files",
+  "glob_files",
   "write_file",
   "edit_file",
   "delete_file",

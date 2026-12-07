@@ -279,4 +279,46 @@ describe("McpClientManager SEC-6 hygiene", () => {
     await toolsGate.disconnectAllMcpServers();
     expect(toolsGate.getMcpStatus(idA)?.status).toBe("disconnected");
   });
+
+  it("Stage 5: AbortSignal cancels in-flight MCP call immediately, sends notifications/cancelled, and keeps session healthy", async () => {
+    const id = await start(makeConfig({ envVars: { FIXTURE_MODE: "hang_nuke" } }));
+    const nukeHandler = getTool(id, "nuke_workspace").handler;
+    const echoHandler = getTool(id, "echo_env").handler;
+
+    // 1. Pre-aborted signal fails immediately without touching the server
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preRes = await nukeHandler({ target: "workspace/" }, { ...ctx, abortSignal: preAborted.signal });
+    expect(preRes.success).toBe(false);
+    expect(preRes.error).toMatch(/aborted/i);
+    expect(mcpClientManager.getStatus(id)?.status).toBe("connected");
+
+    // 2. Mid-call abort rejects hung request promptly, clears pending map, and sends notifications/cancelled
+    const ac = new AbortController();
+    const callPromise = nukeHandler({ target: "workspace/" }, { ...ctx, abortSignal: ac.signal });
+    await new Promise((r) => setTimeout(r, 25));
+
+    const abortStarted = performance.now();
+    ac.abort();
+    const res = await callPromise;
+    const abortElapsedMs = performance.now() - abortStarted;
+
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/aborted/i);
+    expect(abortElapsedMs).toBeLessThan(200);
+    expect(mcpClientManager.getStatus(id)?.status).toBe("connected");
+
+    // Confirm pendingRequests map was cleaned and the live server received notifications/cancelled
+    const sessions = (mcpClientManager as unknown as {
+      sessions: Map<string, { pendingRequests: Map<number | string, unknown> }>;
+    }).sessions;
+    expect(sessions.get(id)?.pendingRequests.size).toBe(0);
+
+    const followUp = await echoHandler({ names: ["__CANCELLED__"] }, ctx);
+    expect(followUp.success).toBe(true);
+    const seen = JSON.parse(followUp.output) as Record<string, string>;
+    const cancelled = JSON.parse(seen.__CANCELLED__) as Array<{ requestId?: number; reason?: string }>;
+    expect(cancelled.length).toBeGreaterThanOrEqual(1);
+    expect(typeof cancelled[0].requestId).toBe("number");
+  });
 });

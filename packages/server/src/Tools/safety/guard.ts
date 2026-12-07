@@ -206,6 +206,14 @@ export class Guard {
     });
   }
 
+  /** Single source of truth for Guard's sensitive-file blacklist (shared by read/search tools). */
+  static isPathBlacklisted(targetPath: string): boolean {
+    const filename = path.basename(targetPath).toLowerCase();
+    const isEnvFile = filename === ".env" || filename.startsWith(".env.");
+    const lowerCandidate = process.platform === "win32" ? targetPath.toLowerCase() : targetPath;
+    return isEnvFile || Guard.isBlacklistedFile(filename, lowerCandidate);
+  }
+
   static async validatePath(targetPath: string, workspaceRoot?: string): Promise<string> {
     const root = await Guard.getWorkspaceDir(workspaceRoot);
 

@@ -2,6 +2,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { Guard } from "./safety/guard.js";
 import { toolRegistry, resolveToolRoot } from "./tool-registry.js";
+import { validateAndCoerceToolArgs } from "./tool-arg-validator.js";
 import { skillsGate } from "../Skills/skills-gate.js";
 import { timeAsync, recordTiming } from "../shared/core/perf-metrics.js";
 import type { ToolResult, ToolExecutionContext, ToolEffectClass } from "./tool-types.js";
@@ -17,6 +18,8 @@ import { runsGate } from "../Runs/runs-gate.js";
 const STATIC_TOOL_EFFECT_CLASSES: Record<string, ToolEffectClass> = {
   read_file: "read",
   list_directory: "read",
+  grep_files: "read",
+  glob_files: "read",
   web_search: "read",
   search_all_channels: "read",
   open_memory: "read",
@@ -460,6 +463,23 @@ export class ToolExecutor {
       if (agent.authorityLevel > requiredAuthLevel && !agent.isOmniscient) {
         throw new Error(`Security breach: Tool "${toolId}" requires Level ${requiredAuthLevel} authority. @${agent.name} is Level ${agent.authorityLevel} (Non-Omniscient).`);
       }
+
+      // 4b. Central JSON-Schema argument validation & safe scalar coercion
+      // runs before Guard checks or handler side effects.
+      const argValidation = validateAndCoerceToolArgs(toolId, args, toolDef.parameters);
+      if (!argValidation.ok) {
+        const durationMs = Date.now() - startTime;
+        if (__span && __tracing) {
+          __tracing.endSpan(__span, { attributes: { durationMs, success: false, validationFailed: true } });
+        }
+        return {
+          success: false,
+          output: "",
+          error: argValidation.error,
+          durationMs,
+        };
+      }
+      args = argValidation.args;
 
       // 5. Run Safety Guards — APR-1 tri-state: DENY always blocks, ASK blocks only
       // when APPROVALS_ENABLED=false (legacy). When enabled, ASK triggers the

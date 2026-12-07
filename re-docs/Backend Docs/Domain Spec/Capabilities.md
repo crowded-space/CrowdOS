@@ -154,8 +154,10 @@ Known outside callers of `capabilitiesGate`:
   separate naming scheme.
 - `[Observed]` **The packet no longer carries every authorized schema.** `ToolSchemaMiddleware` splits
   the authorized set into a REFLEX set (injected every turn: context control, memory, and the two
-  expansion verbs) and a DEFERRED set (`read_file`/`list_directory`/`write_file`/`edit_file`/
-  `delete_file`/`execute_bash`/`execute_safe`/`web_search`/`search_all_channels`). Selection rule:
+  expansion verbs) and a DEFERRED set (`read_file`/`list_directory`/`grep_files`/`glob_files`/`write_file`/`edit_file`/
+  `delete_file`/`create_artifact`/`execute_bash`/`execute_safe`/`web_search`/`search_all_channels`;
+  `filesystem.read` in `BUILTIN_CAPABILITIES` groups `read_file`, `list_directory`, `grep_files`, and `glob_files`,
+  while `PiToolBridge.createCodingTools` exposes `grep_files` and `glob_files` alongside `read_file`/`edit_file`/`write_file`/`execute_bash`). Selection rule:
   defer when the schema is BULKY and relevance is TASK-SPECIFIC. Measured on the current registry:
   **2031 tokens of schemas → 1404 reflex + a ~120-token capability index, a net saving of ~507
   tokens (25%) per turn.** The saving scales with the tool set, which is the point — it is a fixed

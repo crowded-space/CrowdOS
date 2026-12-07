@@ -67,13 +67,42 @@ export class PiToolBridge {
     };
 
     const readTool = viaExecutor('read_file',
-      'Read the contents of a file inside your workspace sandbox.',
+      'Read the contents of a file inside your workspace sandbox (supports optional startLine, endLine, lineNumbers).',
       {
         type: 'object',
         properties: {
           path: { type: 'string', description: 'File path relative to the workspace root.' },
+          startLine: { type: 'integer', description: 'Optional 1-based start line (inclusive).' },
+          endLine: { type: 'integer', description: 'Optional 1-based end line (inclusive).' },
+          lineNumbers: { type: 'boolean', description: 'Prefix lines with 1-based line numbers (default true when ranged).' },
         },
         required: ['path'],
+      });
+
+    const grepTool = viaExecutor('grep_files',
+      'Search file contents inside your workspace sandbox using a regular expression.',
+      {
+        type: 'object',
+        properties: {
+          pattern: { type: 'string', description: 'Regular expression pattern to search for.' },
+          path: { type: 'string', description: 'Optional relative subdirectory or file path.' },
+          glob: { type: 'string', description: 'Optional glob filter (e.g. "*.ts").' },
+          maxMatches: { type: 'integer', description: 'Max matching lines (default 100).' },
+          caseSensitive: { type: 'boolean', description: 'Case-sensitive match (default true).' },
+        },
+        required: ['pattern'],
+      });
+
+    const globTool = viaExecutor('glob_files',
+      'Find files inside your workspace sandbox matching a glob pattern.',
+      {
+        type: 'object',
+        properties: {
+          pattern: { type: 'string', description: 'Glob pattern (e.g. "**/*.ts").' },
+          path: { type: 'string', description: 'Optional relative starting directory.' },
+          maxResults: { type: 'integer', description: 'Max file paths to return (default 200).' },
+        },
+        required: ['pattern'],
       });
 
     const editTool = viaExecutor('edit_file',
@@ -112,7 +141,7 @@ export class PiToolBridge {
         required: ['command'],
       });
 
-    return [readTool, editTool, writeTool, bashTool];
+    return [readTool, grepTool, globTool, editTool, writeTool, bashTool];
   }
 
   /**
@@ -125,7 +154,7 @@ export class PiToolBridge {
 
     for (const tool of tools) {
       // Exclude base coding tools if already provided
-      if (['read_file', 'edit_file', 'write_file', 'execute_bash'].includes(tool.name)) {
+      if (['read_file', 'grep_files', 'glob_files', 'edit_file', 'write_file', 'execute_bash'].includes(tool.name)) {
         continue;
       }
       // §21 conformance (§23): the Coding Runtime is a deliberate fork, but a
