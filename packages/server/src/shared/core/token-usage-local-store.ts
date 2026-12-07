@@ -27,6 +27,8 @@ export interface LocalTokenUsageRow {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   timestamp: string;
   workspaceId: string | null;
 }

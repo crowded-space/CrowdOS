@@ -3,6 +3,7 @@ import { createProviderHttpError, isProviderError } from './provider-errors.js'
 import { providerFetch, type GuardedProviderCall } from './provider-http.js'
 import { callOpenAIResponses, usesResponsesProtocol } from './openai-responses.js'
 import { estimateFallbackPromptTokens, parseToolArguments, shouldAppendUserPrompt } from './message-normalizer.js'
+import { formatOpenAiPromptCacheKey, isOfficialOpenAiEndpoint, withOptionalCacheUsage } from './prompt-cache.js'
 
 export class OpenAIAdapter implements IProviderAdapter {
   readonly provider = 'openai'
@@ -83,6 +84,11 @@ export class OpenAIAdapter implements IProviderAdapter {
       }))
     }
 
+    if (request.promptCacheKey && isOfficialOpenAiEndpoint(config)) {
+      const formattedKey = formatOpenAiPromptCacheKey(request.promptCacheKey)
+      if (formattedKey) body.prompt_cache_key = formattedKey
+    }
+
     if (onChunk) {
       body.stream = true
       // Ask OpenAI-compatible servers for a final usage chunk (real token accounting)
@@ -126,7 +132,12 @@ export class OpenAIAdapter implements IProviderAdapter {
 
       const toolCallAccumulator = new Map<number, { id: string; name: string; argsJson: string }>()
       let streamFinishReason: string = 'stop'
-      let streamUsage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined
+      let streamUsage: {
+        prompt_tokens?: number
+        completion_tokens?: number
+        total_tokens?: number
+        prompt_tokens_details?: { cached_tokens?: number }
+      } | undefined
 
       const processLine = (line: string) => {
         const trimmed = line.trim()
@@ -200,11 +211,16 @@ export class OpenAIAdapter implements IProviderAdapter {
         content: fullContent,
         thoughts: fullThoughts || undefined,
         toolCalls: streamToolCalls.length > 0 ? streamToolCalls : undefined,
-        usage: {
-          promptTokens,
-          completionTokens,
-          totalTokens: streamUsage?.total_tokens ?? (promptTokens + completionTokens),
-        },
+        usage: withOptionalCacheUsage(
+          {
+            promptTokens,
+            completionTokens,
+            totalTokens: streamUsage?.total_tokens ?? (promptTokens + completionTokens),
+          },
+          {
+            cacheReadTokens: streamUsage?.prompt_tokens_details?.cached_tokens,
+          }
+        ),
         finishReason: streamFinishReason === 'tool_calls' ? 'tool_use' : streamFinishReason === 'length' ? 'max_tokens' : 'stop',
       }
     }
@@ -257,11 +273,16 @@ export class OpenAIAdapter implements IProviderAdapter {
     return {
       content,
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-      usage: {
-        promptTokens,
-        completionTokens,
-        totalTokens: promptTokens + completionTokens,
-      },
+      usage: withOptionalCacheUsage(
+        {
+          promptTokens,
+          completionTokens,
+          totalTokens: promptTokens + completionTokens,
+        },
+        {
+          cacheReadTokens: json.usage?.prompt_tokens_details?.cached_tokens,
+        }
+      ),
       finishReason: json.choices?.[0]?.finish_reason === 'tool_calls' ? 'tool_use' : json.choices?.[0]?.finish_reason === 'length' ? 'max_tokens' : 'stop',
     }
   }

@@ -103,6 +103,8 @@ export class RuntimeKernel {
             modelConfig,
             {
               systemPrompt: packet.systemPrompt,
+              systemPromptStaticLength: packet.systemPromptStaticLength,
+              promptCacheKey: `${packet.workspaceId}:${packet.agentId}:${packet.channelId}`,
               userPrompt: buildUserPrompt(packet, userPromptOverride),
               history: packet.history,
               tools: packet.tools,
@@ -141,6 +143,8 @@ export class RuntimeKernel {
           modelConfig,
           {
             systemPrompt: packet.systemPrompt,
+            systemPromptStaticLength: packet.systemPromptStaticLength,
+            promptCacheKey: `${packet.workspaceId}:${packet.agentId}:${packet.channelId}`,
             userPrompt: buildUserPrompt(packet, userPromptOverride),
             history: packet.history,
             tools: packet.tools,

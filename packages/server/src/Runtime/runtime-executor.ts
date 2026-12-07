@@ -190,7 +190,11 @@ export class RuntimeExecutor {
                 result.usage.promptTokens,
                 result.usage.completionTokens,
                 run?.id ?? null,
-                workspaceId
+                workspaceId,
+                {
+                  cacheReadTokens: result.usage.cacheReadTokens,
+                  cacheWriteTokens: result.usage.cacheWriteTokens,
+                }
               )
               return;
             } catch (err) {

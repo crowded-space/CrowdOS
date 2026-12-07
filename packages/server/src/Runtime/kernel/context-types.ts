@@ -20,7 +20,7 @@ export interface ContextBuildContext {
 }
 
 export interface MutableContextPacket {
-  systemPromptBlocks: Array<{ id: string; priority: number; content: string }>;
+  systemPromptBlocks: Array<{ id: string; priority: number; content: string; cacheTier?: 'static' | 'volatile' }>;
   authorityContext?: string;
   taskFileContext?: string;
   memoryPreviewBlock?: string;

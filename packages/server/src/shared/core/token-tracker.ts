@@ -48,6 +48,7 @@ export class TokenTracker {
     completionTokens: number,
     runId?: string | null,
     workspaceId?: string | null,
+    cacheUsage?: { cacheReadTokens?: number; cacheWriteTokens?: number },
   ): Promise<boolean> {
     // Local-first (§17): the local file tier is truth and is always written.
     // PG is a best-effort replica leg when the workspace tier is dual.
@@ -73,6 +74,14 @@ export class TokenTracker {
       }
     }
     const totalTokens = promptTokens + completionTokens;
+    const cacheReadTokens =
+      typeof cacheUsage?.cacheReadTokens === "number" && cacheUsage.cacheReadTokens > 0
+        ? cacheUsage.cacheReadTokens
+        : undefined;
+    const cacheWriteTokens =
+      typeof cacheUsage?.cacheWriteTokens === "number" && cacheUsage.cacheWriteTokens > 0
+        ? cacheUsage.cacheWriteTokens
+        : undefined;
 
     // MODEL-1: incremental cost (USD per 1k tokens). Budget units stay
     // TOKEN-denominated, so cost is logged for analytics only.
@@ -85,6 +94,8 @@ export class TokenTracker {
       modelModuleId,
       tkPrompt: promptTokens,
       tkCompletion: completionTokens,
+      ...(cacheReadTokens !== undefined ? { tkCacheRead: cacheReadTokens } : {}),
+      ...(cacheWriteTokens !== undefined ? { tkCacheWrite: cacheWriteTokens } : {}),
       costUsd,
     });
 
@@ -101,6 +112,8 @@ export class TokenTracker {
         promptTokens,
         completionTokens,
         totalTokens,
+        ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+        ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
         timestamp: new Date().toISOString(),
         workspaceId: workspaceId ?? null,
       },

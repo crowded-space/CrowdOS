@@ -2,6 +2,7 @@ import type { IProviderAdapter, ModelModuleConfig, LLMRequest, LLMResponse, RawT
 import { createProviderHttpError, isProviderError } from './provider-errors.js'
 import { providerFetch, type GuardedProviderCall } from './provider-http.js'
 import { estimateFallbackPromptTokens, parseToolArguments, shouldAppendUserPrompt } from './message-normalizer.js'
+import { formatOpenAiPromptCacheKey, isOfficialOpenAiEndpoint, withOptionalCacheUsage } from './prompt-cache.js'
 
 /**
  * OpenAI Responses wire protocol (POST {base}/responses), used when a model
@@ -84,6 +85,11 @@ export async function callOpenAIResponses(
     }))
   }
 
+  if (request.promptCacheKey && isOfficialOpenAiEndpoint(config)) {
+    const formattedKey = formatOpenAiPromptCacheKey(request.promptCacheKey)
+    if (formattedKey) body.prompt_cache_key = formattedKey
+  }
+
   if (onChunk) {
     body.stream = true
   }
@@ -130,7 +136,7 @@ export async function callOpenAIResponses(
   const callItems = new Map<string, { callId: string; name: string; argsJson: string }>()
   const toolCallAccumulator: RawToolCall[] = []
   const reasoningItems: unknown[] = []
-  let streamUsage: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | undefined
+  let streamUsage: { inputTokens?: number; outputTokens?: number; totalTokens?: number; cacheReadTokens?: number } | undefined
   let streamFinish = ''
 
   const processLine = (line: string) => {
@@ -146,7 +152,12 @@ export async function callOpenAIResponses(
     }
     if (json.response?.usage && typeof json.response.usage.input_tokens === 'number') {
       const u = json.response.usage
-      streamUsage = { inputTokens: u.input_tokens, outputTokens: u.output_tokens, totalTokens: u.total_tokens }
+      streamUsage = {
+        inputTokens: u.input_tokens,
+        outputTokens: u.output_tokens,
+        totalTokens: u.total_tokens,
+        cacheReadTokens: u.input_tokens_details?.cached_tokens,
+      }
     }
     if (json.response?.status) streamFinish = json.response.status
 
@@ -228,11 +239,16 @@ export async function callOpenAIResponses(
     thoughts: fullThoughts || undefined,
     toolCalls: toolCallAccumulator.length > 0 ? toolCallAccumulator : undefined,
     reasoningItems: reasoningItems.length > 0 ? reasoningItems : undefined,
-    usage: {
-      promptTokens,
-      completionTokens,
-      totalTokens: streamUsage?.totalTokens ?? (promptTokens + completionTokens),
-    },
+    usage: withOptionalCacheUsage(
+      {
+        promptTokens,
+        completionTokens,
+        totalTokens: streamUsage?.totalTokens ?? (promptTokens + completionTokens),
+      },
+      {
+        cacheReadTokens: streamUsage?.cacheReadTokens,
+      }
+    ),
     finishReason: toolCallAccumulator.length > 0 ? 'tool_use' : streamFinish === 'incomplete' ? 'max_tokens' : 'stop',
   }
 }
@@ -280,11 +296,16 @@ export function parseResponsesResponse(json: any, request: LLMRequest): LLMRespo
     thoughts: thoughts || undefined,
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     reasoningItems: reasoningItems.length > 0 ? reasoningItems : undefined,
-    usage: {
-      promptTokens,
-      completionTokens,
-      totalTokens: json.usage?.total_tokens ?? (promptTokens + completionTokens),
-    },
+    usage: withOptionalCacheUsage(
+      {
+        promptTokens,
+        completionTokens,
+        totalTokens: json.usage?.total_tokens ?? (promptTokens + completionTokens),
+      },
+      {
+        cacheReadTokens: json.usage?.input_tokens_details?.cached_tokens,
+      }
+    ),
     finishReason: toolCalls.length > 0 ? 'tool_use' : (json.status === 'incomplete' ? 'max_tokens' : 'stop'),
   }
 }

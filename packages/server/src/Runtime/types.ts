@@ -93,6 +93,7 @@ export interface ContextPacket {
   workspaceId: string
   userInput: string
   systemPrompt: string
+  systemPromptStaticLength?: number
   history: HistoryMessage[]
   /** Optional memory preview block injected before userInput in the prompt. */
   memoryPreviewBlock?: string
@@ -182,6 +183,8 @@ export type RuntimeEventType =
 
 export interface LLMRequest {
   systemPrompt: string
+  systemPromptStaticLength?: number
+  promptCacheKey?: string
   userPrompt: string
   history?: HistoryMessage[]
   temperature?: number

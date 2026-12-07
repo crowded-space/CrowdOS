@@ -18,6 +18,13 @@ import type {
  */
 const PARALLEL_LANE_MAX_PRIORITY = 70;
 
+const STATIC_SYSTEM_BLOCK_IDS = new Set([
+  "safety_constraints",
+  "instruction_stack",
+  "identity_authority",
+  "available_capabilities",
+]);
+
 // Hot-path cache: model module configs change rarely but were re-read per request.
 const modelModuleCache = new TtlCache<ModelModuleConfig>(30_000, 200);
 const modelModuleCacheKeys = new Set<string>();
@@ -209,9 +216,27 @@ export class ContextPipelineManager {
       }
     }
 
-    // Sort system prompt blocks by priority
-    mutablePacket.systemPromptBlocks.sort((a, b) => a.priority - b.priority);
-    const combinedSystemPrompt = mutablePacket.systemPromptBlocks.map(b => b.content).join("\n\n");
+    // Partition system prompt blocks into static prefix and volatile tail,
+    // sorting each tier by priority ascending so CTX-2 precedence holds.
+    const staticBlocks: typeof mutablePacket.systemPromptBlocks = [];
+    const volatileBlocks: typeof mutablePacket.systemPromptBlocks = [];
+    for (const block of mutablePacket.systemPromptBlocks) {
+      const isStatic =
+        block.cacheTier === "static" ||
+        (block.cacheTier === undefined && STATIC_SYSTEM_BLOCK_IDS.has(block.id));
+      if (isStatic) {
+        staticBlocks.push(block);
+      } else {
+        volatileBlocks.push(block);
+      }
+    }
+    staticBlocks.sort((a, b) => a.priority - b.priority);
+    volatileBlocks.sort((a, b) => a.priority - b.priority);
+    const staticText = staticBlocks.map((b) => b.content).join("\n\n");
+    const volatileText = volatileBlocks.map((b) => b.content).join("\n\n");
+    const combinedSystemPrompt = staticText && volatileText
+      ? `${staticText}\n\n${volatileText}`
+      : (staticText || volatileText);
 
     const finalPacket: ContextPacket & { _modelConfig: ModelModuleConfig } = {
       requestId: "ctx_" + Date.now(),
@@ -222,6 +247,7 @@ export class ContextPipelineManager {
       workspaceId: ctx.workspaceId,
       userInput: mutablePacket.userPrompt,
       systemPrompt: combinedSystemPrompt,
+      systemPromptStaticLength: staticText.length,
       history: mutablePacket.history.map(h => ({
         role: h.role,
         content: h.content,

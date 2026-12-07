@@ -42,11 +42,13 @@ export class SkillContextMiddleware implements IContextMiddleware {
     // ── Markdown skills (§17/§20: files on disk) ────────────────
     // Discovery-first: a skill whose trigger does NOT appear in the user input
     // is advertised as one line and expanded only on demand.
+    let hasLexicalTrigger = false;
     try {
       const summaries = await skillsGate.listMarkdownSummaries({ workspaceId: workspaceId ?? null });
       for (const summary of summaries) {
         const triggers = this.triggersFor(summary);
         if (triggers.length > 0 && this.matches(triggers, userInput)) {
+          hasLexicalTrigger = true;
           const skill = await skillsGate.getMarkdownSkill(summary.id, workspaceId ?? null);
           if (skill) alwaysOn.push(`### Skill: ${skill.name} (${skill.category})\n\n${skill.body}`);
           continue;
@@ -75,6 +77,7 @@ export class SkillContextMiddleware implements IContextMiddleware {
       id: "active_skills",
       priority: 30,
       content: blocks.join("\n\n"),
+      cacheTier: hasLexicalTrigger ? "volatile" : "static",
     });
   }
 

@@ -84,6 +84,7 @@ export class ContextAssembler {
         workspaceId,
         userInput,
         systemPrompt: compiled.systemPrompt,
+        systemPromptStaticLength: compiled.systemPromptStaticLength,
         history: compiled.history,
         tools: compiled.tools,
         memoryPreviewBlock: compiled.memoryPreviewBlock,

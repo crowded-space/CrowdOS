@@ -21,7 +21,7 @@ Non-goals (other domains):
 - [Observed] Spans without a `runId` are dropped from storage by contract: `endSpan` still stamps duration/status and closes the OTel sidecar, but the span is not stored and no `__global` bucket exists (OBS-007 fixed; `tracing.ts:159,179`).
 - [Observed] Store bounds are 500 spans per run and 1000 run buckets, evicting oldest-first (`tracing.ts:48-49`, `tracing.ts:130-149`).
 - [Observed] `withSpan`/`withSpanSync` always end the span and rethrow on error (`tracing.ts:163-193`).
-- [Observed] `computeRowCostUsd` returns `null` for null or non-finite `costPer1k`, else `(rate × (prompt + completion)) / 1000` (`cost-ledger.ts:61-69`).
+- [Observed] `CostLedgerEntry` and `PerRunCostRollup` support optional additive cache telemetry (`cacheReadTokens`, `cacheWriteTokens`, `totalCacheReadTokens`, `totalCacheWriteTokens`), while `computeRowCostUsd` returns `null` for null or non-finite `costPer1k`, else `(rate × (prompt + completion)) / 1000` (`cost-ledger.ts:23-79`).
 - [Observed] Ledger limit clamps to 1–1000 (default 100); dashboard and verifier both use the clamped limit (default 100 = the served window), so a verify confirms the served total (OBS-004; `cost-ledger.ts:50-55`, `cost-ledger.ts:258-259`, `cost-ledger.ts:310-316`).
 - [Observed] `verifyLedgerAccuracy({ limit })` caches 60s per tenant scope+limit and matches within 1% (`cost-ledger.ts:310-335`). Was module-global, served cross-tenant totals (OBS-003 fixed). Ground truth is windowed to the same limit as the dashboard read it checks (default 100 — the served default; explicit limits honored) and delta is a true percentage (OBS-004 fixed). Span registry bounded at 10k with eviction (OBS-001 fixed); `getAllTraces` returns newest-first (OBS-008 fixed). Cross-domain reads go through `runsGate.getMetaByIds` (RUN-012/XD-012 fixed).
 - [Observed] `rollupFromEntries` is pure: groups by `runId` (or `__no_run:channel:agent`), sums tokens/costs, sorts by `lastSeen` desc (`cost-ledger.ts:185-217`).
@@ -49,8 +49,8 @@ Non-goals (other domains):
 ## Ports
 - `TraceSpan` — span record type (`traceId/spanId/parent/run/channel/agent/attributes/status/errorMessage`).
 - `StartSpanOptions` — span start options type.
-- `CostLedgerEntry` — one usage-row-plus-cost record type.
-- `PerRunCostRollup` — per-run token/cost aggregate type.
+- `CostLedgerEntry` — one usage-row-plus-cost record type (with optional `cacheReadTokens?`, `cacheWriteTokens?`).
+- `PerRunCostRollup` — per-run token/cost aggregate type (with optional `totalCacheReadTokens?`, `totalCacheWriteTokens?`).
 - `CostDashboard` — `{ totalCostUsd, totalTokens, totalRuns, byRun, byModel, generatedAt }` type.
 - `observabilityGate.startSpan` — starts a span (optionally under an OTel sidecar).
 - `observabilityGate.endSpan` — ends a span with optional error/attributes.

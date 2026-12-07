@@ -28,6 +28,8 @@ export interface CostLedgerEntry {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   costUsd: number | null;
   timestamp: Date;
 }
@@ -41,6 +43,8 @@ export interface PerRunCostRollup {
   totalPromptTokens: number;
   totalCompletionTokens: number;
   totalTokens: number;
+  totalCacheReadTokens?: number;
+  totalCacheWriteTokens?: number;
   totalCostUsd: number | null;
   entries: CostLedgerEntry[];
   firstSeen: Date | null;
@@ -122,6 +126,8 @@ async function readLocalLedger(opts: CostLedgerQuery, workspaceId: string | null
     promptTokens: r.promptTokens,
     completionTokens: r.completionTokens,
     totalTokens: r.totalTokens,
+    ...(typeof r.cacheReadTokens === "number" && r.cacheReadTokens > 0 ? { cacheReadTokens: r.cacheReadTokens } : {}),
+    ...(typeof r.cacheWriteTokens === "number" && r.cacheWriteTokens > 0 ? { cacheWriteTokens: r.cacheWriteTokens } : {}),
     costUsd: computeRowCostUsd(
       { promptTokens: r.promptTokens, completionTokens: r.completionTokens },
       r.modelModuleId ? (costMap.get(r.modelModuleId) ?? null) : null,
@@ -263,6 +269,12 @@ export function rollupFromEntries(entries: CostLedgerEntry[]): PerRunCostRollup[
     rollup.totalPromptTokens += e.promptTokens;
     rollup.totalCompletionTokens += e.completionTokens;
     rollup.totalTokens += e.totalTokens;
+    if (typeof e.cacheReadTokens === "number" && e.cacheReadTokens > 0) {
+      rollup.totalCacheReadTokens = (rollup.totalCacheReadTokens ?? 0) + e.cacheReadTokens;
+    }
+    if (typeof e.cacheWriteTokens === "number" && e.cacheWriteTokens > 0) {
+      rollup.totalCacheWriteTokens = (rollup.totalCacheWriteTokens ?? 0) + e.cacheWriteTokens;
+    }
     if (e.costUsd != null) {
       rollup.totalCostUsd = (rollup.totalCostUsd ?? 0) + e.costUsd;
     }

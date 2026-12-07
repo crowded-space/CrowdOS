@@ -2,6 +2,7 @@ import type { IProviderAdapter, ModelModuleConfig, LLMRequest, LLMResponse, RawT
 import { createProviderHttpError, isProviderError } from './provider-errors.js'
 import { providerFetch, type GuardedProviderCall } from './provider-http.js'
 import { estimateFallbackPromptTokens, parseToolArguments, shouldAppendUserPrompt } from './message-normalizer.js'
+import { applyAnthropicCacheBreakpoints, buildAnthropicSystemBlocks, withOptionalCacheUsage } from './prompt-cache.js'
 
 export class AnthropicAdapter implements IProviderAdapter {
   readonly provider = 'anthropic'
@@ -109,7 +110,7 @@ export class AnthropicAdapter implements IProviderAdapter {
     }
 
     if (request.systemPrompt) {
-      body.system = request.systemPrompt
+      body.system = buildAnthropicSystemBlocks(request.systemPrompt, request.systemPromptStaticLength)
     }
 
     if (request.temperature !== undefined) {
@@ -126,6 +127,8 @@ export class AnthropicAdapter implements IProviderAdapter {
         input_schema: t.inputSchema || (t as any).parameters,
       }))
     }
+
+    applyAnthropicCacheBreakpoints(body, request.systemPromptStaticLength)
 
     if (onChunk) {
       body.stream = true
@@ -169,7 +172,12 @@ export class AnthropicAdapter implements IProviderAdapter {
       const toolBlockAccumulator = new Map<number, { id: string; name: string; argsJson: string }>()
       const thinkingBlockAccumulator = new Map<number, { type: 'thinking' | 'redacted_thinking'; thinking: string; signature: string; data?: string }>()
       let streamFinishReason: string = 'stop'
-      let streamUsage: { inputTokens?: number; outputTokens?: number } = {}
+      let streamUsage: {
+        inputTokens?: number
+        outputTokens?: number
+        cacheReadTokens?: number
+        cacheWriteTokens?: number
+      } = {}
 
       const processLine = (line: string) => {
         const trimmed = line.trim()
@@ -181,8 +189,22 @@ export class AnthropicAdapter implements IProviderAdapter {
           if (json.type === 'message_start' && json.message?.usage) {
             streamUsage.inputTokens = json.message.usage.input_tokens
             if (json.message.usage.output_tokens) streamUsage.outputTokens = json.message.usage.output_tokens
-          } else if (json.type === 'message_delta' && json.usage?.output_tokens !== undefined) {
-            streamUsage.outputTokens = json.usage.output_tokens
+            if (typeof json.message.usage.cache_read_input_tokens === 'number') {
+              streamUsage.cacheReadTokens = json.message.usage.cache_read_input_tokens
+            }
+            if (typeof json.message.usage.cache_creation_input_tokens === 'number') {
+              streamUsage.cacheWriteTokens = json.message.usage.cache_creation_input_tokens
+            }
+          } else if (json.type === 'message_delta' && json.usage) {
+            if (json.usage.output_tokens !== undefined) {
+              streamUsage.outputTokens = json.usage.output_tokens
+            }
+            if (typeof json.usage.cache_read_input_tokens === 'number') {
+              streamUsage.cacheReadTokens = json.usage.cache_read_input_tokens
+            }
+            if (typeof json.usage.cache_creation_input_tokens === 'number') {
+              streamUsage.cacheWriteTokens = json.usage.cache_creation_input_tokens
+            }
           }
           if (json.type === 'content_block_start' && json.content_block?.type === 'tool_use') {
             toolBlockAccumulator.set(json.index, {
@@ -251,7 +273,9 @@ export class AnthropicAdapter implements IProviderAdapter {
           : { type: 'thinking' as const, thinking: tb.thinking, ...(tb.signature ? { signature: tb.signature } : {}) }
       )
 
-      const promptTokens: number = streamUsage.inputTokens ?? estimateFallbackPromptTokens(request)
+      const promptTokens: number = streamUsage.inputTokens !== undefined
+        ? streamUsage.inputTokens + (streamUsage.cacheReadTokens ?? 0) + (streamUsage.cacheWriteTokens ?? 0)
+        : estimateFallbackPromptTokens(request)
       const completionTokens: number = streamUsage.outputTokens ?? Math.ceil((fullThoughts.length + fullContent.length) / 4)
 
       return {
@@ -259,11 +283,17 @@ export class AnthropicAdapter implements IProviderAdapter {
         thoughts: fullThoughts || undefined,
         toolCalls: streamToolCalls.length > 0 ? streamToolCalls : undefined,
         thinkingBlocks: thinkingBlocks.length > 0 ? thinkingBlocks : undefined,
-        usage: {
-          promptTokens,
-          completionTokens,
-          totalTokens: promptTokens + completionTokens,
-        },
+        usage: withOptionalCacheUsage(
+          {
+            promptTokens,
+            completionTokens,
+            totalTokens: promptTokens + completionTokens,
+          },
+          {
+            cacheReadTokens: streamUsage.cacheReadTokens,
+            cacheWriteTokens: streamUsage.cacheWriteTokens,
+          }
+        ),
         finishReason: streamFinishReason === 'tool_use' ? 'tool_use' : streamFinishReason === 'max_tokens' ? 'max_tokens' : 'stop',
       }
     }
@@ -323,7 +353,15 @@ export class AnthropicAdapter implements IProviderAdapter {
       throw new Error('[AnthropicAdapter] Empty response from API')
     }
 
-    const promptTokens: number = json.usage?.input_tokens ?? estimateFallbackPromptTokens(request)
+    const cacheReadTokens: number | undefined = typeof json.usage?.cache_read_input_tokens === 'number'
+      ? json.usage.cache_read_input_tokens
+      : undefined
+    const cacheWriteTokens: number | undefined = typeof json.usage?.cache_creation_input_tokens === 'number'
+      ? json.usage.cache_creation_input_tokens
+      : undefined
+    const promptTokens: number = typeof json.usage?.input_tokens === 'number'
+      ? json.usage.input_tokens + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0)
+      : estimateFallbackPromptTokens(request)
     const completionTokens: number = json.usage?.output_tokens ?? Math.ceil((thoughts.length + content.length) / 4)
 
     return {
@@ -331,11 +369,17 @@ export class AnthropicAdapter implements IProviderAdapter {
       thoughts: thoughts || undefined,
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
       thinkingBlocks: thinkingBlocks.length > 0 ? thinkingBlocks : undefined,
-      usage: {
-        promptTokens,
-        completionTokens,
-        totalTokens: promptTokens + completionTokens,
-      },
+      usage: withOptionalCacheUsage(
+        {
+          promptTokens,
+          completionTokens,
+          totalTokens: promptTokens + completionTokens,
+        },
+        {
+          cacheReadTokens,
+          cacheWriteTokens,
+        }
+      ),
       finishReason: json.stop_reason === 'tool_use' ? 'tool_use' : json.stop_reason === 'max_tokens' ? 'max_tokens' : 'stop',
     }
   }

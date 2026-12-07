@@ -50,7 +50,7 @@ async function buildHarness(): Promise<Harness> {
   store.agents.push({
     id: 'agent-budget',
     name: 'Budgeteer',
-    authorityLevel: 3,
+    authorityLevel: 1,
     status: 'idle',
     memorySharingPolicy: 'full',
   })
@@ -104,7 +104,7 @@ async function buildHarness(): Promise<Harness> {
     requestId: 'req-perf3',
     agentId: 'agent-budget',
     agentName: 'Budgeteer',
-    authorityLevel: 3,
+    authorityLevel: 1,
     channelId: 'chan-budget',
     workspaceId: 'ws-budget',
     systemPrompt: 'You are Budgeteer, an agentic worker. ',

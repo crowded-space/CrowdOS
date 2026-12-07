@@ -6,6 +6,7 @@ import type {
   HistoryMessage,
   RawToolCall,
   ResumeContext,
+  TokenUsage,
 } from '../types.js';
 import type { EventBroker } from '../../EventBroker/event-broker-gate.js';
 import { BaseRuntime } from './base-runtime.js';
@@ -22,18 +23,39 @@ import {
 import { PiToolBridge, type PiToolBridgeContext } from '../bridges/pi-tool-bridge.js';
 import { PiEventBridge } from '../bridges/pi-event-bridge.js';
 import { enforcePerIterationBudget } from '../kernel/context-budget.js';
+import { formatToolOutputWithSpillover, clampToolOutputSync } from '../kernel/tool-output-formatter.js';
+import { DoomLoopGuard } from '../kernel/doom-loop-guard.js';
 import { toolsGate } from '../../Tools/tools-gate.js';
 import { clearToolExpansions, expandedToolSchemas } from '../../shared/core/tool-expansion-registry.js';
 
-const MAX_TOOL_OUTPUT_CHARS = 8000;
+type CacheableTokenUsage = TokenUsage & { cacheReadTokens?: number; cacheWriteTokens?: number };
 
-function clampToolOutput(output: string): string {
-  if (!output || output.length <= MAX_TOOL_OUTPUT_CHARS) return output;
-  const omitted = output.length - MAX_TOOL_OUTPUT_CHARS;
-  return (
-    output.slice(0, MAX_TOOL_OUTPUT_CHARS) +
-    `\n[... output truncated (${omitted} chars omitted) to fit context budget ...]`
-  );
+function addUsage(target: CacheableTokenUsage, delta?: CacheableTokenUsage): void {
+  if (!delta) return;
+  target.promptTokens += delta.promptTokens ?? 0;
+  target.completionTokens += delta.completionTokens ?? 0;
+  target.totalTokens += delta.totalTokens ?? 0;
+  if (typeof delta.cacheReadTokens === 'number' && delta.cacheReadTokens > 0) {
+    target.cacheReadTokens = (target.cacheReadTokens ?? 0) + delta.cacheReadTokens;
+  }
+  if (typeof delta.cacheWriteTokens === 'number' && delta.cacheWriteTokens > 0) {
+    target.cacheWriteTokens = (target.cacheWriteTokens ?? 0) + delta.cacheWriteTokens;
+  }
+}
+
+function mergeCacheUsage(base: CacheableTokenUsage, source: CacheableTokenUsage): CacheableTokenUsage {
+  const merged: CacheableTokenUsage = {
+    promptTokens: base.promptTokens,
+    completionTokens: base.completionTokens,
+    totalTokens: base.totalTokens,
+  };
+  if (typeof source.cacheReadTokens === 'number' && source.cacheReadTokens > 0) {
+    merged.cacheReadTokens = source.cacheReadTokens;
+  }
+  if (typeof source.cacheWriteTokens === 'number' && source.cacheWriteTokens > 0) {
+    merged.cacheWriteTokens = source.cacheWriteTokens;
+  }
+  return merged;
 }
 
 function toPiToolCall(tc: RawToolCall): PiToolCall {
@@ -88,9 +110,12 @@ export class CodingRuntime extends BaseRuntime {
   readonly type = 'coding' as const;
 
   async execute(packet: ContextPacket, broker: EventBroker): Promise<RuntimeResult> {
-    const totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+    const totalUsage: CacheableTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     const producedArtifacts: Array<{ id: string; type: string; persisted: boolean }> = [];
     let activeBridge: ReturnType<typeof PiEventBridge.pipeToBroker> | null = null;
+    const doomLoopGuard = packet.policies.loopDetection !== false ? new DoomLoopGuard() : null;
+    let detectedLoop: { toolName: string; reason: string; repeatCount: number } | null = null;
+    const preformattedOutputs = new Map<string, { content: string; truncated: boolean }>();
     try {
       // Cancellation checkpoint (HM2)
       if (packet.abortSignal?.aborted) {
@@ -137,12 +162,15 @@ export class CodingRuntime extends BaseRuntime {
           }
         }
 
-        const llmRequest: LLMRequest = {
+        const systemPromptStaticLength = (packet as ContextPacket & { systemPromptStaticLength?: number }).systemPromptStaticLength;
+        const llmRequest: LLMRequest & { systemPromptStaticLength?: number; promptCacheKey?: string } = {
           systemPrompt: systemPrompt || packet.systemPrompt,
           userPrompt: history.length === 0 ? packet.userInput : '',
           history,
           temperature: config.temperature ?? modelConfig.temperature ?? 0.2,
           maxTokens: config.maxOutputTokens ?? modelConfig.maxOutputTokens ?? 4096,
+          ...(systemPromptStaticLength !== undefined ? { systemPromptStaticLength } : {}),
+          promptCacheKey: `${packet.workspaceId}:${packet.agentId}:${packet.channelId}`,
           tools: tools.map((t: PiToolSchema) => ({
             name: t.name,
             description: t.description,
@@ -173,9 +201,7 @@ export class CodingRuntime extends BaseRuntime {
           signal ?? packet.abortSignal
         );
         if (response.usage) {
-          totalUsage.promptTokens += response.usage.promptTokens ?? 0;
-          totalUsage.completionTokens += response.usage.completionTokens ?? 0;
-          totalUsage.totalTokens += response.usage.totalTokens ?? 0;
+          addUsage(totalUsage, response.usage as CacheableTokenUsage);
         }
 
         const toolCalls: PiToolCall[] = (response.toolCalls || []).map(toPiToolCall);
@@ -265,6 +291,23 @@ export class CodingRuntime extends BaseRuntime {
           return [...systemMsgs, ...budgeted.history.map(historyToPiMessage)];
         },
         executeToolBatch: async (calls, ctx) => {
+          if (doomLoopGuard) {
+            const planned = calls
+              .filter((c) => !(c.id && completedIds.has(c.id)))
+              .map((c) => ({ toolName: c.name, args: c.arguments ?? {} }));
+            if (planned.length > 0) {
+              const preCheck = doomLoopGuard.evaluateBeforeBatch(planned);
+              if (preCheck.action === 'halt') {
+                detectedLoop = {
+                  toolName: preCheck.toolName,
+                  reason: preCheck.reason,
+                  repeatCount: preCheck.repeatCount,
+                };
+                throw new Error('CROWDOS_DOOM_LOOP_DETECTED');
+              }
+            }
+          }
+
           const toExecuteIndices: number[] = [];
           const skippedIndices = new Set<number>();
           for (let idx = 0; idx < calls.length; idx++) {
@@ -322,8 +365,35 @@ export class CodingRuntime extends BaseRuntime {
               });
             }
 
-            const outcomeStr = clampToolOutput(res.success ? res.output : `Error: ${res.error}`);
-            const truncated = Boolean(res.output && res.output.length > MAX_TOOL_OUTPUT_CHARS);
+            const rawOutcome = res.success ? res.output : `Error: ${res.error}`;
+            const formatted = await formatToolOutputWithSpillover({
+              output: rawOutcome,
+              workspaceId: packet.workspaceId,
+              runId: packet.runId,
+              callId: call.id,
+            });
+            let outcomeStr = formatted.content;
+            const truncated = formatted.truncated;
+
+            if (doomLoopGuard) {
+              const postCheck = doomLoopGuard.recordAfterCall(
+                { toolName: call.name, args: call.arguments ?? {} },
+                { success: res.success, error: res.error, output: res.output },
+              );
+              if (postCheck.action === 'nudge') {
+                outcomeStr += postCheck.nudgeText;
+              } else if (postCheck.action === 'halt') {
+                detectedLoop = {
+                  toolName: postCheck.toolName,
+                  reason: postCheck.reason,
+                  repeatCount: postCheck.repeatCount,
+                };
+              }
+            }
+
+            if (call.id) {
+              preformattedOutputs.set(call.id, { content: outcomeStr, truncated });
+            }
 
             const seq = await this.kernel.persistMessage(
               broker,
@@ -361,14 +431,24 @@ export class CodingRuntime extends BaseRuntime {
                 }
               })();
             }
+
+            if (detectedLoop) {
+              throw new Error('CROWDOS_DOOM_LOOP_DETECTED');
+            }
           }
 
           return results;
         },
-        formatToolOutput: (result) => {
+        formatToolOutput: (result, call) => {
+          if (call?.id) {
+            const cached = preformattedOutputs.get(call.id);
+            if (cached) {
+              preformattedOutputs.delete(call.id);
+              return cached;
+            }
+          }
           const raw = result.success ? result.output : `ERROR: ${result.error || 'Tool execution failed'}`;
-          const truncated = Boolean(raw && raw.length > MAX_TOOL_OUTPUT_CHARS);
-          return { content: clampToolOutput(raw), truncated };
+          return clampToolOutputSync(raw);
         },
       });
 
@@ -385,7 +465,8 @@ export class CodingRuntime extends BaseRuntime {
       });
 
       const { finalContent, finalThoughts, usage } = await activeBridge.waitForCompletion();
-      const bestUsage = usage.totalTokens >= totalUsage.totalTokens ? usage : totalUsage;
+      const rawBestUsage = usage.totalTokens >= totalUsage.totalTokens ? usage : totalUsage;
+      const bestUsage = mergeCacheUsage(rawBestUsage, totalUsage);
 
       if (packet.abortSignal?.aborted) {
         try {
@@ -478,10 +559,36 @@ export class CodingRuntime extends BaseRuntime {
         await this.kernel.setAgentStatus(broker, packet.agentId, 'idle');
       } catch {}
 
-      const errWithMeta = err as { usage?: typeof totalUsage; stopReason?: string; name?: string; message?: string };
-      const bestUsage = errWithMeta?.usage && errWithMeta.usage.totalTokens >= totalUsage.totalTokens
+      const errWithMeta = err as { usage?: CacheableTokenUsage; stopReason?: string; name?: string; message?: string };
+      const rawBestUsage = errWithMeta?.usage && errWithMeta.usage.totalTokens >= totalUsage.totalTokens
         ? errWithMeta.usage
         : totalUsage;
+      const bestUsage = mergeCacheUsage(rawBestUsage, totalUsage);
+
+      if (detectedLoop) {
+        const loopInfo = detectedLoop as { toolName: string; reason: string; repeatCount: number };
+        const runtimeEvents = [
+          ...(activeBridge?.runtimeEvents ?? []),
+          this.kernel.buildEvent('loop:detected', {
+            agentId: packet.agentId,
+            channelId: packet.channelId,
+            toolName: loopInfo.toolName,
+            reason: loopInfo.reason,
+            repeatCount: loopInfo.repeatCount,
+          }),
+        ];
+        return {
+          requestId: packet.requestId,
+          agentId: packet.agentId,
+          channelId: packet.channelId,
+          finalResponse: loopInfo.reason,
+          toolCalls: activeBridge?.toolCallRecords ?? [],
+          artifacts: producedArtifacts,
+          runtimeEvents,
+          usage: bestUsage,
+          status: 'loop_detected',
+        };
+      }
 
       const isAbort =
         packet.abortSignal?.aborted === true ||

@@ -12,6 +12,7 @@ import { EventBroker } from "../../EventBroker/event-broker-gate.js";
 import { agentGate } from "../../Agents/agent-gate.js";
 import { skillsGate } from "../../Skills/skills-gate.js";
 import { channelMountGate } from "../../ChannelMounts/channel-mount-gate.js";
+import { setLocalStoreDirForTests, localStoreDirsForTests } from "../../shared/core/local-file.js";
 import * as databaseMod from "../../shared/config/database.js";
 import type { ContextPacket, IProviderAdapter, IRuntime, LLMRequest, LLMResponse } from "../types.js";
 
@@ -166,6 +167,7 @@ describe("§23 behavioral runtime contract parity (agentic & coding)", () => {
   const tempDirs: string[] = [];
 
   afterEach(async () => {
+    setLocalStoreDirForTests(null);
     vi.restoreAllMocks();
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
@@ -728,6 +730,178 @@ describe("§23 behavioral runtime contract parity (agentic & coding)", () => {
           path: "sample.txt",
         });
       }
+    },
+  );
+
+  it.each(PARITY_RUNTIMES)(
+    "%s: (7) oversized tool output with runId spills full output to workspace .crowdos/tool-outputs/ and returns head+tail preview",
+    async (runtimeType, createRuntime) => {
+      const root = await makeTempRoot();
+      const storeBase = await makeTempRoot();
+      setLocalStoreDirForTests(storeBase);
+
+      const bigContent = "HEAD_SIG_" + "A".repeat(12_000) + "_TAIL_SIG";
+      await fs.writeFile(path.join(root, "spill.txt"), bigContent, "utf8");
+
+      const provider = `conf-spill-${runtimeType}-${++providerCounter}`;
+      let step = 0;
+      let seenToolContent = "";
+
+      const adapter: IProviderAdapter = {
+        provider,
+        supportsStreaming: false,
+        supportsTools: true,
+        async call(_cfg, req: LLMRequest): Promise<LLMResponse> {
+          step++;
+          if (step === 1) {
+            return {
+              content: "Reading spill file.",
+              toolCalls: [{ id: "call_spill_1", name: "read_file", input: { path: "spill.txt" } }],
+              usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+              finishReason: "tool_use",
+            };
+          }
+          const toolMsg = (req.history ?? []).find((m) => m.role === "tool");
+          seenToolContent = toolMsg?.content ?? "";
+          return {
+            content: "Spill handled.",
+            usage: { promptTokens: 5, completionTokens: 3, totalTokens: 8 },
+            finishReason: "stop",
+          };
+        },
+      };
+      ProviderRegistry.register(adapter);
+
+      vi.spyOn(channelMountGate, "effectiveRoot").mockResolvedValue({ path: root } as never);
+      vi.spyOn(agentGate, "getById").mockResolvedValue({
+        id: "agent-conformance",
+        name: "ConformanceAgent",
+        authorityLevel: 1,
+        isOmniscient: false,
+      } as never);
+      vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockResolvedValue(["read_file"]);
+
+      const runtime = createRuntime();
+      spyKernel(runtime);
+
+      const res = await runtime.execute(
+        makePacket(runtimeType, provider, {
+          workspaceId: "ws-spill-conf",
+          runId: `run-spill-${runtimeType}`,
+        }),
+        new EventBroker(),
+      );
+
+      expect(res.status).toBe("completed");
+      expect(seenToolContent.length).toBeLessThanOrEqual(8000);
+      expect(seenToolContent).toContain("[... output truncated");
+      expect(seenToolContent).toContain(".crowdos/tool-outputs/");
+      expect(seenToolContent).toContain("HEAD_SIG_");
+      expect(seenToolContent).toContain("_TAIL_SIG");
+
+      const match = seenToolContent.match(/(\.crowdos\/tool-outputs\/[^\s)]+\.log)/);
+      expect(match).not.toBeNull();
+      const { crowdos } = localStoreDirsForTests("ws-spill-conf");
+      const diskPath = path.join(crowdos, match![1].replace(/^\.crowdos\//, ""));
+      const spilled = await fs.readFile(diskPath, "utf8");
+      expect(spilled).toBe(bigContent);
+    },
+  );
+
+  it.each(PARITY_RUNTIMES)(
+    "%s: (8) doom-loop nudges on 3rd identical call and halts pre-dispatch on 4th repeat with status 'loop_detected'",
+    async (runtimeType, createRuntime) => {
+      const root = await makeTempRoot();
+      await fs.writeFile(path.join(root, "loop.txt"), "loop-content", "utf8");
+
+      const provider = `conf-loop-${runtimeType}-${++providerCounter}`;
+      let step = 0;
+      let sawNudgeOnStep4 = false;
+
+      const adapter: IProviderAdapter = {
+        provider,
+        supportsStreaming: false,
+        supportsTools: true,
+        async call(_cfg, req: LLMRequest): Promise<LLMResponse> {
+          step++;
+          if (step === 4) {
+            const toolMsgs = (req.history ?? []).filter((m) => m.role === "tool");
+            sawNudgeOnStep4 = toolMsgs.some((m) => m.content.includes("[Loop detected:"));
+          }
+          return {
+            content: `Step ${step}`,
+            toolCalls: [{ id: `call_loop_${step}`, name: "read_file", input: { path: "loop.txt" } }],
+            usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+            finishReason: "tool_use",
+          };
+        },
+      };
+      ProviderRegistry.register(adapter);
+
+      vi.spyOn(channelMountGate, "effectiveRoot").mockResolvedValue({ path: root } as never);
+      vi.spyOn(agentGate, "getById").mockResolvedValue({
+        id: "agent-conformance",
+        name: "ConformanceAgent",
+        authorityLevel: 1,
+        isOmniscient: false,
+      } as never);
+      vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockResolvedValue(["read_file"]);
+
+      const broker = new EventBroker();
+      const emitSpy = vi.spyOn(broker, "emit");
+      const runtime = createRuntime();
+      spyKernel(runtime);
+
+      const res = await runtime.execute(makePacket(runtimeType, provider), broker);
+
+      expect(res.status).toBe("loop_detected");
+      expect(sawNudgeOnStep4).toBe(true);
+      expect(res.toolCalls).toHaveLength(3); // 4th duplicate call was halted pre-dispatch
+      expect(res.runtimeEvents.some((e) => e.type === "loop:detected")).toBe(true);
+      expect(emitSpy.mock.calls.filter(([evt]) => (evt as string) === "loop:detected")).toHaveLength(0);
+      expect(res.usage.promptTokens).toBe(40);
+      expect(res.usage.completionTokens).toBe(20);
+      expect(res.usage.totalTokens).toBe(60);
+    },
+  );
+
+  it.each(PARITY_RUNTIMES)(
+    "%s: (9) preserves optional cacheReadTokens and cacheWriteTokens on RuntimeResult.usage",
+    async (runtimeType, createRuntime) => {
+      const provider = `conf-cache-usage-${runtimeType}-${++providerCounter}`;
+      const adapter: IProviderAdapter = {
+        provider,
+        supportsStreaming: false,
+        supportsTools: true,
+        async call(): Promise<LLMResponse> {
+          return {
+            content: "Cached response.",
+            usage: {
+              promptTokens: 120,
+              completionTokens: 30,
+              totalTokens: 150,
+              cacheReadTokens: 80,
+              cacheWriteTokens: 20,
+            } as LLMResponse["usage"],
+            finishReason: "stop",
+          };
+        },
+      };
+      ProviderRegistry.register(adapter);
+
+      const runtime = createRuntime();
+      spyKernel(runtime);
+
+      const res = await runtime.execute(makePacket(runtimeType, provider), new EventBroker());
+
+      expect(res.status).toBe("completed");
+      expect(res.usage).toEqual({
+        promptTokens: 120,
+        completionTokens: 30,
+        totalTokens: 150,
+        cacheReadTokens: 80,
+        cacheWriteTokens: 20,
+      });
     },
   );
 });

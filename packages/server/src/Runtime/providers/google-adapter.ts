@@ -3,6 +3,7 @@ import { createProviderHttpError, isProviderError } from './provider-errors.js'
 import { providerFetch, type GuardedProviderCall } from './provider-http.js'
 import { parseGemmaThoughts } from '../../shared/core/google-model-helpers.js'
 import { estimateFallbackPromptTokens, shouldAppendUserPrompt } from './message-normalizer.js'
+import { withOptionalCacheUsage } from './prompt-cache.js'
 
 export class GoogleAdapter implements IProviderAdapter {
   readonly provider = 'google'
@@ -62,7 +63,7 @@ export class GoogleAdapter implements IProviderAdapter {
       const decoder = new TextDecoder()
       let sseBuffer = ''
       let streamFinishReason: string | undefined
-      let streamUsage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined
+      let streamUsage: { promptTokens: number; completionTokens: number; totalTokens: number; cacheReadTokens?: number } | undefined
 
       const processLine = (line: string) => {
         const trimmed = line.trim()
@@ -77,6 +78,7 @@ export class GoogleAdapter implements IProviderAdapter {
               promptTokens: um.promptTokenCount,
               completionTokens: typeof um.candidatesTokenCount === 'number' ? um.candidatesTokenCount : 0,
               totalTokens: typeof um.totalTokenCount === 'number' ? um.totalTokenCount : (um.promptTokenCount + (um.candidatesTokenCount || 0)),
+              ...(typeof um.cachedContentTokenCount === 'number' ? { cacheReadTokens: um.cachedContentTokenCount } : {}),
             }
           }
           if (json.candidates?.[0]?.finishReason) {
@@ -180,6 +182,7 @@ export class GoogleAdapter implements IProviderAdapter {
           promptTokens: um.promptTokenCount,
           completionTokens: typeof um.candidatesTokenCount === 'number' ? um.candidatesTokenCount : 0,
           totalTokens: typeof um.totalTokenCount === 'number' ? um.totalTokenCount : (um.promptTokenCount + (um.candidatesTokenCount || 0)),
+          ...(typeof um.cachedContentTokenCount === 'number' ? { cacheReadTokens: um.cachedContentTokenCount } : {}),
         }
       : undefined
 
@@ -194,7 +197,7 @@ export class GoogleAdapter implements IProviderAdapter {
     thoughts: string | undefined,
     toolCalls: RawToolCall[] | undefined,
     finishReason: LLMResponse['finishReason'],
-    realUsage?: { promptTokens: number; completionTokens: number; totalTokens: number },
+    realUsage?: { promptTokens: number; completionTokens: number; totalTokens: number; cacheReadTokens?: number },
     request?: LLMRequest,
     rawText?: string
   ): LLMResponse {
@@ -215,11 +218,16 @@ export class GoogleAdapter implements IProviderAdapter {
       content,
       thoughts: thoughts || undefined,
       toolCalls,
-      usage: {
-        promptTokens,
-        completionTokens,
-        totalTokens: realUsage?.totalTokens ?? (promptTokens + completionTokens),
-      },
+      usage: withOptionalCacheUsage(
+        {
+          promptTokens,
+          completionTokens,
+          totalTokens: realUsage?.totalTokens ?? (promptTokens + completionTokens),
+        },
+        {
+          cacheReadTokens: realUsage?.cacheReadTokens,
+        }
+      ),
       finishReason,
     }
   }

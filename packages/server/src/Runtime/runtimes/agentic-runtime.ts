@@ -1,24 +1,28 @@
 import { randomUUID } from 'node:crypto'
-import type { ContextPacket, RuntimeResult, RuntimeEvent, ToolCallRecord, HistoryMessage, ResumeContext } from '../types.js'
+import type { ContextPacket, RuntimeResult, RuntimeEvent, ToolCallRecord, HistoryMessage, ResumeContext, TokenUsage } from '../types.js'
 import type { EventBroker } from '../../EventBroker/event-broker-gate.js'
 import { BaseRuntime } from './base-runtime.js'
 import { enforcePerIterationBudget } from '../kernel/context-budget.js'
+import { formatToolOutputWithSpillover } from '../kernel/tool-output-formatter.js'
+import { DoomLoopGuard } from '../kernel/doom-loop-guard.js'
 import { toolsGate } from '../../Tools/tools-gate.js'
 import { AGENT_COMPLETE, isLifecycleTool } from '../agent-control-tools.js'
 import { clearToolExpansions, expandedToolSchemas } from '../../shared/core/tool-expansion-registry.js'
 import type { AgentCompleteInput } from '../agent-control-tools.js'
 
-// ≈ maxToolOutputTokens (2000) at ~4 chars/token — prevents unbounded tool
-// output from being re-sent in every subsequent model call (context O(n²) growth).
-const MAX_TOOL_OUTPUT_CHARS = 8000
+type CacheableTokenUsage = TokenUsage & { cacheReadTokens?: number; cacheWriteTokens?: number }
 
-function clampToolOutput(output: string): string {
-  if (!output || output.length <= MAX_TOOL_OUTPUT_CHARS) return output
-  const omitted = output.length - MAX_TOOL_OUTPUT_CHARS
-  return (
-    output.slice(0, MAX_TOOL_OUTPUT_CHARS) +
-    `\n[... output truncated (${omitted} chars omitted) to fit context budget ...]`
-  )
+function addUsage(target: CacheableTokenUsage, delta?: CacheableTokenUsage): void {
+  if (!delta) return
+  target.promptTokens += delta.promptTokens ?? 0
+  target.completionTokens += delta.completionTokens ?? 0
+  target.totalTokens += delta.totalTokens ?? 0
+  if (typeof delta.cacheReadTokens === 'number' && delta.cacheReadTokens > 0) {
+    target.cacheReadTokens = (target.cacheReadTokens ?? 0) + delta.cacheReadTokens
+  }
+  if (typeof delta.cacheWriteTokens === 'number' && delta.cacheWriteTokens > 0) {
+    target.cacheWriteTokens = (target.cacheWriteTokens ?? 0) + delta.cacheWriteTokens
+  }
 }
 
 export class AgenticRuntime extends BaseRuntime {
@@ -29,7 +33,8 @@ export class AgenticRuntime extends BaseRuntime {
     const completedIds = new Set(resumeContext?.completedCallIds ?? [])
     const runtimeEvents: RuntimeEvent[] = []
     const toolCallRecords: ToolCallRecord[] = []
-    const totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+    const totalUsage: CacheableTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+    const doomLoopGuard = packet.policies.loopDetection !== false ? new DoomLoopGuard() : null
 
     try {
       // PERF-3 rollback switch: PER_ITERATION_BUDGET=false restores the legacy
@@ -82,9 +87,7 @@ export class AgenticRuntime extends BaseRuntime {
           iteration > 1 && perIterationBudgetEnabled ? '' : undefined
         )
 
-        totalUsage.promptTokens += llmResponse.usage.promptTokens
-        totalUsage.completionTokens += llmResponse.usage.completionTokens
-        totalUsage.totalTokens += llmResponse.usage.totalTokens
+        addUsage(totalUsage, llmResponse.usage as CacheableTokenUsage)
 
         if (llmResponse.thoughts) {
           lastThoughts = llmResponse.thoughts
@@ -159,6 +162,36 @@ export class AgenticRuntime extends BaseRuntime {
           ...(llmResponse.thinkingBlocks ? { thinkingBlocks: llmResponse.thinkingBlocks } : {}),
           ...(llmResponse.reasoningItems ? { reasoningItems: llmResponse.reasoningItems } : {}),
         })
+
+        // Active doom-loop pre-dispatch check: halt before executing the 4th duplicate call.
+        if (doomLoopGuard) {
+          const planned = executableCalls
+            .filter((tc) => !tc.parseError && !(tc.id && completedIds.has(tc.id)))
+            .map((tc) => ({ toolName: tc.name, args: tc.input }))
+          if (planned.length > 0) {
+            const preCheck = doomLoopGuard.evaluateBeforeBatch(planned)
+            if (preCheck.action === 'halt') {
+              runtimeEvents.push(this.kernel.buildEvent('loop:detected', {
+                agentId: packet.agentId,
+                channelId: packet.channelId,
+                toolName: preCheck.toolName,
+                reason: preCheck.reason,
+                repeatCount: preCheck.repeatCount,
+              }))
+              await this.kernel.setAgentStatus(broker, packet.agentId, 'idle')
+              return {
+                requestId: packet.requestId,
+                agentId: packet.agentId,
+                channelId: packet.channelId,
+                finalResponse: preCheck.reason,
+                runtimeEvents,
+                toolCalls: toolCallRecords,
+                usage: totalUsage,
+                status: 'loop_detected',
+              }
+            }
+          }
+        }
 
         // Execute tool calls parsed from the response.
         // PERF-8: ToolExecutor.executeBatch classifies read vs write/side-effect
@@ -271,8 +304,15 @@ export class AgenticRuntime extends BaseRuntime {
             durationMs,
           })
 
-          const outcomeStr = clampToolOutput(result.success ? result.output : `Error: ${result.error}`)
-          const truncated = !!result.output && result.output.length > MAX_TOOL_OUTPUT_CHARS
+          const rawOutcome = result.success ? result.output : `Error: ${result.error}`
+          const formatted = await formatToolOutputWithSpillover({
+            output: rawOutcome,
+            workspaceId: packet.workspaceId,
+            runId: packet.runId,
+            callId,
+          })
+          let outcomeStr = formatted.content
+          const truncated = formatted.truncated
 
           // Persist the tool result as an internal log message so it's audit-logged.
           // Human-readable content stays byte-identical; structured record rides alongside (DB-5).
@@ -306,6 +346,35 @@ export class AgenticRuntime extends BaseRuntime {
                 console.warn(`[AgenticRuntime] checkpoint touch failed for ${tc.id}:`, (e as Error)?.message || e);
               }
             })()
+          }
+
+          if (doomLoopGuard && !parseErrorIndexes.has(i) && !skippedIndexes.has(i)) {
+            const postCheck = doomLoopGuard.recordAfterCall(
+              { toolName: tc.name, args: tc.input },
+              { success: result.success, error: result.error, output: result.output },
+            )
+            if (postCheck.action === 'nudge') {
+              outcomeStr += postCheck.nudgeText
+            } else if (postCheck.action === 'halt') {
+              runtimeEvents.push(this.kernel.buildEvent('loop:detected', {
+                agentId: packet.agentId,
+                channelId: packet.channelId,
+                toolName: postCheck.toolName,
+                reason: postCheck.reason,
+                repeatCount: postCheck.repeatCount,
+              }))
+              await this.kernel.setAgentStatus(broker, packet.agentId, 'idle')
+              return {
+                requestId: packet.requestId,
+                agentId: packet.agentId,
+                channelId: packet.channelId,
+                finalResponse: postCheck.reason,
+                runtimeEvents,
+                toolCalls: toolCallRecords,
+                usage: totalUsage,
+                status: 'loop_detected',
+              }
+            }
           }
 
           // Feed the clamped tool result back into the prompt history for the next iteration
