@@ -1,5 +1,14 @@
 import Fastify from "fastify";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+
+// Hermetic rate-limit unit suite: CI sets REDIS_URL job-wide, so earlier tests
+// hitting 127.0.0.1 share the Redis rate-limit bucket and trip 429 on request 1.
+// Clear REDIS_URL before rate-limit.ts initializes its cached client.
+const savedRedisUrl = vi.hoisted(() => {
+  const prev = process.env.REDIS_URL;
+  delete process.env.REDIS_URL;
+  return prev;
+});
 
 import { buildRateLimitOptions, isRateLimitEnabled, registerRateLimit } from "./rate-limit.js";
 
@@ -33,6 +42,11 @@ async function hit(app: TestApp, path: string, ip?: string) {
 }
 
 describe("SEC-5 · HTTP rate limiting (@fastify/rate-limit v11)", () => {
+  afterAll(() => {
+    if (savedRedisUrl === undefined) delete process.env.REDIS_URL;
+    else process.env.REDIS_URL = savedRedisUrl;
+  });
+
   afterEach(() => {
     vi.unstubAllEnvs();
     delete process.env.RATE_LIMIT_ENABLED;

@@ -177,10 +177,10 @@ describe.skipIf(!probe.ok)("Approvals APR-1 repository + risk mapping (DB integr
     createdApprovalIds.push(second.id);
     expect(second.status).toBe("approved");
 
-    // Different requestedBy should not find grant if strictly per-requester? Our impl also allows fallback global, but first without fallback would still find. We ensure at least one exists.
+    // AP-002: reusable grants are strictly per-requester — a grant issued to
+    // one requester must never authorize a different requester.
     const otherGrant = await approvalRepo!.findReusableGrant("execute_bash", scopeHash, "other-agent");
-    // Our repository fallback allows global, so it will find; if strict, it would be null. Accept either but document.
-    expect(otherGrant).not.toBeNull();
+    expect(otherGrant).toBeNull();
   });
 
   it("TTL expiry sweeper flips pending→expired and run resumes as denied (default-deny)", async () => {

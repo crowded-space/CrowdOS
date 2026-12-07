@@ -20,7 +20,6 @@ Non-goals (other domains):
 - `[Observed]` `decide` is single-winner under concurrency; the conditional `UPDATE ... WHERE status = pending RETURNING` claims first, loser gets `null`.
 - `[Observed]` `approved` extends expiry to reusable TTL only on an explicit reuse request (reuse flag, legacy `scope:'reusable'` sentinel, caller-supplied scope key, or explicit `expiresAt`); a plain approval clears expiry so the row can never match `findReusableGrant` (AP-005). `denied` never extends expiry.
 - `[Observed]` Expiry is bulk `UPDATE pending → expired` on `expiresAt < now`; callers must treat `expired` as denied (default-deny) and resume the run.
-- `[Observed]` Reusable-grant lookup is per-requester first, global fallback second; both require `approved` + matching `(toolName, scope)` + `expiresAt > now`.
 - `[Observed]` Reusable-grant lookup is strictly per-requester (AP-002 fixed: the cross-requester global fallback was removed); a hit requires `approved` + matching `(toolName, scope, requestedBy)` + `expiresAt > now`, otherwise the caller re-asks.
 - `[Inferred]` `createRequest` default TTL is pending-TTL unless `status === approved`, which gets reusable-TTL; explicit `expiresAt` always wins.
 
