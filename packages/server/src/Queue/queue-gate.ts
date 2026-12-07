@@ -1,6 +1,12 @@
 import { getQueueMode as _getQueueMode, closeConnection as _closeConnection } from "./connection.js";
 import { enqueueRun as _enqueueRun, closeQueues as _closeQueues, getMaintenanceQueue, getRunsQueue, getFailedJobs as _getFailedJobs, getSchedulerQueue as _getSchedulerQueue } from "./queues.js";
-import type { EnqueueRunInput } from "./queues.js";
+import type { EnqueueRunInput, QueuedFollowupTarget } from "./queues.js";
+import { publishRunCancel as _publishRunCancel, cancelChannelForRun as _cancelChannelForRun } from "./cancel-pubsub.js";
+import {
+  publishWorkerBrokerEvent as _publishWorkerBrokerEvent,
+  subscribeWorkerBrokerEvents as _subscribeWorkerBrokerEvents,
+  type forwardedWorkerEvent,
+} from "./worker-event-pubsub.js";
 import { scheduleMaintenance as _scheduleMaintenance } from "./repeatables.js";
 import { stopRunWorker as _stopRunWorker } from "./run-worker.js";
 import { stopMaintenanceWorker as _stopMaintenanceWorker } from "./maintenance-worker.js";
@@ -19,7 +25,7 @@ import {
 } from "./scheduler-rearm.js";
 import type { rearmReport } from "./scheduler-rearm.js";
 
-export type { EnqueueRunInput };
+export type { EnqueueRunInput, QueuedFollowupTarget, forwardedWorkerEvent };
 export type { scheduleInput, scheduleRow, rearmReport };
 
 async function healthCheck(): Promise<{ mode: string; connected: boolean; waiting: number; failed: number }> {
@@ -112,6 +118,10 @@ async function drain(): Promise<void> {
 export const queueGate = {
   mode: _getQueueMode,
   enqueueRun: _enqueueRun,
+  publishRunCancel: _publishRunCancel,
+  cancelChannelForRun: _cancelChannelForRun,
+  publishWorkerBrokerEvent: _publishWorkerBrokerEvent,
+  subscribeWorkerBrokerEvents: _subscribeWorkerBrokerEvents,
   scheduleMaintenance: _scheduleMaintenance,
   healthCheck,
   drain,

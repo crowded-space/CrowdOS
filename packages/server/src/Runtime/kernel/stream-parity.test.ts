@@ -15,6 +15,7 @@ interface EmittedStream {
   chunk: string;
   isThoughts?: boolean;
   streamed?: boolean;
+  streamTurnId?: string;
 }
 
 function captureBroker(sink: EmittedStream[]): EventBroker {
@@ -97,6 +98,22 @@ describe("PERF-6 · bridge-vs-kernel stream parity", () => {
 
     expect(emitted).toEqual([
       { channelId: "ch1", agentId: "ag1", chunk: "whole block", isThoughts: false, streamed: false },
+    ]);
+  });
+
+  it("propagates streamTurnId across streamed coalesced and non-streamed message:stream emissions", () => {
+    const emitted: EmittedStream[] = [];
+    const kernel = new RuntimeKernel();
+    const broker = captureBroker(emitted);
+
+    kernel.streamChunk(broker, "ch1", "ag1", "part-1 ", false, true, "turn-abc");
+    kernel.streamChunk(broker, "ch1", "ag1", "part-2", false, true, "turn-abc");
+    kernel.flushStreams("ch1", "ag1");
+    kernel.streamChunk(broker, "ch1", "ag1", "whole", false, false, "turn-xyz");
+
+    expect(emitted).toEqual([
+      { channelId: "ch1", agentId: "ag1", chunk: "part-1 part-2", isThoughts: false, streamed: true, streamTurnId: "turn-abc" },
+      { channelId: "ch1", agentId: "ag1", chunk: "whole", isThoughts: false, streamed: false, streamTurnId: "turn-xyz" },
     ]);
   });
 });

@@ -10,6 +10,7 @@ export interface PiEventBridgeContext {
   workspaceId: string;
   broker: EventBroker;
   runId?: string | null;
+  streamTurnId?: string;
 }
 
 export class PiEventBridge {
@@ -56,6 +57,7 @@ export class PiEventBridge {
             chunk,
             isThoughts,
             streamed: true,
+            ...(ctx.streamTurnId ? { streamTurnId: ctx.streamTurnId } : {}),
           }, { channelId });
         });
         streamCoalescers.set(key, coalescer);

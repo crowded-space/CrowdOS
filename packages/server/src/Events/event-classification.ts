@@ -1,10 +1,13 @@
 // Ephemeral vs durable event classification (§29).
-// message:stream is ephemeral; all other channel-scoped events are durable.
+// message:stream and tool:output_delta are ephemeral; all other channel-scoped events are durable.
 
 import type { BrokerEventType } from "../EventBroker/event-broker-gate.js";
 
 /** High-frequency, replay-worthless keys. Never written to the event log. */
-export const EPHEMERAL_EVENT_TYPES: ReadonlySet<string> = new Set<string>(["message:stream"]);
+export const EPHEMERAL_EVENT_TYPES: ReadonlySet<string> = new Set<string>([
+  "message:stream",
+  "tool:output_delta",
+]);
 
 /** True when the event type is never persisted. */
 export function isEphemeralEventType(type: string): boolean {

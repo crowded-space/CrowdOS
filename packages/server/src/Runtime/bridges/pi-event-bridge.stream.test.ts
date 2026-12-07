@@ -130,6 +130,7 @@ describe("PERF-6 · PiEventBridge stream coalescing", () => {
       workspaceId: "ws-1",
       broker,
       runId: "run-42",
+      streamTurnId: "turn-42",
     });
 
     stream.emit({ type: "message_delta", timestamp: Date.now(), content: "thinking..." });
@@ -177,6 +178,7 @@ describe("PERF-6 · PiEventBridge stream coalescing", () => {
     expect(toolStartIdx).toBeGreaterThan(streamIdx);
     expect(toolCompleteIdx).toBeGreaterThan(toolStartIdx);
 
+    expect(events[streamIdx].payload.streamTurnId).toBe("turn-42");
     expect(events[toolStartIdx].payload.runId).toBe("run-42");
     expect(events[toolStartIdx].room).toEqual({ channelId: "ch-1" });
     expect(events[toolCompleteIdx].payload.runId).toBe("run-42");

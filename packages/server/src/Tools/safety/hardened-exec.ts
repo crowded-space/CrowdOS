@@ -18,6 +18,10 @@ export interface HardenedExecOptions {
   signal?: AbortSignal;
   maxBufferChars?: number;
   onSpawn?: (child: ChildProcess) => void;
+  /** Optional live output callback coalesced at 100ms intervals (capped at 4KB/frame). */
+  onOutputChunk?: (chunk: string, stream: "stdout" | "stderr") => void;
+  outputChunkIntervalMs?: number;
+  outputChunkMaxBytes?: number;
 }
 
 export function buildSandboxEnv(extra?: Record<string, string>): Record<string, string> {
@@ -57,9 +61,11 @@ export function killProcessTree(pid: number): void {
 }
 
 export async function execHardened(options: HardenedExecOptions): Promise<HardenedExecResult> {
-  const { command, cwd, signal, onSpawn } = options;
+  const { command, cwd, signal, onSpawn, onOutputChunk } = options;
   const timeoutMs = options.timeoutMs ?? 300000;
   const maxBufferChars = options.maxBufferChars ?? 1024 * 1024;
+  const chunkIntervalMs = options.outputChunkIntervalMs ?? 100;
+  const chunkMaxBytes = Math.max(256, options.outputChunkMaxBytes ?? 4096);
 
   if (signal?.aborted) {
     return {
@@ -95,6 +101,68 @@ export async function execHardened(options: HardenedExecOptions): Promise<Harden
     let stderr = "";
     let truncatedByCap = false;
     let stderrTruncated = false;
+
+    // Live output coalescing (Stage 6A): batch stdout/stderr at 100ms intervals,
+    // capping each emitted frame to 4KB so chat streams stay smooth without OOMing.
+    let pendingOut = "";
+    let pendingErr = "";
+    let chunkTimer: NodeJS.Timeout | undefined;
+
+    const emitFrames = (raw: string, stream: "stdout" | "stderr") => {
+      if (!onOutputChunk || !raw) return;
+      let offset = 0;
+      while (offset < raw.length) {
+        let slice = raw.slice(offset, offset + chunkMaxBytes);
+        while (Buffer.byteLength(slice, "utf8") > chunkMaxBytes && slice.length > 1) {
+          slice = slice.slice(0, Math.max(1, Math.floor(slice.length * 0.75)));
+        }
+        offset += slice.length;
+        try {
+          onOutputChunk(slice, stream);
+        } catch {
+          // Never let a telemetry listener break command execution
+        }
+      }
+    };
+
+    const flushChunks = () => {
+      if (chunkTimer) {
+        clearTimeout(chunkTimer);
+        chunkTimer = undefined;
+      }
+      if (pendingOut) {
+        const out = pendingOut;
+        pendingOut = "";
+        emitFrames(out, "stdout");
+      }
+      if (pendingErr) {
+        const err = pendingErr;
+        pendingErr = "";
+        emitFrames(err, "stderr");
+      }
+    };
+
+    const enqueueChunk = (text: string, stream: "stdout" | "stderr") => {
+      if (!onOutputChunk || !text) return;
+      if (stream === "stdout") {
+        pendingOut += text;
+        if (Buffer.byteLength(pendingOut, "utf8") >= chunkMaxBytes) {
+          flushChunks();
+          return;
+        }
+      } else {
+        pendingErr += text;
+        if (Buffer.byteLength(pendingErr, "utf8") >= chunkMaxBytes) {
+          flushChunks();
+          return;
+        }
+      }
+      if (!chunkTimer) {
+        chunkTimer = setTimeout(flushChunks, chunkIntervalMs);
+        chunkTimer.unref?.();
+      }
+    };
+
     // Cap DURING accumulation: clipping only at finish lets `yes|cat /dev/zero`
     // OOM the server before the clip runs. Kill the tree on exceed.
     const onData = (chunk: Buffer, sink: "out" | "err") => {
@@ -103,17 +171,25 @@ export async function execHardened(options: HardenedExecOptions): Promise<Harden
       if (sink === "out") {
         stdout += text;
         if (stdout.length > maxBufferChars) {
+          const allowedDelta = text.slice(0, Math.max(0, text.length - (stdout.length - maxBufferChars)));
+          enqueueChunk(allowedDelta, "stdout");
           truncatedByCap = true;
           stdout = stdout.slice(0, maxBufferChars);
           killTree();
           finish({ success: false, output: stdout, error: `Output exceeded ${maxBufferChars} chars; process tree terminated.` });
+          return;
         }
+        enqueueChunk(text, "stdout");
       } else if (!stderrTruncated) {
         stderr += text;
         if (stderr.length >= maxBufferChars) {
+          const allowedDelta = text.slice(0, Math.max(0, text.length - (stderr.length - maxBufferChars)));
+          enqueueChunk(allowedDelta, "stderr");
           stderr = stderr.slice(0, maxBufferChars);
           stderrTruncated = true;
+          return;
         }
+        enqueueChunk(text, "stderr");
       }
     };
     child.stdout?.on("data", (chunk: Buffer) => onData(chunk, "out"));
@@ -123,6 +199,7 @@ export async function execHardened(options: HardenedExecOptions): Promise<Harden
     const finish = (result: HardenedExecResult) => {
       if (settled) return;
       settled = true;
+      flushChunks();
       clearTimeout(timer);
       if (signal) signal.removeEventListener("abort", onAbort);
       const clipped =

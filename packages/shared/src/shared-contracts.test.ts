@@ -96,6 +96,7 @@ describe('@crowdspace/shared runtime modes and events', () => {
   it('RuntimeEvents exposes stable wire names', () => {
     assert.equal(RuntimeEvents.MESSAGE_NEW, 'message:new');
     assert.equal(RuntimeEvents.MESSAGE_STREAM, 'message:stream');
+    assert.equal(RuntimeEvents.TOOL_OUTPUT_DELTA, 'tool:output_delta');
     assert.equal(RuntimeEvents.RUN_STATUS_CHANGED, 'run.status_changed');
     assert.equal(RuntimeEvents.APPROVAL_REQUESTED, 'approval.requested');
     assert.equal(RuntimeEvents.APPROVAL_DECIDED, 'approval.decided');

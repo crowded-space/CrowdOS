@@ -9,6 +9,17 @@ export interface MessageStreamEventPayload {
   chunk: string;
   isThoughts?: boolean;
   streamed?: boolean;
+  /** Stable per-turn correlation id matching the finalized message:new row. */
+  streamTurnId?: string;
+}
+
+export interface ToolOutputDeltaEventPayload {
+  runId?: string | null;
+  callId: string;
+  agentId: string;
+  channelId: string;
+  chunk: string;
+  stream: "stdout" | "stderr";
 }
 
 export interface AgentThinkingEventPayload {
@@ -158,6 +169,8 @@ export interface ChannelMessagePayload {
   timestamp: string | Date;
   metadata?: Record<string, unknown>;
   toolCalls?: unknown[];
+  /** Stable per-turn correlation id matching preceding message:stream chunks. */
+  streamTurnId?: string;
 }
 
 export interface BrokerEventMap {
@@ -181,6 +194,7 @@ export interface BrokerEventMap {
   "category:mount-updated": { categoryId: string; workspaceId?: string };
   "workspace:mount-updated": { workspaceId: string };
   "tool:start": { runId?: string; callId?: string; agentId: string; channelId: string; toolName: string; input: unknown };
+  "tool:output_delta": ToolOutputDeltaEventPayload;
   "tool:complete": { runId?: string; callId?: string; agentId: string; channelId: string; toolName: string; output?: string; error?: string; success: boolean; durationMs?: number; structuredToolCall?: unknown };
   "run.status_changed": RunStatusChangedEventPayload;
   "run.queued": RunQueuedEventPayload;
@@ -255,6 +269,7 @@ export const RuntimeEvents = {
   MESSAGE_NEW: "message:new",
   MESSAGE_STREAM: "message:stream",
   TOOL_START: "tool:start",
+  TOOL_OUTPUT_DELTA: "tool:output_delta",
   TOOL_COMPLETE: "tool:complete",
   RUNTIME_STATE: "runtime:state",
   RUNTIME_SNAPSHOT: "runtime:snapshot",

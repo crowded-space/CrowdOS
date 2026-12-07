@@ -444,6 +444,7 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
   // suppresses all local sweep timers; skipTimers suppresses regardless.
   const skipTimers = opts?.skipTimers ?? false;
   let outboxTimer: ReturnType<typeof setInterval> | null = null;
+  let unsubscribeWorkerEvents: (() => Promise<void>) | null = null;
   if (!skipTimers && !isBullMqApi) {
     startBudgetReconciler();
     try {
@@ -488,6 +489,16 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
       ]);
       if (!health.connected) {
         app.log.error("[Queue] bullmq mode — Redis unavailable, orphan/maintenance sweeps have no owner until the worker connects (single owner = worker)");
+      } else {
+        // Stage 6A: forward worker-process broker events into the API EventBroker
+        // so live sockets + the single-writer §29 local event log stay in sync.
+        unsubscribeWorkerEvents = await queueGate.subscribeWorkerBrokerEvents((evt) => {
+          eventBroker.emit(
+            evt.type as never,
+            evt.payload as never,
+            evt.channelId ? ({ channelId: evt.channelId } as never) : undefined,
+          );
+        });
       }
     } catch (err) {
       app.log.error({ err }, "[Queue] bullmq mode — sweep ownership probe failed (Redis check)");
@@ -538,6 +549,13 @@ export async function buildServer(opts?: BuildServerOptions): Promise<BuiltServe
     if (outboxTimer) {
       clearInterval(outboxTimer);
       outboxTimer = null;
+    }
+    if (unsubscribeWorkerEvents) {
+      const unsub = unsubscribeWorkerEvents;
+      unsubscribeWorkerEvents = null;
+      try {
+        await unsub();
+      } catch {}
     }
     try {
       queueGate.disarmAll();

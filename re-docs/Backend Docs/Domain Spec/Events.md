@@ -26,7 +26,7 @@ Non-goals (other domains):
 - [Observed] `lastSeq` is the highest seq *returned*; when the tail is empty it is the current head, so a caught-up client sees `events: []` + the head instead of re-polling forever (`event-local-store.ts:listEventTail`, `routes/events.ts`).
 - [Observed] An absent or empty log answers `{ events: [], lastSeq: 0 }` — no fabricated event, no echoed cursor masquerading as history (`routes/events.ts`).
 - [Observed] A torn trailing line is skipped by the reader and the next append repairs the missing newline first, so the torn fragment cannot swallow the record after it (`local-file.ts:terminateTornTail`).
-- [Observed] `message:stream` is never written (`event-classification.ts:EPHEMERAL_EVENT_TYPES`), matching the retired `durable_events` classification verbatim.
+- [Observed] `message:stream` and `tool:output_delta` are never written (`event-classification.ts:EPHEMERAL_EVENT_TYPES`).
 - [Observed] Events with no channel id anywhere (global `runtime:snapshot`, workspace-scoped `workspace:sync`) are not logged (`event-classification.ts:shouldLogEvent`).
 - [Observed] Appends are best-effort: a failing log warns and increments a counter, never throws into the emit path (`event-log-service.ts:recordBrokerEvent`).
 - [Observed] `limit` clamps to 1..200 in the store and is capped at 200 by the route's zod schema — one number, two enforcement points that agree (`event-local-store.ts:MAX_EVENT_PAGE_LIMIT`).
@@ -43,7 +43,7 @@ Non-goals (other domains):
 ## Current Implementation
 - `events/event-log-types.ts` → `EventLogRecord` (one JSONL line), `ListRecentEventsOptions`, `RecentEventsResult` (`{ events, lastSeq, headSeq }`).
 - `events/event-local-store.ts` → file truth. `EVENT_SEQUENCES_FILE` (`event-sequences.json`), `DEFAULT_EVENT_PAGE_LIMIT` (100), `MAX_EVENT_PAGE_LIMIT` (200), `readEventRows`, `eventHeadSeq`, `allocateEventSeq` (+ per-process floor memo, `resetEventSeqFloorForTests`), `appendEventRecord`, `appendNextEvent` (locked allocate+append), `listEventTail`, `listEventRowsNewestFirst`.
-- `events/event-classification.ts` → `EPHEMERAL_EVENT_TYPES` (`message:stream`), `isEphemeralEventType`, `resolveEventChannelId`, `resolveEventWorkspaceId`, `resolveEventAgentId`, `shouldLogEvent`.
+- `events/event-classification.ts` → `EPHEMERAL_EVENT_TYPES` (`message:stream`, `tool:output_delta`), `isEphemeralEventType`, `resolveEventChannelId`, `resolveEventWorkspaceId`, `resolveEventAgentId`, `shouldLogEvent`.
 - `events/event-log-service.ts` → `recordBrokerEvent` (best-effort append, returns the record or null), `recordBrokerEventDetached`, `listRecentEvents`, `eventLogStats` (`appended`/`skipped`/`failed`) + `resetEventLogStatsForTests`.
 - `events/events-gate.ts` → re-export + `eventsGate` (`record`, `recordDetached`, `listRecent`, `headSeq`, `isEphemeral`, `stats`).
 - `shared/core/local-file.ts` → `appendEventJsonl` / `readEventJsonl` + the shared `appendJsonlLine` / `readJsonlLines` / `terminateTornTail` / `safeChannelFileId` helpers the message log now also rides on.
@@ -76,7 +76,7 @@ Canon 2026-09-22: the log lives inside the OWNING workspace's folder, so two wor
 - `listRecentEvents` — `(channelId, { afterSeq?, limit? })` → `{ events, lastSeq, headSeq }` ascending by seq.
 - `eventLogStats` — process-lifetime `{ appended, skipped, failed }` counters (drop observability).
 - `resetEventLogStatsForTests` — zeroes the counters (tests only).
-- `EPHEMERAL_EVENT_TYPES` — the never-persisted key set (`message:stream`).
+- `EPHEMERAL_EVENT_TYPES` — the never-persisted key set (`message:stream`, `tool:output_delta`).
 - `isEphemeralEventType` — predicate over that set.
 - `resolveEventChannelId` — top-level `channelId` else payload `channelId`, else `null`.
 - `shouldLogEvent` — the whole classification decision, pure.
@@ -157,7 +157,7 @@ Worker processes (bullmq mode) MUST NOT claim the log as durable cross-process h
 - **No retention and no size bound.** The log grows for the lifetime of the localstore. Neither a byte cap nor a time window exists; a busy channel's log is unbounded. The retired PG path had a 24h sweeper — nothing replaced it.
 - **No compaction and no snapshot.** A log can be read as a full history, but there is no snapshot/checkpoint pair, so "replay from scratch" cost grows linearly forever. §28's `reducer` step does not exist: nothing consumes the log to rebuild state, and no reducer is defined. Replay is currently a *transport* recovery (fill a client gap), not a *state* recovery.
 - **Append ordering vs emit ordering is per-channel only.** `appendNextEvent` serializes per channel; two channels interleave freely, and a global order across channels does not exist (the retired `bigserial` gave one). Any cross-channel causality assumption is unsupported.
-- **In-process only — and deliberately NOT wired in `worker.ts`.** The hook attaches to the process-local broker, so in bullmq mode the worker's broker is worker-local and worker-produced events never reach the log (the same limitation EventBroker's standard declares). Registering a second hook in the worker process was considered and rejected: the shared file mutex is an in-process promise chain (`local-file.ts` header), and the seq counter is a read-modify-write over `event-sequences.json`, so two processes appending to the same channel would race both the line order and the counter (duplicate seqs). A worker-side hook needs a cross-process lock or a real store first — adding it without one is a regression, not a fix.
+- **Single-writer log hook in API process only (worker events forwarded via Redis pub/sub).** Direct `eventsGate.recordDetached` registration in `worker.ts` stays deliberately unwired because the shared local-file mutex is single-process (`local-file.ts`) and `event-sequences.json` is read-modify-write. Instead, in `bullmq` mode `worker.ts` publishes `workerBroker` events over Redis pub/sub (`crowdos:worker:events`, `worker-event-pubsub.ts`) and `create-app.ts` subscribes and re-emits them onto the API's authoritative `EventBroker`, where the single `eventsGate.recordDetached` hook persists non-ephemeral channel events without multi-process file races.
 - **`eventLogStats` is process-local and unexported to metrics.** Drops are visible in a counter object and a warning line, not in `/api/metrics`. Emit-drop observability is the EventBroker standard's open item too.
 - **No dedupe on append.** Re-emitting the same `eventId` writes a second line with a new seq. The retired PG table had a unique `eventId`; the local log has none. Nothing re-emits today, so this is latent rather than active.
 - **`workspaceId` is captured opportunistically.** It is read from the payload when a producer tags it, and `null` otherwise — it is an audit field, not an enforcement field. Isolation is enforced by the channel→workspace relation and the per-channel file, not by this column. Since XD-013 the write path resolves the channel row FIRST and only falls back to the payload; since XD-014 the recent-read route asserts caller-vs-channel workspace (403 on mismatch).

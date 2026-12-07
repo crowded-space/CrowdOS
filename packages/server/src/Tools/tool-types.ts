@@ -31,6 +31,10 @@ export interface ToolExecutionContext {
   authorityLevel?: number;
   abortSignal?: AbortSignal;
   runId?: string | null;
+  /** Tool call correlation id for live tool:output_delta streaming. */
+  callId?: string;
+  /** Optional EventBroker reference for live ephemeral tool output deltas. */
+  broker?: unknown;
   /**
    * §31 stateless worker: true when this call runs inside a task-scoped worker
    * that must not accumulate private memory between tasks. Memory WRITES are

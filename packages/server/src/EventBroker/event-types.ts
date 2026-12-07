@@ -1,6 +1,15 @@
 import type { ChannelMessage, StructuredToolCall } from "../Messages/message-gate.js";
 import type { RuntimeStatus } from "../types/runtime.types.js";
 import type { RunStatus } from "../Runs/runs-gate.js";
+import {
+  isValidMode,
+  type Mode,
+  type ComposerModePayload,
+  type ToolOutputDeltaEventPayload,
+} from "@crowdspace/shared";
+
+export { isValidMode };
+export type { Mode, ComposerModePayload, ToolOutputDeltaEventPayload };
 
 export interface AgentStatusEventPayload {
   agentId: string;
@@ -13,6 +22,8 @@ export interface MessageStreamEventPayload {
   chunk: string;
   isThoughts?: boolean;
   streamed?: boolean;
+  /** Stable per-turn correlation id matching the finalized message:new row. */
+  streamTurnId?: string;
 }
 
 export interface AgentThinkingEventPayload {
@@ -132,13 +143,6 @@ export interface DelegationCompletedEventPayload {
   artifactRef?: string | null;
 }
 
-export type Mode = 'auto' | 'conversational' | 'agentic' | 'coding' | 'research' | 'chat'
-export type ComposerModePayload = Mode
-
-export function isValidMode(mode: unknown): mode is Mode {
-  return typeof mode === 'string' && ['auto', 'conversational', 'agentic', 'coding', 'research', 'chat'].includes(mode)
-}
-
 export interface UserMessageEventPayload {
   channelId: string;
   content: string;
@@ -157,7 +161,7 @@ export interface UserMessageEventPayload {
 
 export interface BrokerEventMap {
   "agent:status": AgentStatusEventPayload;
-  "message:new": ChannelMessage & { metadata?: Record<string, unknown>; toolCalls?: StructuredToolCall[] };
+  "message:new": ChannelMessage & { metadata?: Record<string, unknown>; toolCalls?: StructuredToolCall[]; streamTurnId?: string };
   "message:stream": MessageStreamEventPayload;
   "agent:thinking": AgentThinkingEventPayload;
   "agent:paused": AgentPausedEventPayload;
@@ -173,6 +177,7 @@ export interface BrokerEventMap {
   "budget:exceeded": BudgetExceededEventPayload;
   "workspace:sync": Record<string, never>;
   "tool:start": { callId?: string; agentId: string; channelId: string; toolName: string; input: any; runId?: string | null };
+  "tool:output_delta": ToolOutputDeltaEventPayload;
   "tool:complete": { callId?: string; agentId: string; channelId: string; toolName: string; output?: string; error?: string; success: boolean; durationMs?: number; structuredToolCall?: StructuredToolCall; runId?: string | null };
   "run.status_changed": RunStatusChangedEventPayload;
   "run.queued": RunQueuedEventPayload;

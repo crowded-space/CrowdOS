@@ -65,6 +65,8 @@ const NON_BROKER_SOCKET_EVENTS = new Set([
   "proxyReqWs",
   // Playwright page.on("crash", ...) in Browser/browser-launcher.ts.
   "crash",
+  // ioredis pub/sub channel subscriber event in Queue/cancel-pubsub.ts & worker-event-pubsub.ts.
+  "message",
 ]);
 
 function parseBrokerEventMapKeys() {

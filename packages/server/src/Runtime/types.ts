@@ -107,6 +107,8 @@ export interface ContextPacket {
   abortSignal?: AbortSignal
   /** RUN-0 correlation: id of the runs row opened for this execution (null if bookkeeping failed). */
   runId?: string | null
+  /** Optional stable per-turn stream correlation id (defaults to requestId). */
+  streamTurnId?: string
   resumeContext?: ResumeContext | null
   /** CrowdOS §26 interpreter_output: semantic intent attached by the Executor. */
   interpreterOutput?: InterpreterOutput

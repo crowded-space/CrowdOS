@@ -889,7 +889,31 @@ export function registerSocketServer(httpServer: HttpServer, broker: EventBroker
         }
         entry.controller.abort(new Error(`Run cancelled by user (channel=${channelId}).`));
       }
-      console.log(`[Socket] user:cancel in #${channelId}${agentId ? ` agent=${agentId}` : ""}${runId ? ` run=${runId}` : ""} — aborted ${cancelled} run(s)`);
+      // Cross-process cancel (Stage 6A): in BullMQ mode, propagate cancel over
+      // Redis pub/sub (`crowdos:cancel:<runId>`) so remote worker processes abort too.
+      let publishedRemote = 0;
+      if (queueGate.mode() === "bullmq") {
+        const cancelReason = `Run cancelled by user (channel=${channelId}).`;
+        if (runId) {
+          if (await queueGate.publishRunCancel(runId, cancelReason)) publishedRemote++;
+        } else {
+          try {
+            const { runsGate, isTerminal } = await import("../../Runs/runs-gate.js");
+            const recent = await runsGate.listRecent({
+              workspaceId: channelWs ?? undefined,
+              limit: 50,
+            });
+            for (const row of recent.runs) {
+              if (row.channelId !== channelId) continue;
+              if (agentId && row.agentId !== agentId) continue;
+              if (!isTerminal(row.status as any)) {
+                if (await queueGate.publishRunCancel(row.id, cancelReason)) publishedRemote++;
+              }
+            }
+          } catch {}
+        }
+      }
+      console.log(`[Socket] user:cancel in #${channelId}${agentId ? ` agent=${agentId}` : ""}${runId ? ` run=${runId}` : ""} — aborted ${cancelled} local run(s), published ${publishedRemote} remote cancel(s)`);
     });
 
     socket.on("user:message", async (payload: unknown, ack?: unknown) => {

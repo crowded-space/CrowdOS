@@ -58,7 +58,7 @@ Non-goals (other domains):
 | `browser-tools.ts` | `registerBrowserTools`: `browser_navigate` (safe/side-effect), `browser_click`/`browser_type` (moderate/side-effect), `browser_screenshot`/`browser_read`/`browser_wait`/`browser_state` (safe/read), L0+L1, delegating to `browserGate` |
 | `tool-types.ts` | `ToolDefinition` / `ToolResult` / `ToolExecutionContext` / effect/danger/source types + `ToolTimeoutError` (single canonical tool shape) |
 | `safety/guard.ts` | `Guard`: workspace containment, file blacklist, command DENY/ASK/ALLOW engine |
-| `safety/hardened-exec.ts` | Hardened shell runner behind `execHardened` (consumed with cwd/signal/300s timeout; internals untraced — see Gaps) |
+| `safety/hardened-exec.ts` | Hardened shell runner behind `execHardened`: sandboxed env, process-tree termination on abort/timeout/buffer-cap, plus optional 100ms/4KB coalesced `onOutputChunk` live stdout/stderr streaming |
 | `mcp/mcp-client-manager.ts` | `McpClientManager`: stdio sessions, JSON-RPC, registration, breaker, teardown |
 | `mcp/mcp-types.ts` | Protocol pin (`2024-11-05`), framing/danger defaults, server config/status/annotations types |
 | `definitions/` | Empty (`.gitkeep` only) — no file-based tool definitions |
@@ -75,7 +75,7 @@ Key functions/values: `classifyToolEffect` (metadata wins, name map next, `write
 - `toolsGate.list` — definitions by optional `{ category, authLevel }` (`authLevel` keeps tools with `(required ?? 0) <= level`, fail-closed default, `tool-registry.ts:219-221`).
 - `toolsGate.register` / `toolsGate.unregister` — dynamic definition add/remove (MCP + tests use these). `register(def, { overwrite? })` is typed (`ToolDefinition`); re-registration warns loudly, and an MCP server shadowing a NATIVE name throws unless `overwrite: true` (2026-09-25 audit fix).
 - `toolsGate.execute` — authorized single-tool run (typed `args: Record<string, unknown>`, `ctx?: Partial<ToolExecutionContext>`; stateless refusals return `{ success: false }`, never throw into the batch).
-- `toolsGate.executeBatch` — RWP-scheduled batch run, ordered results.
+- `toolsGate.executeBatch` — RWP-scheduled batch run accepting optional `callId` per call and optional `broker` in `ToolExecutionContext`, returning ordered results.
 - `toolsGate.connectMcp` / `toolsGate.disconnectMcp` — server connect / teardown (concurrent connects share one handshake; kills are process-tree kills).
 - `toolsGate.disconnectAllMcpServers` — disconnects all registered MCP server sessions (`mcpClientManager.disconnectAll`).
 - `toolsGate.getMcpStatus` / `toolsGate.listMcpStatuses` — status reads.
@@ -108,6 +108,7 @@ Tables touched:
 
 ## Emits-Listens
 - `sandbox:updated` (emits, on `write_file`/`edit_file`/`delete_file` with workspace + changeType)
+- `tool:output_delta` (emits, ephemeral 100ms/4KB coalesced stdout/stderr stream from `execute_bash`/`execute_safe` via `execHardened.onOutputChunk`, room-scoped with `callId`/`runId`/`agentId`/`channelId`)
 - `approval.requested` (emits, bash + FS pause flows, room-scoped)
 - `approval.decided` (emits, grant/deny/expire paths; also listened)
 - `message:new` (emits, scheduler firing persists then broadcasts)

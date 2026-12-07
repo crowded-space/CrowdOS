@@ -64,12 +64,14 @@ export abstract class BaseRuntime implements IRuntime {
     })()
   }
 
-  /** Build final persisted message metadata carrying runId, runtimeType, and any rollback report. */
+  /** Build final persisted message metadata carrying runId, runtimeType, streamTurnId, and any rollback report. */
   protected buildFinalMessageMetadata(packet: ContextPacket): Record<string, unknown> | undefined {
     const meta: Record<string, unknown> = {}
     if (packet.runId) meta.runId = packet.runId
     const runtimeType = packet.metadata?.runtimeType ?? this.type
     if (runtimeType) meta.runtimeType = runtimeType
+    const streamTurnId = packet.streamTurnId ?? packet.requestId
+    if (streamTurnId) meta.streamTurnId = streamTurnId
     const rolledBackFrom = packet.metadata?.routeDecision?.rolledBackFrom
     if (rolledBackFrom) meta.rolledBackFrom = rolledBackFrom
     return Object.keys(meta).length > 0 ? meta : undefined

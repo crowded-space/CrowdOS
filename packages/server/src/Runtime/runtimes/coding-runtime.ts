@@ -412,7 +412,7 @@ export class CodingRuntime extends BaseRuntime {
               if (!args.agent_id) args.agent_id = packet.agentId;
               if (!args.channel_id) args.channel_id = packet.channelId;
             }
-            return { toolId: call.name, args };
+            return { toolId: call.name, args, callId: call.id };
           });
 
           const batchResults = batchCalls.length > 0
@@ -548,6 +548,7 @@ export class CodingRuntime extends BaseRuntime {
         workspaceId: packet.workspaceId,
         broker,
         runId: packet.runId ?? null,
+        streamTurnId: packet.streamTurnId ?? packet.requestId,
       });
 
       const { finalContent, finalThoughts, usage } = await activeBridge.waitForCompletion();

@@ -27,7 +27,7 @@ Non-goals (other domains):
 - [Observed] Fallback paths resolve the shared instance via `getSharedBroker()` and emit on it (`tool-executor.ts`, `routes/approvals.ts`, `runs-gate.ts`, `routes/runs.ts`, `artifacts-repository.ts`, `approval-sweeper.ts`).
 - [Observed] When no shared instance is registered, emit fallbacks warn-and-skip (`console.warn`, no throw) instead of emitting on a fresh orphan `EventBroker` — the previous orphan-instance pattern is removed from all runtime paths.
 - [Inferred] Separate `EventBroker` instances share nothing; a handler on one instance never sees another instance's emits.
-- [Observed] `isValidMode` accepts exactly `auto | conversational | agentic | coding | research | chat` (`event-types.ts:147-149`).
+- [Observed] `isValidMode` and `Mode` are re-exported from `@crowdspace/shared` (`event-types.ts`), accepting all 7 documented modes (`auto | conversational | agentic | coding | research | swarm | chat`).
 
 ## Flow
 1. Construct: `new EventBroker()` raises the emitter ceiling to 100 listeners (`event-broker.ts:22-28`); boot sites construct per process and register the instance via `setSharedBroker` (`create-app.ts`, `index.ts`, `worker.ts` — worker-local); `registerSocketServer` re-registers the authoritative instance (`register-socket-server.ts:274`).
@@ -42,7 +42,7 @@ Non-goals (other domains):
 
 ## Current Implementation
 - `event-broker/event-broker.ts` → the bus. `EventBroker` class with `emit/on/onAny/off`; `MAX_LISTENERS = 100`, `LISTENER_WARN_AT = 500`, `MAX_PAYLOAD_BYTES = 256KB` (`event-broker.ts:22-24`).
-- `event-broker/event-types.ts` → the contract. 33 `BrokerEventMap` keys (count printed by `check-events.mjs`, the CI truth); `Mode` + `isValidMode`; `BrokerEvent`/`EventEnvelope`; `SocketServerToClientEvents` mapped over every broker key; `SocketClientToServerEvents` inbound set.
+- `event-broker/event-types.ts` → the contract. 34 `BrokerEventMap` keys (count printed by `check-events.mjs`, the CI truth, including ephemeral `tool:output_delta`); re-exports `Mode`, `ComposerModePayload`, `isValidMode`, and `ToolOutputDeltaEventPayload` from `@crowdspace/shared`; optional `streamTurnId` on `MessageStreamEventPayload` and `"message:new"`; `BrokerEvent`/`EventEnvelope`; `SocketServerToClientEvents` mapped over every broker key; `SocketClientToServerEvents` inbound set.
 - `event-broker/event-broker-gate.ts` → re-export only. `EventBroker`, `isValidMode`, `getSharedBroker`/`setSharedBroker`/`resetSharedBrokerForTests`, plus 7 types; no `*Gate` object (`event-broker-gate.ts`).
 - `event-broker/shared-broker.ts` → the shared-instance holder (`getSharedBroker`/`setSharedBroker`/`resetSharedBrokerForTests`); type-only dependency on `EventBroker`, no logic beyond get/set.
 - `shared/sockets/room-keys.ts` → the §30 room-key scheme (Sockets-owned, no gate): `ROOM_PREFIX` (`ws:`), `workspaceRoom(id)`, `channelRoom(workspaceId, channelId)`, `isWorkspaceRoom`, `isChannelRoom`, `parseChannelRoom`. Every producer (`io.to`) and consumer (`socket.join`/`socket.leave`) and the global fan-out prefix scan use these helpers, so the wire format has exactly one definition.
@@ -53,9 +53,9 @@ Non-goals (other domains):
 - `getSharedBroker` — returns the registered shared instance, or `null` when none (`shared-broker.ts`).
 - `setSharedBroker` — registers the shared instance (Sockets authoritative; boot/worker set process-local) (`shared-broker.ts`).
 - `resetSharedBrokerForTests` — clears the shared instance (tests only) (`shared-broker.ts`).
-- `isValidMode` — narrows `unknown` to the 6-value composer `Mode`.
-- `Mode` — `auto | conversational | agentic | coding | research | chat` union type.
-- `BrokerEventMap` — event-key → payload map type (33 keys).
+- `isValidMode` — re-exported from `@crowdspace/shared`; narrows `unknown` to the 7-value composer `Mode`.
+- `Mode` — re-exported from `@crowdspace/shared`: `auto | conversational | agentic | coding | research | swarm | chat` union type.
+- `BrokerEventMap` — event-key → payload map type (34 keys).
 - `BrokerEventType` — `keyof BrokerEventMap` union type.
 - `BrokerEvent` — enveloped event type (`eventId/seq?/type/channelId?/payload/timestamp`).
 - `EventEnvelope` — socket wire-format type (correlation fields top-level, payload nested).
@@ -99,6 +99,7 @@ Tables shared with other domains (all owned elsewhere, referenced here as payloa
 - `budget:exceeded` (transports)
 - `workspace:sync` (transports)
 - `tool:start` (transports)
+- `tool:output_delta` (transports, ephemeral — never persisted; live 100ms/4KB coalesced stdout/stderr tail from `hardened-exec.ts` / `tool-registry.ts`)
 - `tool:complete` (transports)
 - `run.status_changed` (transports)
 - `run.queued` (transports)

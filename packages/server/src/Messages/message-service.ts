@@ -873,7 +873,11 @@ export async function appendMessage(input: AppendMessageInput, opts: AppendMessa
       return { ...row } as unknown as typeof messages.$inferSelect;
     };
     const msg = opts.tx ? await write(opts.tx) : await runWithDb(opts.db, () => withTransaction(write));
-    opts.broker?.emit("message:new", msg as never, { channelId: input.channelId } as never);
+    const emitMsg =
+      typeof (input.metadata as Record<string, unknown> | undefined)?.streamTurnId === "string"
+        ? { ...msg, streamTurnId: (input.metadata as Record<string, unknown>).streamTurnId }
+        : msg;
+    opts.broker?.emit("message:new", emitMsg as never, { channelId: input.channelId } as never);
     return msg;
   }
 
@@ -903,7 +907,11 @@ export async function appendMessage(input: AppendMessageInput, opts: AppendMessa
   // No replica target, or the tier is paused: the local commit IS the write.
   if (!url || tier === "local") {
     if (url) await queueForBackfill(sequenceNumber, workspaceId);
-    opts.broker?.emit("message:new", msg as never, { channelId: input.channelId } as never);
+    const emitMsg =
+      typeof (input.metadata as Record<string, unknown> | undefined)?.streamTurnId === "string"
+        ? { ...msg, streamTurnId: (input.metadata as Record<string, unknown>).streamTurnId }
+        : msg;
+    opts.broker?.emit("message:new", emitMsg as never, { channelId: input.channelId } as never);
     return msg;
   }
 
@@ -965,6 +973,10 @@ export async function appendMessage(input: AppendMessageInput, opts: AppendMessa
     );
   }
 
-  opts.broker?.emit("message:new", msg as never, { channelId: input.channelId } as never);
+  const emitMsg =
+    typeof (input.metadata as Record<string, unknown> | undefined)?.streamTurnId === "string"
+      ? { ...msg, streamTurnId: (input.metadata as Record<string, unknown>).streamTurnId }
+      : msg;
+  opts.broker?.emit("message:new", emitMsg as never, { channelId: input.channelId } as never);
   return msg;
 }

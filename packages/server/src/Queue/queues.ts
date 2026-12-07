@@ -6,6 +6,11 @@ export const RUNS_QUEUE_NAME = "runs";
 export const MAINTENANCE_QUEUE_NAME = "maintenance";
 export const SCHEDULER_QUEUE_NAME = "scheduler";
 
+export interface QueuedFollowupTarget {
+  agentId: string;
+  runId?: string | null;
+}
+
 export interface EnqueueRunInput {
   runId?: string | null;
   channelId: string;
@@ -23,6 +28,11 @@ export interface EnqueueRunInput {
    * Null = inject nothing into agent context.
    */
   operatorContext?: { name: string; tag: string; preference: string } | null;
+  /**
+   * §10 serial multi-mention chain for BullMQ mode: remaining mentioned targets
+   * to enqueue one-by-one only after this target finishes in shared context.
+   */
+  remainingTargets?: QueuedFollowupTarget[];
   // ponytail: untyped by design — checkpoint shape owned by runs, queue just ferries it
   resumeContext?: unknown;
   resumeFrom?: unknown;

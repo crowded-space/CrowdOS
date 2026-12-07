@@ -37,7 +37,7 @@ export const toolsGate = {
   resolveToolRoot: (ctx?: { channelId?: string; workspaceId?: string }) => resolveToolRoot(ctx),
   execute: (agentId: string, toolId: string, args: Record<string, unknown>, ctx?: Partial<ToolExecutionContext>) =>
     ToolExecutor.execute(agentId, toolId, args, ctx),
-  executeBatch: (agentId: string, calls: Array<{ toolId: string; args: Record<string, unknown> }>, ctx?: any) =>
+  executeBatch: (agentId: string, calls: Array<{ toolId: string; args: Record<string, unknown>; callId?: string }>, ctx?: any) =>
     ToolExecutor.executeBatch(agentId, calls, ctx),
   connectMcp: (serverId: string) => mcpClientManager.connect(serverId),
   disconnectMcp: (serverId: string) => mcpClientManager.disconnect(serverId),

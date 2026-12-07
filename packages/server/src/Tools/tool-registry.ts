@@ -392,6 +392,22 @@ export class ToolRegistry {
           cwd,
           signal: ctx?.abortSignal,
           timeoutMs: 300000,
+          onOutputChunk: (chunk, stream) => {
+            const emitter = (ctx?.broker as typeof globalBroker | undefined) ?? globalBroker;
+            if (!emitter?.emit || !ctx?.channelId || !ctx?.agentId) return;
+            emitter.emit(
+              "tool:output_delta",
+              {
+                runId: ctx.runId ?? null,
+                callId: ctx.callId ?? "",
+                agentId: ctx.agentId,
+                channelId: ctx.channelId,
+                chunk,
+                stream,
+              },
+              { channelId: ctx.channelId },
+            );
+          },
         });
       }
     });
@@ -426,6 +442,22 @@ export class ToolRegistry {
           cwd,
           signal: ctx?.abortSignal,
           timeoutMs: 300000,
+          onOutputChunk: (chunk, stream) => {
+            const emitter = (ctx?.broker as typeof globalBroker | undefined) ?? globalBroker;
+            if (!emitter?.emit || !ctx?.channelId || !ctx?.agentId) return;
+            emitter.emit(
+              "tool:output_delta",
+              {
+                runId: ctx.runId ?? null,
+                callId: ctx.callId ?? "",
+                agentId: ctx.agentId,
+                channelId: ctx.channelId,
+                chunk,
+                stream,
+              },
+              { channelId: ctx.channelId },
+            );
+          },
         });
       }
     });

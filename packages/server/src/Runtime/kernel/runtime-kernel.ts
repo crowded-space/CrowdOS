@@ -80,6 +80,7 @@ export class RuntimeKernel {
     const modelConfig = (packet as any)._modelConfig
 
     const shouldStream = broker && packet.policies.streamOutput && adapter.supportsStreaming
+    const streamTurnId = packet.streamTurnId ?? packet.requestId
 
     if (shouldStream && broker) {
       let thoughtsBuffer = ''
@@ -90,10 +91,10 @@ export class RuntimeKernel {
 
         if (chunk.isThoughts) {
           thoughtsBuffer += chunk.content
-          this.streamChunk(broker, packet.channelId, packet.agentId, chunk.content, true, true)
+          this.streamChunk(broker, packet.channelId, packet.agentId, chunk.content, true, true, streamTurnId)
         } else {
           contentBuffer += chunk.content
-          this.streamChunk(broker, packet.channelId, packet.agentId, chunk.content, false, true)
+          this.streamChunk(broker, packet.channelId, packet.agentId, chunk.content, false, true, streamTurnId)
         }
       }
 
@@ -163,9 +164,9 @@ export class RuntimeKernel {
     // For synchronous calls, if streaming is requested, we emit the completed block as a single chunk instantly (no delay)
     if (broker && packet.policies.streamOutput) {
       if (parsed.thoughts || rawResponse.thoughts) {
-        this.streamChunk(broker, packet.channelId, packet.agentId, parsed.thoughts || rawResponse.thoughts || '', true, false)
+        this.streamChunk(broker, packet.channelId, packet.agentId, parsed.thoughts || rawResponse.thoughts || '', true, false, streamTurnId)
       }
-      this.streamChunk(broker, packet.channelId, packet.agentId, parsed.content, false, false)
+      this.streamChunk(broker, packet.channelId, packet.agentId, parsed.content, false, false, streamTurnId)
     }
 
     return {
@@ -244,12 +245,17 @@ export class RuntimeKernel {
     agentId: string,
     chunk: string,
     isThoughts?: boolean,
-    streamed?: boolean
+    streamed?: boolean,
+    streamTurnId?: string
   ): void {
     // Non-streamed single-block emissions go out immediately — batching only
     // applies to live token streams where per-token events dominate.
     if (!streamed || STREAM_BATCH_MS <= 0) {
-      broker.emit('message:stream', { channelId, agentId, chunk, isThoughts, streamed }, { channelId })
+      broker.emit(
+        'message:stream',
+        { channelId, agentId, chunk, isThoughts, streamed, ...(streamTurnId ? { streamTurnId } : {}) },
+        { channelId }
+      )
       return
     }
 
@@ -264,7 +270,11 @@ export class RuntimeKernel {
         isThoughts: thoughtFlag,
         coalescer: createChunkCoalescer(
           (content) => {
-            broker.emit('message:stream', { channelId, agentId, chunk: content, isThoughts: thoughtFlag, streamed: true }, { channelId })
+            broker.emit(
+              'message:stream',
+              { channelId, agentId, chunk: content, isThoughts: thoughtFlag, streamed: true, ...(streamTurnId ? { streamTurnId } : {}) },
+              { channelId }
+            )
           },
           STREAM_BATCH_MS,
           () => this.streamBuffers.delete(key)

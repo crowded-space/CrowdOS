@@ -86,4 +86,25 @@ describe("MSG-031 · Local append retries are idempotent", () => {
     expect(emitted).toHaveLength(1);
     expect(emitted[0].payload).toEqual(first);
   });
+
+  it("mirrors metadata.streamTurnId onto top-level message:new payload for stream reconciliation", async () => {
+    prepareLocalStore();
+    const broker = new EventBroker();
+    const emitted: any[] = [];
+    broker.on("message:new", undefined, (event) => emitted.push(event));
+
+    const persisted = await messageGate.append(
+      {
+        ...input("msg-turn-1", "final response"),
+        authorType: "agent" as const,
+        metadata: { streamTurnId: "turn-stable-1" },
+      },
+      { broker },
+    );
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].payload.id).toBe(persisted.id);
+    expect(emitted[0].payload.streamTurnId).toBe("turn-stable-1");
+    expect(emitted[0].payload.metadata?.streamTurnId).toBe("turn-stable-1");
+  });
 });

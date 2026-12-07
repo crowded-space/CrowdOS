@@ -263,6 +263,52 @@ describe("ephemeral classification", () => {
     expect(readFileSync(eventFile("ch-stream"), "utf8").trim().split("\n")).toHaveLength(1);
   });
 
+  it("never logs tool:output_delta (high-frequency live tool stdout/stderr chunks)", async () => {
+    expect(isEphemeralEventType("tool:output_delta")).toBe(true);
+    expect(
+      shouldLogEvent({
+        type: "tool:output_delta",
+        channelId: "ch-tool-delta",
+        payload: { channelId: "ch-tool-delta" },
+      }),
+    ).toBe(false);
+
+    const broker = new EventBroker();
+    broker.onAny((event) => eventsGate.recordDetached(event));
+    for (let i = 0; i < 8; i++) {
+      await emitAndSettle(
+        broker,
+        "tool:output_delta",
+        {
+          callId: "call-1",
+          agentId: "agent-1",
+          channelId: "ch-tool-delta",
+          chunk: `line ${i}\n`,
+          stream: i % 2 === 0 ? "stdout" : "stderr",
+        },
+        "ch-tool-delta",
+        i + 1,
+      );
+    }
+    await emitAndSettle(
+      broker,
+      "tool:complete",
+      {
+        agentId: "agent-1",
+        channelId: "ch-tool-delta",
+        toolName: "execute_bash",
+        success: true,
+        callId: "call-1",
+      },
+      "ch-tool-delta",
+      9,
+    );
+
+    const result = await eventsGate.listRecent("ch-tool-delta", {});
+    expect(result.events.map((e) => e.type)).toEqual(["tool:complete"]);
+    expect(eventsGate.stats.skipped).toBeGreaterThanOrEqual(8);
+  });
+
   it("skips channel-less global events (no channelId in event or payload)", () => {
     expect(shouldLogEvent({ type: "runtime:snapshot", payload: { agents: [] } })).toBe(false);
     expect(shouldLogEvent({ type: "workspace:sync", payload: {} })).toBe(false);

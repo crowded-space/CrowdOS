@@ -1,7 +1,8 @@
 import { Worker, type Job } from "bullmq";
 import IORedis from "ioredis";
 import { createRedisConnection, getQueueMode } from "./connection.js";
-import { RUNS_QUEUE_NAME, type EnqueueRunInput } from "./queues.js";
+import { RUNS_QUEUE_NAME, enqueueRun, type EnqueueRunInput, type QueuedFollowupTarget } from "./queues.js";
+import { subscribeRunCancel, type redisSubscriberLike } from "./cancel-pubsub.js";
 
 let runWorker: Worker | null = null;
 let runConn: InstanceType<typeof IORedis> | null = null;
@@ -46,10 +47,27 @@ export function refuseNonResumeJob(
   return null;
 }
 
+export interface ProcessRunJobOptions {
+  /** Test seam: custom Redis subscriber factory for deterministic cancel tests. */
+  cancelSubscriberFactory?: () => redisSubscriberLike | null;
+  /** Test seam: override follow-up enqueue for §10 serial multi-mention tests. */
+  enqueueNext?: (input: EnqueueRunInput) => Promise<unknown>;
+}
+
 // Exported for the TG-4 scope test (same-folder): the wrap assertion calls the
 // processor directly with a fake Job instead of booting Redis.
-export async function processRunJob(job: Job<RunJobData>): Promise<unknown> {
+export async function processRunJob(
+  job: Job<RunJobData>,
+  opts?: ProcessRunJobOptions,
+): Promise<unknown> {
   const { channelId, agentId, messageId, userInput, workspaceId, runId } = job.data;
+  const rawRemaining = (job.data as { remainingTargets?: unknown }).remainingTargets;
+  const remainingTargets: QueuedFollowupTarget[] = Array.isArray(rawRemaining)
+    ? rawRemaining.filter(
+        (t): t is QueuedFollowupTarget =>
+          Boolean(t && typeof t === "object" && typeof (t as { agentId?: unknown }).agentId === "string" && (t as { agentId: string }).agentId.trim().length > 0),
+      )
+    : [];
   const rawRuntime = (job.data as { explicitRuntime?: unknown }).explicitRuntime;
   const explicitRuntime = typeof rawRuntime === "string" && KNOWN_RUNTIMES.has(rawRuntime) ? rawRuntime : undefined;
   // §6 pin: same validation as explicitRuntime — untrusted job data, so an
@@ -79,7 +97,7 @@ export async function processRunJob(job: Job<RunJobData>): Promise<unknown> {
     import("../EventBroker/event-broker-gate.js"),
   ]);
   // ponytail: single shared instance (worker boot sets worker-local); no orphan fallback.
-  const broker = (getSharedBroker as () => { onAny: (cb: (event: any) => void) => string; off: (id: string) => void } | null)?.();
+  const broker = getSharedBroker();
   if (!broker) throw new Error("EventBroker not initialized (no shared broker registered).");
 
   // M5: processRunJob awaits the full multi-iteration runtime inline with no
@@ -123,6 +141,22 @@ export async function processRunJob(job: Job<RunJobData>): Promise<unknown> {
   try {
     (heartbeat as unknown as { unref?: () => void }).unref?.();
   } catch {}
+
+  // Cross-process cancellation (Stage 6A): subscribe a per-job AbortController
+  // to Redis pub/sub `crowdos:cancel:<runId>` so `user:cancel` on the API server
+  // aborts in-flight worker runs cleanly.
+  const jobAbortController = new AbortController();
+  const unsubscribeCancel = runId
+    ? await subscribeRunCancel(
+        String(runId),
+        (reason) => {
+          if (!jobAbortController.signal.aborted) {
+            jobAbortController.abort(new Error(reason));
+          }
+        },
+        opts?.cancelSubscriberFactory,
+      )
+    : async () => {};
 
   try {
     // SH-002 (XD-016 worker leg) + RUN-026/RUN-030/RUN-031: resolve the
@@ -200,14 +234,77 @@ export async function processRunJob(job: Job<RunJobData>): Promise<unknown> {
       explicitRuntime,
       preferredRuntime,
       librarianAgentId: "agent-librarian",
+      abortSignal: jobAbortController.signal,
       runId: (runId as string | undefined) ?? null,
       resumeContext: resumeContext as unknown as null,
       operatorContext,
     };
     const result = await withWorkspaceDb(() => execute(runRequest));
 
+    // §10 serial multi-mention parity in queue mode: enqueue the next target
+    // strictly after this target has finished writing its response into shared
+    // channel history (and skip chaining if the operator cancelled the run).
+    const wasCancelled =
+      jobAbortController.signal.aborted ||
+      (result as { status?: string } | null | undefined)?.status === "cancelled";
+    if (wasCancelled && remainingTargets.length > 0) {
+      // Cancel any pre-created remaining multi-mention runs via stateGate (Invariant #1)
+      // so they do not stay stranded in `created` status after operator cancellation.
+      try {
+        const { stateGate } = await import("../State/state-gate.js");
+        await withWorkspaceDb(async () => {
+          for (const target of remainingTargets) {
+            if (!target.runId) continue;
+            await stateGate
+              .applyRunTransition({
+                runId: target.runId,
+                to: "cancelling",
+                reason: "prior_mention_cancelled",
+                broker,
+                workspaceId: effectiveWorkspaceId,
+              })
+              .catch(() => null);
+            await stateGate
+              .applyRunTransition({
+                runId: target.runId,
+                to: "cancelled",
+                reason: "prior_mention_cancelled",
+                broker,
+                workspaceId: effectiveWorkspaceId,
+              })
+              .catch(() => null);
+          }
+        });
+      } catch {}
+    } else if (!wasCancelled && remainingTargets.length > 0) {
+      const [nextTarget, ...restTargets] = remainingTargets;
+      const enqueueFn = opts?.enqueueNext ?? enqueueRun;
+      try {
+        await enqueueFn({
+          runId: nextTarget.runId ?? null,
+          channelId,
+          agentId: nextTarget.agentId,
+          messageId,
+          userInput,
+          workspaceId: effectiveWorkspaceId,
+          explicitRuntime: explicitRuntime ?? null,
+          preferredRuntime: preferredRuntime ?? null,
+          operatorContext,
+          ...(restTargets.length > 0 ? { remainingTargets: restTargets } : {}),
+        });
+      } catch (chainErr) {
+        console.error(
+          `[runs:worker] failed to chain next multi-mention target ${nextTarget.agentId}:`,
+          chainErr instanceof Error ? chainErr.message : String(chainErr),
+        );
+      }
+    }
+
     return result;
   } finally {
+    try {
+      await unsubscribeCancel();
+    } catch {}
     try {
       clearInterval(heartbeat);
     } catch {}
@@ -238,7 +335,7 @@ export async function startRunWorker(): Promise<Worker | null> {
   if (!conn) return null;
   runConn = conn;
 
-  runWorker = new Worker<RunJobData>(RUNS_QUEUE_NAME, processRunJob, {
+  runWorker = new Worker<RunJobData>(RUNS_QUEUE_NAME, (job) => processRunJob(job), {
     connection: conn as unknown as IORedis,
     concurrency: resolveRunWorkerConcurrency(),
     // M2: stall tuning explicit (BullMQ v6 defaults). lockDuration 15min kept:

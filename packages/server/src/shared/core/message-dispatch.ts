@@ -277,23 +277,25 @@ export async function dispatchChannelMessage(
   const skipped: { id: string; reason: string }[] = [];
 
   // 4. Dispatch, serial (§10).
-  for (const target of targets) {
-    const agent = target.agent;
-    if (agent.status === "paused") {
-      await appendSystemWarning(input.channelId, `Agent @${agent.name} is currently paused.`, broker);
-      skipped.push({ id: agent.id, reason: "paused" });
-      continue;
-    }
-    if (agent.status === "offline") {
-      await appendSystemWarning(input.channelId, `Agent @${agent.name} is currently offline.`, broker);
-      skipped.push({ id: agent.id, reason: "offline" });
-      continue;
-    }
-    console.log(`[dispatch] Triggering agent @${agent.name} (${agent.id}) via ${target.via} in #${input.channelId}`);
+  if (mode === "queue") {
+    const { runsGate } = await import("../../Runs/runs-gate.js");
+    const { queueGate } = await import("../../Queue/queue-gate.js");
+    const queuedEntries: Array<{ agentId: string; runId: string }> = [];
 
-    if (mode === "queue") {
-      const { runsGate } = await import("../../Runs/runs-gate.js");
-      const { queueGate } = await import("../../Queue/queue-gate.js");
+    for (const target of targets) {
+      const agent = target.agent;
+      if (agent.status === "paused") {
+        await appendSystemWarning(input.channelId, `Agent @${agent.name} is currently paused.`, broker);
+        skipped.push({ id: agent.id, reason: "paused" });
+        continue;
+      }
+      if (agent.status === "offline") {
+        await appendSystemWarning(input.channelId, `Agent @${agent.name} is currently offline.`, broker);
+        skipped.push({ id: agent.id, reason: "offline" });
+        continue;
+      }
+      console.log(`[dispatch] Triggering agent @${agent.name} (${agent.id}) via ${target.via} in #${input.channelId}`);
+
       // H4: persist first so the queued job + run.queued carry the real DB UUID.
       const persisted = await runsGate
         .create({
@@ -308,21 +310,50 @@ export async function dispatchChannelMessage(
         skipped.push({ id: agent.id, reason: "run_persist_failed" });
         continue;
       }
+      queuedEntries.push({ agentId: agent.id, runId: persisted.id });
+      broker?.emit(
+        "run.queued" as never,
+        { runId: persisted.id, channelId: input.channelId, agentId: agent.id } as never,
+        { channelId: input.channelId },
+      );
+      dispatched.push(agent.id);
+    }
+
+    // §10 serial multi-mention invariant in queue mode: enqueue ONLY the first
+    // eligible target and pass remaining targets in the payload so the worker
+    // chains them strictly sequentially in shared channel context.
+    if (queuedEntries.length > 0) {
+      const [first, ...rest] = queuedEntries;
       await queueGate.enqueueRun({
-        runId: persisted.id,
+        runId: first.runId,
         channelId: input.channelId,
-        agentId: agent.id,
+        agentId: first.agentId,
         messageId,
         userInput: input.content,
         workspaceId,
         explicitRuntime: input.explicitRuntime ?? null,
         preferredRuntime: preferredRuntime ?? null,
         operatorContext: input.operatorContext ?? null,
+        ...(rest.length > 0 ? { remainingTargets: rest } : {}),
       });
-      broker?.emit("run.queued" as never, { runId: persisted.id, channelId: input.channelId, agentId: agent.id } as never, { channelId: input.channelId });
-      dispatched.push(agent.id);
+    }
+
+    return { messageId, workspaceId, dispatched, skipped };
+  }
+
+  for (const target of targets) {
+    const agent = target.agent;
+    if (agent.status === "paused") {
+      await appendSystemWarning(input.channelId, `Agent @${agent.name} is currently paused.`, broker);
+      skipped.push({ id: agent.id, reason: "paused" });
       continue;
     }
+    if (agent.status === "offline") {
+      await appendSystemWarning(input.channelId, `Agent @${agent.name} is currently offline.`, broker);
+      skipped.push({ id: agent.id, reason: "offline" });
+      continue;
+    }
+    console.log(`[dispatch] Triggering agent @${agent.name} (${agent.id}) via ${target.via} in #${input.channelId}`);
 
     const executeRun = input.executeRun;
     try {

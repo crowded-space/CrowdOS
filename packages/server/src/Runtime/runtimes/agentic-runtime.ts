@@ -313,6 +313,7 @@ export class AgenticRuntime extends BaseRuntime {
         const batchCalls = toExecuteIndexes.map((idx) => ({
           toolId: executableCalls[idx].name,
           args: executableCalls[idx].input as Record<string, unknown>,
+          callId: callIds[idx],
         }))
         const batchResults = batchCalls.length > 0 ? await toolsGate.executeBatch(
           packet.agentId,

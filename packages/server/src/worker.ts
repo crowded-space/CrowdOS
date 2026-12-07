@@ -41,11 +41,20 @@ async function main() {
   }
 
   // APR-1: approval sweeper also runs in worker for bullmq deployments (idempotent).
-  // Worker-local shared instance: no socket server in this process (documented).
+  // Stage 6A: forward workerBroker events to the API process over Redis pub/sub
+  // (`crowdos:worker:events`) so connected sockets and the API's single-writer
+  // §29 local event log receive worker turns without multi-process file races.
   try {
     const { EventBroker, setSharedBroker } = await import("./EventBroker/event-broker-gate.js");
     const workerBroker = new EventBroker();
     setSharedBroker(workerBroker);
+    workerBroker.onAny((event) => {
+      void queueGate.publishWorkerBrokerEvent({
+        type: event.type,
+        channelId: event.channelId,
+        payload: event.payload,
+      });
+    });
     approvalGate.startSweeper(workerBroker);
   } catch (err) {
     console.warn("[worker] approval sweeper init failed:", err);

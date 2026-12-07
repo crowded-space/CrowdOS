@@ -110,6 +110,18 @@ describe("Queue domain — inline mode (no Redis)", () => {
     expect(snap.everyMs).toBe(15000);
   });
 
+  it("publishRunCancel and worker event pub/sub are inline no-ops (zero Redis)", async () => {
+    const { queueGate } = await import("./queue-gate.js");
+    const { getRedisConnection } = await import("./connection.js");
+
+    expect(await queueGate.publishRunCancel("run-1")).toBe(false);
+    expect(await queueGate.publishWorkerBrokerEvent({ type: "agent:status", payload: {} })).toBe(false);
+    const unsub = await queueGate.subscribeWorkerBrokerEvents(() => {});
+    await expect(unsub()).resolves.toBeUndefined();
+    expect(queueGate.cancelChannelForRun("run-1")).toBe("crowdos:cancel:run-1");
+    expect(getRedisConnection()).toBeNull();
+  });
+
   it("enqueueRun jobId idempotency key spec is channel:agent:message", async () => {
     // Verify that enqueue spec uses correct jobId format by inspecting source is not possible here,
     // but we ensure the function would compute same in bullmq mode via integration.

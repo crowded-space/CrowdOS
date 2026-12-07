@@ -46,6 +46,7 @@ export function classifyToolEffect(toolName: string, def?: { effectClass?: ToolE
 export interface BatchedToolCall {
   toolId: string;
   args: Record<string, unknown>;
+  callId?: string;
 }
 
 const DEFAULT_MAX_PARALLEL_READS = 4;
@@ -280,8 +281,11 @@ export class ToolExecutor {
     const results: ToolResult[] = new Array(calls.length);
     if (calls.length === 0) return results;
 
-    const runOne = (index: number): Promise<ToolResult> =>
-      ToolExecutor.execute(agentId, calls[index].toolId, calls[index].args, partialCtx);
+    const runOne = (index: number): Promise<ToolResult> => {
+      const call = calls[index];
+      const callCtx = call.callId ? { ...partialCtx, callId: call.callId } : partialCtx;
+      return ToolExecutor.execute(agentId, call.toolId, call.args, callCtx);
+    };
 
     const classes = calls.map((c) => classifyToolEffect(c.toolId, toolRegistry.get(c.toolId)));
 
@@ -944,6 +948,8 @@ export class ToolExecutor {
         // The field exists on the type but was never set here, so those paths
         // silently saw null on every call.
         runId: partialCtx?.runId ?? null,
+        callId: partialCtx?.callId,
+        broker: partialCtx?.broker,
         stateless: partialCtx?.stateless,
         abortSignal: partialCtx?.abortSignal,
         logger: partialCtx?.logger || {
