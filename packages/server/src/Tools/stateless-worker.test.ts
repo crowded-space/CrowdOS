@@ -1,6 +1,7 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { ToolExecutor } from "./tool-executor.js";
 import { ToolTimeoutError } from "./tool-types.js";
+import { agentGate } from "../Agents/agent-gate.js";
 
 /**
  * §31: an L3 worker is stateless — "no private memory carried between tasks".
@@ -50,6 +51,30 @@ describe("§31 stateless worker — memory writes are refused at the executor", 
 
     expect(result.success).toBe(false);
     expect(result.error).not.toMatch(/stateless/i);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("refuses `remember` post-load for an L3 non-omniscient agent even without partialCtx.stateless", async () => {
+    vi.spyOn(agentGate, "getById").mockResolvedValue({
+      id: "agent-l3-db",
+      name: "l3-worker",
+      authorityLevel: 3,
+      isOmniscient: false,
+    } as never);
+
+    const result = await ToolExecutor.execute(
+      "agent-l3-db",
+      "remember",
+      { hook: "leaked", brief: "should never persist", note_type: "episodic" },
+      { channelId: "ch-1", workspaceId: "ws-1" } as never,
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/stateless/i);
+    expect(result.error).toMatch(/Level 3/);
   });
 
   it("exports the timeout error type the executor contract promises", () => {

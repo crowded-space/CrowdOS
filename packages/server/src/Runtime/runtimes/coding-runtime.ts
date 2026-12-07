@@ -1,68 +1,87 @@
-import { createHash } from 'node:crypto';
-import * as fs from 'node:fs/promises';
-import * as path from 'node:path';
-import type { ContextPacket, RuntimeResult, LLMRequest, ModelModuleConfig } from '../types.js';
+import type {
+  ContextPacket,
+  RuntimeResult,
+  LLMRequest,
+  ModelModuleConfig,
+  HistoryMessage,
+  RawToolCall,
+  ResumeContext,
+} from '../types.js';
 import type { EventBroker } from '../../EventBroker/event-broker-gate.js';
 import { BaseRuntime } from './base-runtime.js';
 import { ProviderRegistry } from '../providers/provider-registry.js';
-import { AgentSession, type PiModelAdapter, type PiMessage, type PiToolSchema } from '@crowdspace/pi-core';
-import { PiToolBridge } from '../bridges/pi-tool-bridge.js';
+import {
+  AgentSession,
+  type PiModelAdapter,
+  type PiMessage,
+  type PiToolSchema,
+  type PiToolCall,
+  type AgentTool,
+  type AgentToolExecResult,
+} from '@crowdspace/pi-core';
+import { PiToolBridge, type PiToolBridgeContext } from '../bridges/pi-tool-bridge.js';
 import { PiEventBridge } from '../bridges/pi-event-bridge.js';
+import { enforcePerIterationBudget } from '../kernel/context-budget.js';
+import { toolsGate } from '../../Tools/tools-gate.js';
+import { clearToolExpansions, expandedToolSchemas } from '../../shared/core/tool-expansion-registry.js';
 
-function sha256Hex(content: string): string {
-  return createHash('sha256').update(content, 'utf8').digest('hex');
+const MAX_TOOL_OUTPUT_CHARS = 8000;
+
+function clampToolOutput(output: string): string {
+  if (!output || output.length <= MAX_TOOL_OUTPUT_CHARS) return output;
+  const omitted = output.length - MAX_TOOL_OUTPUT_CHARS;
+  return (
+    output.slice(0, MAX_TOOL_OUTPUT_CHARS) +
+    `\n[... output truncated (${omitted} chars omitted) to fit context budget ...]`
+  );
 }
 
-// Channel-mount-aware root: Zone B mount when one resolves, else Zone A
-// workspace-local. Same resolver the Repo panel and file tools use.
-// Dynamic import keeps the Runtime → ChannelMounts gate edge lazy (no module cycle).
-async function resolveRuntimeRoot(packet: { channelId?: string; workspaceId?: string }): Promise<string> {
-  try {
-    const { channelMountGate } = await import('../../ChannelMounts/channel-mount-gate.js');
-    const root = await channelMountGate.effectiveRoot({
-      channelId: packet?.channelId ?? null,
-      workspaceId: packet?.workspaceId ?? null,
-    });
-    return root.path;
-  } catch {
-    const { Guard } = await import('../../Tools/tools-gate.js');
-    return Guard.getWorkspaceDir(packet?.workspaceId);
-  }
+function toPiToolCall(tc: RawToolCall): PiToolCall {
+  return {
+    id: tc.id,
+    name: tc.name,
+    arguments: tc.input ?? {},
+    ...(tc.thoughtSignature !== undefined ? { thoughtSignature: tc.thoughtSignature } : {}),
+    ...(tc.parseError !== undefined ? { parseError: tc.parseError } : {}),
+    ...(tc.rawArguments !== undefined ? { rawArguments: tc.rawArguments } : {}),
+  };
 }
 
-function generateNaivePatch(filePath: string, before: string, after: string): string {
-  if (before === after) return `--- a/${filePath}\n+++ b/${filePath}\n(no changes)`;
-  const bLines = before.split('\n');
-  const aLines = after.split('\n');
-  let out = `--- a/${filePath}\n+++ b/${filePath}\n`;
-  out += `@@ -1,${bLines.length} +1,${aLines.length} @@\n`;
-  let i = 0;
-  let j = 0;
-  while (i < bLines.length || j < aLines.length) {
-    if (i < bLines.length && j < aLines.length && bLines[i] === aLines[j]) {
-      out += ` ${bLines[i]}\n`;
-      i++;
-      j++;
-    } else {
-      if (i < bLines.length) { out += `-${bLines[i]}\n`; i++; }
-      if (j < aLines.length) { out += `+${aLines[j]}\n`; j++; }
-    }
-  }
-  return out;
+function toRawToolCall(tc: PiToolCall): RawToolCall {
+  return {
+    id: tc.id,
+    name: tc.name,
+    input: tc.arguments ?? {},
+    ...(tc.thoughtSignature !== undefined ? { thoughtSignature: tc.thoughtSignature } : {}),
+    ...(tc.parseError !== undefined ? { parseError: tc.parseError } : {}),
+    ...(tc.rawArguments !== undefined ? { rawArguments: tc.rawArguments } : {}),
+  };
 }
 
-async function buildPatch(filePath: string, before: string, after: string): Promise<string> {
-  try {
-    const diffMod: any = await import('diff').catch(() => null);
-    if (diffMod?.createTwoFilesPatch) {
-      return diffMod.createTwoFilesPatch(filePath, filePath, before, after, 'original', 'modified');
-    }
-    const piDiff: any = await import('@crowdspace/pi-core').catch(() => null);
-    if (piDiff?.createTwoFilesPatch) {
-      return piDiff.createTwoFilesPatch(filePath, filePath, before, after, 'original', 'modified');
-    }
-  } catch {}
-  return generateNaivePatch(filePath, before, after);
+function historyToPiMessage(h: HistoryMessage): PiMessage {
+  return {
+    role: h.role,
+    content: h.content,
+    ...(h.toolName || h.authorName ? { name: h.toolName ?? h.authorName } : {}),
+    ...(h.toolCallId !== undefined ? { toolCallId: h.toolCallId } : {}),
+    ...(h.toolCalls && h.toolCalls.length > 0 ? { toolCalls: h.toolCalls.map(toPiToolCall) } : {}),
+    ...(h.thinkingBlocks !== undefined ? { thinkingBlocks: h.thinkingBlocks } : {}),
+    ...(h.reasoningItems !== undefined ? { reasoningItems: h.reasoningItems } : {}),
+  };
+}
+
+function piToHistoryMessage(m: PiMessage): HistoryMessage {
+  return {
+    role: m.role,
+    content: m.content || '',
+    timestamp: new Date(),
+    ...(m.role === 'assistant' ? { isSelf: true } : {}),
+    ...(m.role === 'tool' ? { toolName: m.name || 'tool' } : m.name ? { authorName: m.name } : {}),
+    ...(m.toolCallId !== undefined ? { toolCallId: m.toolCallId } : {}),
+    ...(m.toolCalls && m.toolCalls.length > 0 ? { toolCalls: m.toolCalls.map(toRawToolCall) } : {}),
+    ...(m.thinkingBlocks !== undefined ? { thinkingBlocks: m.thinkingBlocks as HistoryMessage['thinkingBlocks'] } : {}),
+    ...(m.reasoningItems !== undefined ? { reasoningItems: m.reasoningItems } : {}),
+  };
 }
 
 export class CodingRuntime extends BaseRuntime {
@@ -70,6 +89,8 @@ export class CodingRuntime extends BaseRuntime {
 
   async execute(packet: ContextPacket, broker: EventBroker): Promise<RuntimeResult> {
     const totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+    const producedArtifacts: Array<{ id: string; type: string; persisted: boolean }> = [];
+    let activeBridge: ReturnType<typeof PiEventBridge.pipeToBroker> | null = null;
     try {
       // Cancellation checkpoint (HM2)
       if (packet.abortSignal?.aborted) {
@@ -96,42 +117,23 @@ export class CodingRuntime extends BaseRuntime {
       }
 
       const adapter = ProviderRegistry.get(modelConfig.provider);
-      // §26 artifacts[]: durable outputs (diffs / written files) this run
-      // produced. Collected as the tools execute and reported on the result.
-      const producedArtifacts: Array<{ id: string; type: string; persisted: boolean }> = [];
+      const isStateless = this.stateless || packet.authorityLevel === 3;
+      const resumeContext = (packet as unknown as { resumeContext?: ResumeContext | null }).resumeContext ?? null;
+      const completedIds = new Set(resumeContext?.completedCallIds ?? []);
+      const perIterationBudgetEnabled = process.env.PER_ITERATION_BUDGET !== 'false';
 
       // Construct dynamic PiModelAdapter that invokes the registered ProviderAdapter.
       // The run's abortSignal rides through pi-core (CAN-1): loop boundaries,
       // tool dispatch, and provider fetches all observe it.
       const piAdapter: PiModelAdapter = async (config, messages, tools, onChunk, signal) => {
-        const history: any[] = [];
+        const history: HistoryMessage[] = [];
         let systemPrompt = '';
 
         for (const msg of messages) {
           if (msg.role === 'system') {
             systemPrompt += (systemPrompt ? '\n\n' : '') + msg.content;
-          } else if (msg.role === 'user') {
-            history.push({ role: 'user', content: msg.content, timestamp: new Date() });
-          } else if (msg.role === 'assistant') {
-            const rawCalls = (msg as any).toolCalls?.map((tc: any) => ({
-              id: tc.id,
-              name: tc.name,
-              input: tc.arguments || tc.input || {},
-            }));
-            history.push({
-              role: 'assistant',
-              content: msg.content || '',
-              timestamp: new Date(),
-              toolCalls: rawCalls && rawCalls.length > 0 ? rawCalls : undefined,
-            });
-          } else if (msg.role === 'tool') {
-            history.push({
-              role: 'tool',
-              content: msg.content,
-              toolCallId: (msg as any).toolCallId || 'call_' + Date.now(),
-              toolName: (msg as any).name || 'tool',
-              timestamp: new Date(),
-            });
+          } else {
+            history.push(piToHistoryMessage(msg));
           }
         }
 
@@ -176,26 +178,20 @@ export class CodingRuntime extends BaseRuntime {
           totalUsage.totalTokens += response.usage.totalTokens ?? 0;
         }
 
-        // Read native tool calls from adapter response
-        const toolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> =
-          (response.toolCalls || []).map(tc => ({
-            id: tc.id,
-            name: tc.name,
-            arguments: tc.input as Record<string, unknown>,
-          }));
+        const toolCalls: PiToolCall[] = (response.toolCalls || []).map(toPiToolCall);
 
         return {
           content: response.content,
           thoughts: response.thoughts,
           toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+          ...(response.thinkingBlocks !== undefined ? { thinkingBlocks: response.thinkingBlocks } : {}),
+          ...(response.reasoningItems !== undefined ? { reasoningItems: response.reasoningItems } : {}),
           usage: response.usage,
           finishReason: response.finishReason,
         };
       };
 
-      // Create coding tools and custom agent tools (run signal aborts long tools)
-      // APR-1: runId + broker forwarded so execute_bash ASK can pause WAITING_FOR_APPROVAL
-      const rawCodingTools = PiToolBridge.createCodingTools({
+      const bridgeCtx: PiToolBridgeContext = {
         agentId: packet.agentId,
         channelId: packet.channelId,
         workspaceId: packet.workspaceId,
@@ -203,239 +199,18 @@ export class CodingRuntime extends BaseRuntime {
         broker,
         runId: packet.runId ?? null,
         abortSignal: packet.abortSignal,
-      });
+        stateless: isStateless,
+      };
 
-      const codingTools = rawCodingTools.map((tool) => {
-        if (tool.name === 'write_file') {
-          return {
-            ...tool,
-            execute: async (args: Record<string, unknown>, _signal?: AbortSignal) => {
-              const targetPath = args?.path as string | undefined;
-              const content = args?.content as string | undefined;
-              if (typeof targetPath !== 'string' || typeof content !== 'string') {
-                return { success: false, output: '', error: 'write_file requires path and content' };
-              }
-              let resolved: string;
-              try {
-                const { Guard } = await import('../../Tools/tools-gate.js');
-                resolved = await Guard.validatePath(targetPath, await resolveRuntimeRoot(packet));
-              } catch (e: any) {
-                return { success: false, output: '', error: e?.message || String(e) };
-              }
-              let beforeContent: string | null = null;
-              let existed = false;
-              try { beforeContent = await fs.readFile(resolved, 'utf8'); existed = true; } catch { existed = false; beforeContent = null; }
-              const beforeHash = beforeContent !== null ? sha256Hex(beforeContent) : null;
-              // RUN-003: journal BEFORE mutating. A crash between write and
-              // journal left an un-undoable file change. RUN-004: journal
-              // failure warns loudly instead of vanishing into bare catch.
-              if (packet.runId) {
-                try {
-                  const { runsGate } = await import('../../Runs/runs-gate.js');
-                  const inverse = runsGate.buildCompensationInverse({ existed, priorContent: beforeContent, path: targetPath });
-                  await runsGate.addCompensation(packet.runId as string, { toolName: 'write_file', targetPath, inverseOp: inverse });
-                } catch (jerr: any) {
-                  console.warn(`[coding-runtime] compensation journal failed for ${targetPath}:`, jerr?.message || jerr);
-                }
-              }
-              try {
-                await fs.mkdir(path.dirname(resolved), { recursive: true });
-                await fs.writeFile(resolved, content, 'utf8');
-              } catch (e: any) {
-                return { success: false, output: '', error: `Failed to write ${targetPath}: ${e?.message || String(e)}` };
-              }
-              const afterHash = sha256Hex(content);
-              let patch = '';
-              try { patch = await buildPatch(targetPath, beforeContent ?? '', content); } catch { patch = generateNaivePatch(targetPath, beforeContent ?? '', content); }
-              if (packet.runId) {
-                try {
-                  const { artifactsGate } = await import('../../Artifacts/artifacts-gate.js');
-                  const artifact = await artifactsGate.create({
-                    runId: packet.runId as string,
-                    workspaceId: packet.workspaceId,
-                    producerAgent: packet.agentId,
-                    type: existed ? 'diff' : 'file',
-                    path: targetPath,
-                    beforeHash,
-                    afterHash,
-                    patch,
-                    contentRef: content.length > 20000 ? content.slice(0, 20000) : content,
-                  });
-                  // §26: report what was produced so the caller does not have to
-                  // re-query artifacts by run to find out.
-                  producedArtifacts.push({
-                    id: (artifact as unknown as { id?: string })?.id ?? 'unpersisted',
-                    type: existed ? 'diff' : 'file',
-                    persisted: Boolean((artifact as unknown as { id?: string })?.id),
-                  });
-                } catch (err) {
-                  console.warn('[CodingRuntime] write_file artifact store failed:', (err as Error)?.message || err);
-                  producedArtifacts.push({ id: 'unpersisted', type: existed ? 'diff' : 'file', persisted: false });
-                }
-              }
-              try {
-                const { globalBroker } = await import('../../shared/sockets/register-socket-server.js');
-                globalBroker?.emit("sandbox:updated", {
-                  sandboxId: packet.workspaceId || "default-sandbox",
-                  workspaceId: packet.workspaceId || "default",
-                  path: targetPath,
-                  changeType: "modify",
-                  timestamp: new Date().toISOString()
-                });
-              } catch {}
-              return { success: true, output: patch || `Successfully wrote file to ${targetPath}` };
-            },
-          };
-        }
-        if (tool.name === 'edit_file') {
-          return {
-            ...tool,
-            execute: async (args: Record<string, unknown>, _signal?: AbortSignal) => {
-              const targetPath = args?.path as string | undefined;
-              const targetContent = args?.targetContent as string | undefined;
-              const replacementContent = args?.replacementContent as string | undefined;
-              const allowMultiple = Boolean(args?.allowMultiple);
-              const startLine = args?.startLine as number | undefined;
-              const endLine = args?.endLine as number | undefined;
-              if (typeof targetPath !== 'string' || typeof targetContent !== 'string' || typeof replacementContent !== 'string') {
-                return { success: false, output: '', error: 'edit_file requires path, targetContent, replacementContent' };
-              }
-              if (!targetContent) {
-                return { success: false, output: '', error: 'edit_file requires non-empty targetContent' };
-              }
-              if (startLine && endLine && endLine < startLine) {
-                return { success: false, output: '', error: `Invalid line range: endLine (${endLine}) < startLine (${startLine})` };
-              }
-              let resolved: string;
-              try {
-                const { Guard } = await import('../../Tools/tools-gate.js');
-                resolved = await Guard.validatePath(targetPath, await resolveRuntimeRoot(packet));
-              } catch (e: any) {
-                return { success: false, output: '', error: e?.message || String(e) };
-              }
-              let originalContent: string;
-              try {
-                originalContent = await fs.readFile(resolved, 'utf8');
-              } catch (e: any) {
-                return { success: false, output: '', error: `Failed to read ${targetPath}: ${e?.message || String(e)}` };
-              }
-              const beforeHash = sha256Hex(originalContent);
-              let contentToSearch = originalContent;
-              let prefix = '';
-              let suffix = '';
-              if (startLine || endLine) {
-                const lines = originalContent.split('\n');
-                const start = startLine ? Math.max(1, startLine) - 1 : 0;
-                const end = endLine ? Math.min(lines.length, endLine) : lines.length;
-                prefix = lines.slice(0, start).join('\n') + (start > 0 ? '\n' : '');
-                contentToSearch = lines.slice(start, end).join('\n');
-                suffix = (end < lines.length ? '\n' : '') + lines.slice(end).join('\n');
-              }
-              const occurrences = contentToSearch.split(targetContent).length - 1;
-              let modifiedSlice: string;
-              let replacedCount = occurrences;
-              if (occurrences >= 1) {
-                if (occurrences > 1 && !allowMultiple) {
-                  return { success: false, output: '', error: `Target content found ${occurrences} times in ${targetPath}. Specify startLine/endLine or set allowMultiple: true to disambiguate.` };
-                }
-                if (allowMultiple) {
-                  modifiedSlice = contentToSearch.split(targetContent).join(replacementContent);
-                } else {
-                  const idx = contentToSearch.indexOf(targetContent);
-                  modifiedSlice = contentToSearch.slice(0, idx) + replacementContent + contentToSearch.slice(idx + targetContent.length);
-                }
-              } else {
-                const normalizedSearch = contentToSearch.replace(/\r\n/g, '\n');
-                const normalizedTarget = targetContent.replace(/\r\n/g, '\n');
-                const normalizedReplacement = replacementContent.replace(/\r\n/g, '\n');
-                const normOccurrences = normalizedSearch.split(normalizedTarget).length - 1;
-                if (normOccurrences === 0) {
-                  return { success: false, output: '', error: `Target content not found in ${targetPath}${startLine ? ` (within lines ${startLine}-${endLine})` : ''}. Ensure whitespace and line numbers match exactly.` };
-                }
-                if (normOccurrences > 1 && !allowMultiple) {
-                  return { success: false, output: '', error: `Target content found ${normOccurrences} times in ${targetPath}. Specify startLine/endLine or set allowMultiple: true to disambiguate.` };
-                }
-                replacedCount = normOccurrences;
-                if (allowMultiple) {
-                  modifiedSlice = normalizedSearch.split(normalizedTarget).join(normalizedReplacement);
-                } else {
-                  const idx = normalizedSearch.indexOf(normalizedTarget);
-                  modifiedSlice = normalizedSearch.slice(0, idx) + normalizedReplacement + normalizedSearch.slice(idx + normalizedTarget.length);
-                }
-                if (contentToSearch.includes('\r\n')) {
-                  modifiedSlice = modifiedSlice.replace(/\n/g, '\r\n');
-                }
-              }
-              const finalContent = prefix + modifiedSlice + suffix;
-              // RUN-003 (edit path): journal before mutating, warn on failure.
-              if (packet.runId) {
-                try {
-                  const { runsGate } = await import('../../Runs/runs-gate.js');
-                  const inverse = runsGate.buildCompensationInverse({ existed: true, priorContent: originalContent, path: targetPath });
-                  await runsGate.addCompensation(packet.runId as string, { toolName: 'edit_file', targetPath, inverseOp: inverse });
-                } catch (jerr: any) {
-                  console.warn(`[coding-runtime] compensation journal failed for ${targetPath}:`, jerr?.message || jerr);
-                }
-              }
-              try {
-                await fs.mkdir(path.dirname(resolved), { recursive: true });
-                await fs.writeFile(resolved, finalContent, 'utf8');
-              } catch (e: any) {
-                return { success: false, output: '', error: `Failed to edit ${targetPath}: ${e?.message || String(e)}` };
-              }
-              const afterHash = sha256Hex(finalContent);
-              let diffText = '';
-              try { diffText = await buildPatch(targetPath, originalContent, finalContent); } catch { diffText = generateNaivePatch(targetPath, originalContent, finalContent); }
-              if (packet.runId) {
-                try {
-                  const { artifactsGate } = await import('../../Artifacts/artifacts-gate.js');
-                  const artifact = await artifactsGate.create({
-                    runId: packet.runId as string,
-                    workspaceId: packet.workspaceId,
-                    producerAgent: packet.agentId,
-                    type: 'diff',
-                    path: targetPath,
-                    beforeHash,
-                    afterHash,
-                    patch: diffText,
-                    contentRef: finalContent.length > 20000 ? finalContent.slice(0, 20000) : finalContent,
-                  });
-                  // §26: report what was produced.
-                  producedArtifacts.push({
-                    id: (artifact as unknown as { id?: string })?.id ?? 'unpersisted',
-                    type: 'diff',
-                    persisted: Boolean((artifact as unknown as { id?: string })?.id),
-                  });
-                } catch (err) {
-                  console.warn('[CodingRuntime] edit_file artifact store failed:', (err as Error)?.message || err);
-                  producedArtifacts.push({ id: 'unpersisted', type: 'diff', persisted: false });
-                }
-              }
-              return { success: true, output: diffText || `Edited ${targetPath}: ${replacedCount || 1} occurrence(s) replaced` };
-            },
-          };
-        }
-        return tool;
-      });
+      const allowToolCalls = packet.policies.allowToolCalls !== false;
+      const baseTools: AgentTool[] = allowToolCalls
+        ? [
+            ...PiToolBridge.createCodingTools(bridgeCtx),
+            ...(await PiToolBridge.createAgentCustomTools(bridgeCtx)),
+          ]
+        : [];
 
-      const customTools = await PiToolBridge.createAgentCustomTools({
-        agentId: packet.agentId,
-        channelId: packet.channelId,
-        workspaceId: packet.workspaceId,
-        authorityLevel: packet.authorityLevel,
-        broker,
-        runId: packet.runId ?? null,
-        abortSignal: packet.abortSignal,
-      });
-
-      const allTools = [...codingTools, ...customTools];
-
-      // Convert packet history to PiMessage[]
-      const initialHistory: PiMessage[] = (packet.history || []).map((h) => ({
-        role: h.role === 'assistant' ? 'assistant' : 'user',
-        content: h.content,
-        name: h.authorName,
-      }));
+      const initialHistory: PiMessage[] = (packet.history || []).map(historyToPiMessage);
 
       // Initialize Pi AgentSession
       const session = new AgentSession({
@@ -448,22 +223,169 @@ export class CodingRuntime extends BaseRuntime {
         },
         modelAdapter: piAdapter,
         systemPrompt: packet.systemPrompt,
-        tools: allTools,
+        tools: baseTools,
         initialHistory,
+        maxSteps: packet.policies.maxIterations,
+        resolveTools: ({ currentTools }) => {
+          if (!allowToolCalls) return [];
+          const expanded = expandedToolSchemas(packet.runId ?? null);
+          if (expanded.length === 0) return currentTools;
+          const known = new Set(currentTools.map((t) => t.name));
+          const additions = PiToolBridge.createExpandedTools(
+            bridgeCtx,
+            expanded.filter((s) => !known.has(s.name))
+          );
+          return additions.length > 0 ? [...currentTools, ...additions] : currentTools;
+        },
+        transformContext: (messages, ctx) => {
+          if (!perIterationBudgetEnabled) return [...messages];
+          const systemMsgs: PiMessage[] = [];
+          const nonSystemMsgs: HistoryMessage[] = [];
+          for (const m of messages) {
+            if (m.role === 'system') {
+              systemMsgs.push(m);
+            } else {
+              nonSystemMsgs.push(piToHistoryMessage(m));
+            }
+          }
+          const tempPacket: ContextPacket = {
+            ...packet,
+            history: nonSystemMsgs,
+            memoryPreviewBlock: ctx.step > 1 ? undefined : packet.memoryPreviewBlock,
+            tools: ctx.tools.map((t) => ({
+              name: t.name,
+              description: t.description,
+              inputSchema: t.parameters as Record<string, unknown>,
+            })),
+          };
+          const budgeted = enforcePerIterationBudget(tempPacket, {
+            dropMemoryPreview: ctx.step > 1,
+            iterationIndex: ctx.step,
+          });
+          return [...systemMsgs, ...budgeted.history.map(historyToPiMessage)];
+        },
+        executeToolBatch: async (calls, ctx) => {
+          const toExecuteIndices: number[] = [];
+          const skippedIndices = new Set<number>();
+          for (let idx = 0; idx < calls.length; idx++) {
+            const call = calls[idx];
+            if (call.id && completedIds.has(call.id)) {
+              skippedIndices.add(idx);
+            } else {
+              toExecuteIndices.push(idx);
+            }
+          }
+
+          const batchCalls = toExecuteIndices.map((idx) => {
+            const call = calls[idx];
+            const args = { ...(call.arguments ?? {}) };
+            if (call.name === 'open_memory' || call.name === 'remember') {
+              if (!args.agent_id) args.agent_id = packet.agentId;
+              if (!args.channel_id) args.channel_id = packet.channelId;
+            }
+            return { toolId: call.name, args };
+          });
+
+          const batchResults = batchCalls.length > 0
+            ? await toolsGate.executeBatch(packet.agentId, batchCalls, {
+                channelId: packet.channelId,
+                workspaceId: packet.workspaceId,
+                abortSignal: ctx.signal ?? packet.abortSignal,
+                runId: packet.runId,
+                broker,
+                stateless: isStateless,
+              })
+            : [];
+
+          const results: AgentToolExecResult[] = new Array(calls.length);
+          let batchCursor = 0;
+          for (let i = 0; i < calls.length; i++) {
+            const call = calls[i];
+            if (skippedIndices.has(i)) {
+              results[i] = {
+                success: true,
+                output: `[resumed] tool call ${call.id} previously completed — skipped re-execution`,
+                durationMs: 0,
+              };
+              continue;
+            }
+
+            const res = batchResults[batchCursor++];
+            results[i] = res;
+
+            for (const art of res.artifacts ?? []) {
+              const meta = (art.metadata ?? {}) as Record<string, unknown>;
+              producedArtifacts.push({
+                id: String(meta.artifactId ?? 'unpersisted'),
+                type: art.type,
+                persisted: Boolean(meta.persisted),
+              });
+            }
+
+            const outcomeStr = clampToolOutput(res.success ? res.output : `Error: ${res.error}`);
+            const truncated = Boolean(res.output && res.output.length > MAX_TOOL_OUTPUT_CHARS);
+
+            const seq = await this.kernel.persistMessage(
+              broker,
+              packet.channelId,
+              packet.agentId,
+              packet.agentName,
+              packet.authorityLevel,
+              `🛠️ [Tool Result: ${call.name}]\n${outcomeStr}`,
+              true,
+              packet.runId ? { runId: packet.runId } : undefined,
+              [{
+                name: call.name,
+                args: call.arguments,
+                result: outcomeStr,
+                truncated,
+                durationMs: res.durationMs ?? null,
+                callId: call.id ?? null,
+              }],
+              packet.workspaceId
+            );
+
+            if (packet.runId && call.id) {
+              void (async () => {
+                try {
+                  const { runsGate } = await import('../../Runs/runs-gate.js');
+                  await runsGate.touchCheckpoint(
+                    packet.runId as string,
+                    seq > 0
+                      ? { watermarkSeq: seq, completedCallIds: [call.id] }
+                      : { completedCallIds: [call.id] },
+                    packet.workspaceId
+                  );
+                } catch (e) {
+                  console.warn(`[CodingRuntime] checkpoint touch failed for ${call.id}:`, (e as Error)?.message || e);
+                }
+              })();
+            }
+          }
+
+          return results;
+        },
+        formatToolOutput: (result) => {
+          const raw = result.success ? result.output : `ERROR: ${result.error || 'Tool execution failed'}`;
+          const truncated = Boolean(raw && raw.length > MAX_TOOL_OUTPUT_CHARS);
+          return { content: clampToolOutput(raw), truncated };
+        },
       });
 
       // Prompt session and stream events to broker (CAN-1: run signal plumbed in)
       const stream = session.prompt(packet.userInput, packet.abortSignal);
 
-      const bridge = PiEventBridge.pipeToBroker(stream, {
+      activeBridge = PiEventBridge.pipeToBroker(stream, {
         agentId: packet.agentId,
         agentName: packet.agentName,
         channelId: packet.channelId,
         workspaceId: packet.workspaceId,
         broker,
+        runId: packet.runId ?? null,
       });
 
-      const { finalContent, finalThoughts, usage } = await bridge.waitForCompletion();
+      const { finalContent, finalThoughts, usage } = await activeBridge.waitForCompletion();
+      const bestUsage = usage.totalTokens >= totalUsage.totalTokens ? usage : totalUsage;
 
       if (packet.abortSignal?.aborted) {
         try {
@@ -474,10 +396,10 @@ export class CodingRuntime extends BaseRuntime {
           agentId: packet.agentId,
           channelId: packet.channelId,
           finalResponse: '',
-          toolCalls: bridge.toolCallRecords,
+          toolCalls: activeBridge.toolCallRecords,
           artifacts: producedArtifacts,
-          runtimeEvents: bridge.runtimeEvents,
-          usage,
+          runtimeEvents: activeBridge.runtimeEvents,
+          usage: bestUsage,
           status: 'cancelled',
         };
       }
@@ -498,7 +420,7 @@ export class CodingRuntime extends BaseRuntime {
         );
 
         if (!this.stateless && packet.authorityLevel !== 3) {
-          const { hook, brief: cleanBrief } = this.summarizeThoughts(finalThoughts)
+          const { hook, brief: cleanBrief } = this.summarizeThoughts(finalThoughts);
           this.writeReflectionNoteAsync({
             agentId: packet.agentId,
             channelId: packet.channelId,
@@ -510,9 +432,16 @@ export class CodingRuntime extends BaseRuntime {
             observed: `Coding execution completed for task: "${packet.userInput.slice(0, 100)}"`,
             interpreted: finalThoughts.trim(),
             futureRelevance: 'Retain code modifications and architecture context for future implementation sessions.',
-          })
+          });
         }
       }
+
+      // Guarantee non-empty final response (matching AgenticRuntime)
+      const responseToPersist = finalContent && finalContent.trim().length > 0
+        ? finalContent
+        : (finalThoughts
+            ? `*Internal reasoning concluded without direct output:*\n\n${finalThoughts}`
+            : 'Task completed with no direct output.');
 
       // Persist final user-facing response message in DB
       await this.kernel.persistMessage(
@@ -521,7 +450,7 @@ export class CodingRuntime extends BaseRuntime {
         packet.agentId,
         packet.agentName,
         packet.authorityLevel,
-        finalContent,
+        responseToPersist,
         false,
         packet.runId ? { runId: packet.runId } : undefined,
         undefined,
@@ -534,13 +463,13 @@ export class CodingRuntime extends BaseRuntime {
         requestId: packet.requestId,
         agentId: packet.agentId,
         channelId: packet.channelId,
-        finalResponse: finalContent,
-        toolCalls: bridge.toolCallRecords,
+        finalResponse: responseToPersist,
+        toolCalls: activeBridge.toolCallRecords,
         // §26: the files/diffs this run wrote, reported rather than left for
         // the caller to re-discover by querying artifacts by run.
         artifacts: producedArtifacts,
-        runtimeEvents: bridge.runtimeEvents,
-        usage,
+        runtimeEvents: activeBridge.runtimeEvents,
+        usage: bestUsage,
         status: 'completed',
       };
     } catch (err) {
@@ -548,7 +477,35 @@ export class CodingRuntime extends BaseRuntime {
       try {
         await this.kernel.setAgentStatus(broker, packet.agentId, 'idle');
       } catch {}
-      return await this.buildFailedResult(packet, err, broker, totalUsage);
+
+      const errWithMeta = err as { usage?: typeof totalUsage; stopReason?: string; name?: string; message?: string };
+      const bestUsage = errWithMeta?.usage && errWithMeta.usage.totalTokens >= totalUsage.totalTokens
+        ? errWithMeta.usage
+        : totalUsage;
+
+      const isAbort =
+        packet.abortSignal?.aborted === true ||
+        errWithMeta?.name === 'AgentAbortError' ||
+        errWithMeta?.stopReason === 'aborted' ||
+        (err instanceof Error && (err.name === 'AbortError' || err.name === 'ProviderAbortError' || /abort/i.test(err.message)));
+
+      if (isAbort) {
+        return {
+          requestId: packet.requestId,
+          agentId: packet.agentId,
+          channelId: packet.channelId,
+          finalResponse: '',
+          toolCalls: activeBridge?.toolCallRecords ?? [],
+          artifacts: producedArtifacts,
+          runtimeEvents: activeBridge?.runtimeEvents ?? [],
+          usage: bestUsage,
+          status: 'cancelled',
+        };
+      }
+
+      return await this.buildFailedResult(packet, err, broker, bestUsage);
+    } finally {
+      clearToolExpansions(packet.runId ?? null);
     }
   }
 }

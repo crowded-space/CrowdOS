@@ -7,6 +7,7 @@ import { globalBroker } from "../shared/sockets/register-socket-server.js";
 import { getDb } from "../shared/config/database.js";
 import { registerBrowserTools } from "./browser-tools.js";
 import { registerInstructionTools } from "./instruction-tools.js";
+import { assertNotAborted, editFileHandler, writeFileHandler } from "./fs-write-tools.js";
 import type { ToolDefinition, ToolResult, ToolExecutionContext } from "./tool-types.js";
 
 // TOOL-1 · Honest tools — flag-gated rollback: when disabled the tools are
@@ -146,17 +147,6 @@ function hasMultipleStatements(sql: string): boolean {
 import { resolveToolRoot } from "./tool-root.js";
 export { resolveToolRoot };
 
-/**
- * TOLS-02: FS mutation handlers must refuse once the executor's combined
- * caller/timeout signal has fired — the race may already have reported
- * failure, and a late mutation would still land on disk.
- */
-function assertNotAborted(ctx: ToolExecutionContext | undefined, toolId: string): void {
-  if (ctx?.abortSignal?.aborted) {
-    throw new Error(`Tool "${toolId}" aborted — refusing filesystem mutation after the executor race settled.`);
-  }
-}
-
 export class ToolRegistry {
   private tools: Map<string, ToolDefinition> = new Map();
 
@@ -260,48 +250,10 @@ export class ToolRegistry {
       },
       dangerLevel: "moderate",
       authLevelRequired: 3,
-      handler: async (args, ctx) => {
-        try {
-          const resolved = await Guard.validatePath(args.path, await resolveToolRoot(ctx));
-          // TOLS-02: FS mutations are abort-aware. The executor's Promise.race
-          // can settle timeout/abort while the handler is still mid-write, so a
-          // post-race call must refuse and in-flight ops must observe the signal.
-          assertNotAborted(ctx, "write_file");
-          if (ctx?.runId) {
-            try {
-              const { runsGate } = await import("../Runs/runs-gate.js");
-              let existed = false;
-              let prior: string | null = null;
-              try { prior = await fs.readFile(resolved, "utf8"); existed = true; } catch { existed = false; }
-              const inverse = runsGate.buildCompensationInverse({ existed, priorContent: prior, path: args.path });
-              await runsGate.addCompensation(ctx.runId as string, { toolName: "write_file", targetPath: args.path, inverseOp: inverse });
-            } catch (jerr: any) {
-              // RUN-004: journaling is best-effort but must never fail silently —
-              // a swallowed insert failure means undo is silently unavailable.
-              console.warn(`[tools] compensation journal failed for ${args.path}:`, jerr?.message || jerr);
-            }
-          }
-          await fs.mkdir(path.dirname(resolved), { recursive: true });
-          // TOLS-02: pass the combined caller/timeout signal into the write so an
-          // abort that lands mid-write rejects the op instead of landing late.
-          await fs.writeFile(resolved, args.content, { encoding: "utf8", signal: ctx?.abortSignal });
-          
-          globalBroker?.emit("sandbox:updated", {
-            sandboxId: ctx?.workspaceId || "default-sandbox",
-            workspaceId: ctx?.workspaceId || "default",
-            path: args.path,
-            changeType: "modify",
-            timestamp: new Date().toISOString()
-          });
-
-          return { success: true, output: `Successfully wrote file to ${args.path}` };
-        } catch (err: any) {
-          return { success: false, output: "", error: err.message || String(err) };
-        }
-      }
+      handler: writeFileHandler
     });
 
-    // 2b. Filesystem: edit_file — precision search-and-replace (coding-runtime patches richer impl).
+    // 2b. Filesystem: edit_file — unified precision search-and-replace.
     this.register({
       id: "edit_file",
       name: "edit_file",
@@ -314,47 +266,16 @@ export class ToolRegistry {
         properties: {
           path: { type: "string", description: "Target file path relative to workspace" },
           targetContent: { type: "string", description: "Exact string to replace" },
-          replacementContent: { type: "string", description: "Replacement content" }
+          replacementContent: { type: "string", description: "Replacement content" },
+          allowMultiple: { type: "boolean", description: "Replace all occurrences if true" },
+          startLine: { type: "number", description: "Optional 1-based start line to scope the search" },
+          endLine: { type: "number", description: "Optional 1-based end line to scope the search" }
         },
         required: ["path", "targetContent", "replacementContent"]
       },
       dangerLevel: "moderate",
       authLevelRequired: 3,
-      handler: async (args, ctx) => {
-        try {
-          const resolved = await Guard.validatePath(args.path, await resolveToolRoot(ctx));
-          // TOLS-02: same abort contract as write_file.
-          assertNotAborted(ctx, "edit_file");
-          const original = await fs.readFile(resolved, "utf8");
-          if (ctx?.runId) {
-            try {
-              const { runsGate } = await import("../Runs/runs-gate.js");
-              const inverse = runsGate.buildCompensationInverse({ existed: true, priorContent: original, path: args.path });
-              await runsGate.addCompensation(ctx.runId as string, { toolName: "edit_file", targetPath: args.path, inverseOp: inverse });
-            } catch (jerr: any) {
-              // RUN-004: same observability contract as write_file.
-              console.warn(`[tools] compensation journal failed for ${args.path}:`, jerr?.message || jerr);
-            }
-          }
-          if (!original.includes(String(args.targetContent))) {
-            return { success: false, output: "", error: `Target content not found in ${args.path}` };
-          }
-          // Function replacement-string semantics: `$&`/`$1` in the replacement
-          // must stay literal, else a target containing `$&` corrupts the edit.
-          const updated = original.replace(String(args.targetContent), () => String(args.replacementContent));
-          await fs.writeFile(resolved, updated, { encoding: "utf8", signal: ctx?.abortSignal });
-          globalBroker?.emit("sandbox:updated", {
-            sandboxId: ctx?.workspaceId || "default-sandbox",
-            workspaceId: ctx?.workspaceId || "default",
-            path: args.path,
-            changeType: "modify",
-            timestamp: new Date().toISOString(),
-          });
-          return { success: true, output: `Edited ${args.path}` };
-        } catch (err: any) {
-          return { success: false, output: "", error: err.message || String(err) };
-        }
-      }
+      handler: editFileHandler
     });
 
     // 3. Filesystem: list_directory
@@ -1265,7 +1186,7 @@ export class ToolRegistry {
           // capability descriptor names would become unreachable once the packet
           // defers non-reflex tools — the deferral would hide it with no way back.
           if (!capabilityId && toolId) {
-            if (ctx?.stateless === true && (toolId === "remember" || toolId === "discard_memory_from_context")) {
+            if ((ctx?.stateless === true || ctx?.authorityLevel === 3) && (toolId === "remember" || toolId === "discard_memory_from_context")) {
               return { success: false, output: "", error: `Stateless worker: tool "${toolId}" is not available.` };
             }
             const t = toolRegistry.get(toolId);

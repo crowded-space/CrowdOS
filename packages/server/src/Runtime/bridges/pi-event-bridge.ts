@@ -9,6 +9,7 @@ export interface PiEventBridgeContext {
   channelId: string;
   workspaceId: string;
   broker: EventBroker;
+  runId?: string | null;
 }
 
 export class PiEventBridge {
@@ -87,14 +88,16 @@ export class PiEventBridge {
 
         case 'tool_call_start':
           if (event.toolCall) {
+            flushStreamCoalescers();
             inputByCallId.set(event.toolCall.id, event.toolCall.arguments);
             broker.emit('tool:start', {
               callId: event.toolCall.id,
               agentId,
               channelId,
               toolName: event.toolCall.name,
+              runId: ctx.runId ?? null,
               input: event.toolCall.arguments,
-            });
+            }, { channelId });
             runtimeEvents.push({
               type: 'tool:start',
               payload: {
@@ -110,11 +113,12 @@ export class PiEventBridge {
 
         case 'tool_call_end':
           if (event.toolResult) {
+            const callArgs = (inputByCallId.get(event.toolResult.id as string) ?? {}) as Record<string, unknown>;
             const structuredToolCall = {
               name: event.toolResult.name,
-              args: {},
+              args: callArgs,
               result: event.toolResult.output || event.toolResult.error || '',
-              truncated: false,
+              truncated: Boolean(event.toolResult.truncated),
               durationMs: event.toolResult.durationMs ?? null,
               callId: event.toolResult.id ?? null,
             };
@@ -124,12 +128,13 @@ export class PiEventBridge {
               agentId,
               channelId,
               toolName: event.toolResult.name,
+              runId: ctx.runId ?? null,
               output: event.toolResult.success ? event.toolResult.output : undefined,
               error: event.toolResult.error,
               success: event.toolResult.success,
               durationMs: event.toolResult.durationMs,
               structuredToolCall,
-            });
+            }, { channelId });
 
             runtimeEvents.push({
               type: 'tool:complete',
@@ -146,11 +151,17 @@ export class PiEventBridge {
 
             toolCallRecords.push({
               toolName: event.toolResult.name,
-              input: (inputByCallId.get(event.toolResult.id as string) ?? {}) as Record<string, unknown>,
+              input: callArgs,
               output: event.toolResult.output || event.toolResult.error || '',
               success: event.toolResult.success,
               durationMs: event.toolResult.durationMs,
             });
+          }
+          break;
+
+        case 'turn_end':
+          if (event.usage) {
+            totalUsage = event.usage;
           }
           break;
 
@@ -166,10 +177,23 @@ export class PiEventBridge {
           });
           break;
 
-        case 'error':
+        case 'error': {
           flushStreamCoalescers();
-          rejectCompletion(new Error(event.error || 'Unknown Pi execution error'));
+          if (event.usage) {
+            totalUsage = event.usage;
+          }
+          const err = new Error(event.error || 'Unknown Pi execution error') as Error & {
+            usage?: typeof totalUsage;
+            stopReason?: typeof event.stopReason;
+          };
+          if (event.stopReason === 'aborted') {
+            err.name = 'AgentAbortError';
+          }
+          err.usage = totalUsage;
+          err.stopReason = event.stopReason;
+          rejectCompletion(err);
           break;
+        }
       }
     });
 

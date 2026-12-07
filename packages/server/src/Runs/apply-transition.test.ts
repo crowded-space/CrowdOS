@@ -129,22 +129,29 @@ describe("applyTransition CAS retry", () => {
     expect(result!.row.errorCode).toBeNull();
   });
 
-  // RUN-003: journal BEFORE mutate. Both coding-runtime handlers must call
+  // RUN-003: journal BEFORE mutate. Both unified FS write handlers must call
   // runsGate.addCompensation before fs.writeFile so a crash between the two
   // leaves a journal row (undo possible), never an un-undoable file change.
-  it("coding-runtime journals compensation before fs.writeFile in both handlers (RUN-003)", () => {
+  it("fs-write-tools journals compensation before fs.writeFile in both handlers (RUN-003)", () => {
     const src = readFileSync(
-      fileURLToPath(new URL("../Runtime/runtimes/coding-runtime.ts", import.meta.url)),
+      fileURLToPath(new URL("../Tools/fs-write-tools.ts", import.meta.url)),
       "utf8"
     );
-    for (const [journal, write] of [
-      ["toolName: 'write_file'", "await fs.writeFile(resolved, content, 'utf8')"],
-      ["toolName: 'edit_file'", "await fs.writeFile(resolved, finalContent, 'utf8')"],
+    const journalHelperIdx = src.indexOf("async function journalCompensation(");
+    const addCompIdx = src.indexOf("await runsGate.addCompensation(ctx.runId", journalHelperIdx);
+    expect(journalHelperIdx).toBeGreaterThan(-1);
+    expect(addCompIdx).toBeGreaterThan(journalHelperIdx);
+
+    for (const [handlerName, toolName] of [
+      ["export async function writeFileHandler", '"write_file"'],
+      ["export async function editFileHandler", '"edit_file"'],
     ]) {
-      const journalIdx = src.indexOf(`addCompensation(packet.runId as string, { ${journal}`);
-      const writeIdx = src.indexOf(write);
-      expect(journalIdx).toBeGreaterThan(-1);
-      expect(writeIdx).toBeGreaterThan(-1);
+      const fnStart = src.indexOf(handlerName);
+      expect(fnStart).toBeGreaterThan(-1);
+      const journalIdx = src.indexOf(`await journalCompensation(ctx, ${toolName}`, fnStart);
+      const writeIdx = src.indexOf("await fs.writeFile(", fnStart);
+      expect(journalIdx).toBeGreaterThan(fnStart);
+      expect(writeIdx).toBeGreaterThan(fnStart);
       expect(journalIdx).toBeLessThan(writeIdx);
     }
     // The old ordering (write, then bare-catch journal) is gone: no bare

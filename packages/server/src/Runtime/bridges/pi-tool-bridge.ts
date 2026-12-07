@@ -13,12 +13,41 @@ export interface PiToolBridgeContext {
   runId?: string | null;
   /** Run cancellation signal (CAN-1): forwarded to ToolExecutor so long tools abort with the run. */
   abortSignal?: AbortSignal;
+  /** §31/§5.4: true when running inside a stateless / L3 worker. */
+  stateless?: boolean;
 }
 
 export class PiToolBridge {
-  static createCodingTools(ctx: PiToolBridgeContext): AgentTool[] {
-    const { agentId, channelId, workspaceId, runId, broker } = ctx;
+  private static async executeViaGate(
+    ctx: PiToolBridgeContext,
+    toolName: string,
+    rawArgs: Record<string, unknown> | undefined
+  ) {
+    const args = { ...(rawArgs ?? {}) };
+    if (toolName === 'open_memory' || toolName === 'remember') {
+      if (!args.agent_id) args.agent_id = ctx.agentId;
+      if (!args.channel_id) args.channel_id = ctx.channelId;
+    }
 
+    const res = await toolsGate.execute(ctx.agentId, toolName, args, {
+      channelId: ctx.channelId,
+      workspaceId: ctx.workspaceId,
+      abortSignal: ctx.abortSignal,
+      runId: ctx.runId ?? undefined,
+      broker: ctx.broker,
+      stateless: ctx.stateless,
+    } as unknown as Record<string, unknown>);
+
+    return {
+      success: res.success,
+      output: res.output,
+      error: res.error,
+      durationMs: res.durationMs,
+      artifacts: res.artifacts,
+    };
+  }
+
+  static createCodingTools(ctx: PiToolBridgeContext): AgentTool[] {
     // All coding tools route through ToolExecutor (via toolsGate): workspace-rooted
     // path sandbox, Guard command policy, agent skill whitelist + authority level,
     // executor timeout with abort-driven process-tree kill (SEC-3).
@@ -26,26 +55,16 @@ export class PiToolBridge {
     const viaExecutor = (
       name: string,
       description: string,
-      parameters: AgentTool['parameters']
-    ): AgentTool => ({
-      name,
-      description,
-      parameters,
-      execute: async (args) => {
-        const res = await toolsGate.execute(agentId, name, args ?? {}, {
-          channelId,
-          workspaceId,
-          abortSignal: ctx.abortSignal,
-          runId: runId ?? undefined,
-          broker,
-        } as unknown as Record<string, unknown>);
-        return {
-          success: res.success,
-          output: res.output,
-          error: res.error,
-        };
-      },
-    });
+      fallbackParameters: AgentTool['parameters']
+    ): AgentTool => {
+      const reg = toolsGate.get(name);
+      return {
+        name,
+        description: reg?.description || description,
+        parameters: (reg?.parameters as AgentTool['parameters']) ?? fallbackParameters,
+        execute: (args) => PiToolBridge.executeViaGate(ctx, name, args),
+      };
+    };
 
     const readTool = viaExecutor('read_file',
       'Read the contents of a file inside your workspace sandbox.',
@@ -66,6 +85,8 @@ export class PiToolBridge {
           targetContent: { type: 'string', description: 'Exact string to replace.' },
           replacementContent: { type: 'string', description: 'Replacement content.' },
           allowMultiple: { type: 'boolean', description: 'Replace all occurrences if true.' },
+          startLine: { type: 'number', description: 'Optional 1-based start line.' },
+          endLine: { type: 'number', description: 'Optional 1-based end line.' },
         },
         required: ['path', 'targetContent', 'replacementContent'],
       });
@@ -98,7 +119,6 @@ export class PiToolBridge {
    * Wrap native / dynamic / MCP tools from toolsGate for the agent into Pi's AgentTool format
    */
   static async createAgentCustomTools(ctx: PiToolBridgeContext): Promise<AgentTool[]> {
-    const { agentId, channelId, workspaceId, runId, broker } = ctx;
     const tools = await toolsGate.list();
 
     const agentTools: AgentTool[] = [];
@@ -123,31 +143,26 @@ export class PiToolBridge {
         name: tool.name,
         description: tool.description,
         parameters: tool.parameters as any,
-        execute: async (args) => {
-          // Auto-thread agentId and channelId for memory tools
-          if (tool.name === 'open_memory' || tool.name === 'remember') {
-            args = args || {};
-            if (!args.agent_id) args.agent_id = agentId;
-            if (!args.channel_id) args.channel_id = channelId;
-          }
-
-          const res = await toolsGate.execute(agentId, tool.name, args, {
-            channelId,
-            workspaceId,
-            abortSignal: ctx.abortSignal,
-            runId: runId ?? undefined,
-            broker,
-          } as unknown as Record<string, unknown>);
-
-          return {
-            success: res.success,
-            output: res.output,
-            error: res.error,
-          };
-        },
+        execute: (args) => PiToolBridge.executeViaGate(ctx, tool.name, args),
       });
     }
 
     return agentTools;
+  }
+
+  /**
+   * §21 lazy expansion: wrap capability schemas expanded mid-run via open_detail
+   * into AgentTool instances routed through ToolExecutor.
+   */
+  static createExpandedTools(
+    ctx: PiToolBridgeContext,
+    schemas: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>
+  ): AgentTool[] {
+    return schemas.map((schema) => ({
+      name: schema.name,
+      description: schema.description,
+      parameters: schema.inputSchema as AgentTool['parameters'],
+      execute: (args) => PiToolBridge.executeViaGate(ctx, schema.name, args),
+    }));
   }
 }

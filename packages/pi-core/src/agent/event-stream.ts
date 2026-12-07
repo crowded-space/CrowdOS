@@ -4,6 +4,7 @@ export class EventStream implements AsyncIterable<AgentEvent> {
   private queue: AgentEvent[] = [];
   private resolvers: Array<(value: IteratorResult<AgentEvent>) => void> = [];
   private done = false;
+  private hasIterator = false;
   private listeners: Array<(event: AgentEvent) => void> = [];
   /** Terminal event (agent_end / error) retained for late subscribers. */
   private terminalEvent: AgentEvent | null = null;
@@ -22,7 +23,7 @@ export class EventStream implements AsyncIterable<AgentEvent> {
     if (this.resolvers.length > 0) {
       const resolver = this.resolvers.shift()!;
       resolver({ value: event, done: false });
-    } else {
+    } else if (this.hasIterator || this.listeners.length === 0) {
       this.queue.push(event);
     }
 
@@ -54,6 +55,9 @@ export class EventStream implements AsyncIterable<AgentEvent> {
 
   close(): void {
     this.done = true;
+    if (!this.hasIterator && this.listeners.length > 0) {
+      this.queue.length = 0;
+    }
     while (this.resolvers.length > 0) {
       const resolver = this.resolvers.shift()!;
       resolver({ value: undefined as any, done: true });
@@ -61,6 +65,7 @@ export class EventStream implements AsyncIterable<AgentEvent> {
   }
 
   [Symbol.asyncIterator](): AsyncIterator<AgentEvent> {
+    this.hasIterator = true;
     return {
       next: (): Promise<IteratorResult<AgentEvent>> => {
         if (this.queue.length > 0) {

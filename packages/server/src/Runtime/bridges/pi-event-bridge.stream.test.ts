@@ -111,4 +111,83 @@ describe("PERF-6 · PiEventBridge stream coalescing", () => {
     expect(emitted.length).toBe(10);
     expect(emitted.map((e) => e.chunk).join("")).toBe("d0d1d2d3d4d5d6d7d8d9");
   });
+
+  it("flushes stream coalescers before tool:start, propagates runId + room meta, populates args/truncated, and preserves usage on abort", async () => {
+    vi.useFakeTimers();
+    const events: Array<{ type: string; payload: any; room?: { channelId?: string } }> = [];
+    const broker = {
+      emit: (type: string, payload: unknown, options?: { channelId?: string }) => {
+        events.push({ type, payload, room: options });
+        return {} as never;
+      },
+    } as unknown as EventBroker;
+
+    const stream = new EventStream();
+    const bridge = PiEventBridge.pipeToBroker(stream, {
+      agentId: "ag-1",
+      agentName: "coder",
+      channelId: "ch-1",
+      workspaceId: "ws-1",
+      broker,
+      runId: "run-42",
+    });
+
+    stream.emit({ type: "message_delta", timestamp: Date.now(), content: "thinking..." });
+    stream.emit({
+      type: "tool_call_start",
+      timestamp: Date.now(),
+      toolCall: { id: "call-1", name: "read_file", arguments: { path: "foo.ts" } },
+    });
+    stream.emit({
+      type: "tool_call_end",
+      timestamp: Date.now(),
+      toolResult: {
+        id: "call-1",
+        name: "read_file",
+        success: true,
+        output: "trimmed",
+        durationMs: 12,
+        truncated: true,
+      },
+    });
+    stream.emit({
+      type: "turn_end",
+      timestamp: Date.now(),
+      step: 1,
+      usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+    });
+    stream.emit({
+      type: "error",
+      timestamp: Date.now(),
+      error: "Agent execution aborted",
+      stopReason: "aborted",
+      usage: { promptTokens: 12, completionTokens: 6, totalTokens: 18 },
+    });
+
+    await expect(bridge.waitForCompletion()).rejects.toMatchObject({
+      name: "AgentAbortError",
+      stopReason: "aborted",
+      usage: { promptTokens: 12, completionTokens: 6, totalTokens: 18 },
+    });
+
+    const streamIdx = events.findIndex((e) => e.type === "message:stream");
+    const toolStartIdx = events.findIndex((e) => e.type === "tool:start");
+    const toolCompleteIdx = events.findIndex((e) => e.type === "tool:complete");
+    expect(streamIdx).toBeGreaterThanOrEqual(0);
+    expect(toolStartIdx).toBeGreaterThan(streamIdx);
+    expect(toolCompleteIdx).toBeGreaterThan(toolStartIdx);
+
+    expect(events[toolStartIdx].payload.runId).toBe("run-42");
+    expect(events[toolStartIdx].room).toEqual({ channelId: "ch-1" });
+    expect(events[toolCompleteIdx].payload.runId).toBe("run-42");
+    expect(events[toolCompleteIdx].room).toEqual({ channelId: "ch-1" });
+    expect(events[toolCompleteIdx].payload.structuredToolCall).toEqual({
+      name: "read_file",
+      args: { path: "foo.ts" },
+      result: "trimmed",
+      truncated: true,
+      durationMs: 12,
+      callId: "call-1",
+    });
+  });
 });

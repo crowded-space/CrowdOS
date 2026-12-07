@@ -50,4 +50,57 @@ describe('EventStream late-subscription safety', () => {
 
     expect(events).toEqual(['agent_start', 'agent_end']);
   });
+
+  it('keeps queue empty for .on()-only consumers across 1000 deltas and post-close', () => {
+    const stream = new EventStream();
+    const seen: number[] = [];
+    stream.on((event) => {
+      if (event.type === 'message_delta') {
+        seen.push(seen.length);
+      }
+    });
+
+    for (let i = 0; i < 1000; i++) {
+      stream.emit({ type: 'message_delta', timestamp: Date.now(), content: `d${i}` });
+      expect((stream as unknown as { queue: unknown[] }).queue.length).toBe(0);
+    }
+
+    stream.emit({ type: 'agent_end', timestamp: Date.now(), content: 'done' });
+    expect((stream as unknown as { queue: unknown[] }).queue.length).toBe(0);
+    expect(seen.length).toBe(1000);
+  });
+
+  it('clears pre-buffered queue on close when .on() attached without async iterator', () => {
+    const stream = new EventStream();
+    stream.emit({ type: 'agent_start', timestamp: Date.now() });
+    expect((stream as unknown as { queue: unknown[] }).queue.length).toBe(1);
+
+    const seen: string[] = [];
+    stream.on((e) => seen.push(e.type));
+    stream.emit({ type: 'agent_end', timestamp: Date.now(), content: 'ok' });
+
+    expect(seen).toEqual(['agent_end']);
+    expect((stream as unknown as { queue: unknown[] }).queue.length).toBe(0);
+  });
+
+  it('supports hybrid .on() listener + for-await consumer together', async () => {
+    const stream = new EventStream();
+    const listenerTypes: string[] = [];
+    stream.on((e) => listenerTypes.push(e.type));
+
+    const iterTypes: string[] = [];
+    const drain = (async () => {
+      for await (const e of stream) {
+        iterTypes.push(e.type);
+      }
+    })();
+
+    stream.emit({ type: 'agent_start', timestamp: Date.now() });
+    stream.emit({ type: 'message_delta', timestamp: Date.now(), content: 'hello' });
+    stream.emit({ type: 'agent_end', timestamp: Date.now(), content: 'hello' });
+
+    await drain;
+    expect(listenerTypes).toEqual(['agent_start', 'message_delta', 'agent_end']);
+    expect(iterTypes).toEqual(['agent_start', 'message_delta', 'agent_end']);
+  });
 });

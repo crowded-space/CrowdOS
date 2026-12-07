@@ -1,10 +1,19 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+import * as os from "node:os";
 import { ConversationalRuntime } from "./conversational-runtime.js";
 import { AgenticRuntime } from "./agentic-runtime.js";
 import { CodingRuntime } from "./coding-runtime.js";
 import { ResearchRuntime } from "./research-runtime.js";
 import { SwarmRuntime } from "./swarm-runtime.js";
-import type { IRuntime } from "../types.js";
+import { ProviderRegistry } from "../providers/provider-registry.js";
+import { EventBroker } from "../../EventBroker/event-broker-gate.js";
+import { agentGate } from "../../Agents/agent-gate.js";
+import { skillsGate } from "../../Skills/skills-gate.js";
+import { channelMountGate } from "../../ChannelMounts/channel-mount-gate.js";
+import * as databaseMod from "../../shared/config/database.js";
+import type { ContextPacket, IProviderAdapter, IRuntime, LLMRequest, LLMResponse } from "../types.js";
 
 /**
  * §23 Conformance Requirement: every runtime — composed, forked, or dedicated —
@@ -145,4 +154,580 @@ describe("§23 runtime contract conformance", () => {
     };
     expect(Object.keys(sample)).toContain("artifacts");
   });
+});
+
+describe("§23 behavioral runtime contract parity (agentic & coding)", () => {
+  const PARITY_RUNTIMES = [
+    ["agentic", () => new AgenticRuntime()],
+    ["coding", () => new CodingRuntime()],
+  ] as const;
+
+  let providerCounter = 0;
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  async function makeTempRoot(): Promise<string> {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "conformance-parity-"));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  function makePacket(
+    runtimeType: "agentic" | "coding",
+    provider: string,
+    overrides: Partial<ContextPacket> = {},
+  ): ContextPacket & { _modelConfig: Record<string, unknown> } {
+    return {
+      requestId: `req-${provider}`,
+      agentId: "agent-conformance",
+      agentName: "ConformanceAgent",
+      authorityLevel: 1,
+      channelId: "ch-conformance",
+      workspaceId: "ws-conformance",
+      systemPrompt: "You are a conformance test agent.",
+      userInput: "Execute the requested task.",
+      history: [],
+      tools: [
+        {
+          name: "read_file",
+          description: "Read a file.",
+          inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+        },
+        {
+          name: "write_file",
+          description: "Write a file.",
+          inputSchema: {
+            type: "object",
+            properties: { path: { type: "string" }, content: { type: "string" } },
+            required: ["path", "content"],
+          },
+        },
+        {
+          name: "edit_file",
+          description: "Edit a file.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              path: { type: "string" },
+              targetContent: { type: "string" },
+              replacementContent: { type: "string" },
+            },
+            required: ["path", "targetContent", "replacementContent"],
+          },
+        },
+        {
+          name: "open_detail",
+          description: "Expand a deferred capability or tool.",
+          inputSchema: {
+            type: "object",
+            properties: { capability_id: { type: "string" }, tool_id: { type: "string" } },
+          },
+        },
+        {
+          name: "remember",
+          description: "Write private agent memory.",
+          inputSchema: { type: "object", properties: { hook: { type: "string" } } },
+        },
+      ],
+      policies: {
+        maxTokenBudget: 8000,
+        maxIterations: 5,
+        allowToolCalls: true,
+        allowSpawn: false,
+        allowDelegation: false,
+        loopDetection: true,
+        streamOutput: false,
+      },
+      metadata: {
+        runtimeType,
+        provider,
+        modelName: "conformance-model",
+        modelModuleId: "mod-conformance",
+        startedAt: new Date(),
+      },
+      _modelConfig: {
+        provider,
+        modelName: "conformance-model",
+        temperature: 0,
+        maxOutputTokens: 1024,
+      },
+      ...overrides,
+    };
+  }
+
+  function spyKernel(runtime: AgenticRuntime | CodingRuntime) {
+    const kernel = (runtime as unknown as {
+      kernel: {
+        setAgentStatus: (...a: unknown[]) => Promise<void>;
+        emitThinking: (...a: unknown[]) => void;
+        persistMessage: (...a: unknown[]) => Promise<number>;
+      };
+    }).kernel;
+    const statusSpy = vi.spyOn(kernel, "setAgentStatus").mockResolvedValue(undefined);
+    const thinkingSpy = vi.spyOn(kernel, "emitThinking").mockImplementation(() => {});
+    const persistSpy = vi.spyOn(kernel, "persistMessage").mockResolvedValue(1);
+    return { statusSpy, thinkingSpy, persistSpy };
+  }
+
+  it.each(PARITY_RUNTIMES)(
+    "%s: (1) pre-aborted and mid-tool AbortSignal -> status 'cancelled', zero final message persisted, preserves usage",
+    async (runtimeType, createRuntime) => {
+      // Sub-case A: pre-aborted
+      {
+        const provider = `conf-abort-pre-${runtimeType}-${++providerCounter}`;
+        let calls = 0;
+        const adapter: IProviderAdapter = {
+          provider,
+          supportsStreaming: false,
+          supportsTools: true,
+          async call(): Promise<LLMResponse> {
+            calls++;
+            return { content: "should not run", usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, finishReason: "stop" };
+          },
+        };
+        ProviderRegistry.register(adapter);
+
+        const runtime = createRuntime();
+        const { persistSpy } = spyKernel(runtime);
+        const controller = new AbortController();
+        controller.abort();
+
+        const res = await runtime.execute(
+          makePacket(runtimeType, provider, { abortSignal: controller.signal }),
+          new EventBroker(),
+        );
+
+        expect(res.status).toBe("cancelled");
+        expect(calls).toBe(0);
+        const nonMonologuePersists = persistSpy.mock.calls.filter((c) => c[6] === false);
+        expect(nonMonologuePersists).toHaveLength(0);
+        expect(res.usage).toEqual({ promptTokens: 0, completionTokens: 0, totalTokens: 0 });
+      }
+
+      // Sub-case B: mid-tool abort after step 1 accumulates usage
+      {
+        const root = await makeTempRoot();
+        await fs.writeFile(path.join(root, "note.txt"), "hello", "utf8");
+        const provider = `conf-abort-mid-${runtimeType}-${++providerCounter}`;
+        const controller = new AbortController();
+        let step = 0;
+
+        const adapter: IProviderAdapter = {
+          provider,
+          supportsStreaming: false,
+          supportsTools: true,
+          async call(): Promise<LLMResponse> {
+            step++;
+            if (step === 1) {
+              return {
+                content: "Reading note.",
+                toolCalls: [{ id: "call_mid_1", name: "read_file", input: { path: "note.txt" } }],
+                usage: { promptTokens: 11, completionTokens: 7, totalTokens: 18 },
+                finishReason: "tool_use",
+              };
+            }
+            return {
+              content: "Should not reach step 2.",
+              usage: { promptTokens: 100, completionTokens: 100, totalTokens: 200 },
+              finishReason: "stop",
+            };
+          },
+        };
+        ProviderRegistry.register(adapter);
+
+        vi.spyOn(channelMountGate, "effectiveRoot").mockResolvedValue({ path: root } as never);
+        vi.spyOn(agentGate, "getById").mockResolvedValue({
+          id: "agent-conformance",
+          name: "ConformanceAgent",
+          authorityLevel: 1,
+          isOmniscient: false,
+        } as never);
+        vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockImplementation(async () => {
+          controller.abort();
+          return ["read_file"];
+        });
+
+        const runtime = createRuntime();
+        const { persistSpy } = spyKernel(runtime);
+
+        const res = await runtime.execute(
+          makePacket(runtimeType, provider, { abortSignal: controller.signal }),
+          new EventBroker(),
+        );
+
+        expect(res.status).toBe("cancelled");
+        expect(step).toBe(1);
+        const nonMonologuePersists = persistSpy.mock.calls.filter((c) => c[6] === false);
+        expect(nonMonologuePersists).toHaveLength(0);
+        expect(res.usage).toEqual({ promptTokens: 11, completionTokens: 7, totalTokens: 18 });
+      }
+    },
+  );
+
+  it.each(PARITY_RUNTIMES)(
+    "%s: (2) L3 agent calling remember is blocked at ToolExecutor (Invariant #4)",
+    async (runtimeType, createRuntime) => {
+      const provider = `conf-l3-mem-${runtimeType}-${++providerCounter}`;
+      let step = 0;
+      const adapter: IProviderAdapter = {
+        provider,
+        supportsStreaming: false,
+        supportsTools: true,
+        async call(): Promise<LLMResponse> {
+          step++;
+          if (step === 1) {
+            return {
+              content: "Attempting remember.",
+              toolCalls: [{
+                id: "call_mem_1",
+                name: "remember",
+                input: { hook: "h", brief: "b", observed: "o", interpreted: "i", futureRelevance: "f" },
+              }],
+              usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+              finishReason: "tool_use",
+            };
+          }
+          return {
+            content: "Completed without memory write.",
+            usage: { promptTokens: 5, completionTokens: 3, totalTokens: 8 },
+            finishReason: "stop",
+          };
+        },
+      };
+      ProviderRegistry.register(adapter);
+
+      vi.spyOn(agentGate, "getById").mockResolvedValue({
+        id: "agent-l3",
+        name: "L3Worker",
+        authorityLevel: 3,
+        isOmniscient: false,
+      } as never);
+      vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockResolvedValue(["remember"]);
+
+      const runtime = createRuntime();
+      spyKernel(runtime);
+
+      const res = await runtime.execute(
+        makePacket(runtimeType, provider, {
+          agentId: "agent-l3",
+          agentName: "L3Worker",
+          authorityLevel: 3,
+        }),
+        new EventBroker(),
+      );
+
+      expect(res.status).toBe("completed");
+      expect(res.toolCalls?.[0]?.success).toBe(false);
+      expect(res.toolCalls?.[0]?.output).toMatch(/Stateless worker|§31/i);
+    },
+  );
+
+  it.each(PARITY_RUNTIMES)(
+    "%s: (3) write_file/edit_file enforces skill whitelist AND fsPolicy.blockPaths leaving disk untouched",
+    async (runtimeType, createRuntime) => {
+      const root = await makeTempRoot();
+      const whitelistFile = path.join(root, "whitelist.txt");
+      const blockedDir = path.join(root, "blocked_dir");
+      await fs.mkdir(blockedDir, { recursive: true });
+      const blockedFile = path.join(blockedDir, "secret.txt");
+      await fs.writeFile(whitelistFile, "untouched-whitelist", "utf8");
+      await fs.writeFile(blockedFile, "untouched-blocked", "utf8");
+
+      const provider = `conf-fs-policy-${runtimeType}-${++providerCounter}`;
+      let step = 0;
+      const adapter: IProviderAdapter = {
+        provider,
+        supportsStreaming: false,
+        supportsTools: true,
+        async call(): Promise<LLMResponse> {
+          step++;
+          if (step === 1) {
+            // Unauthorized edit_file (skill whitelist only allows read_file)
+            return {
+              content: "Trying unauthorized edit.",
+              toolCalls: [{
+                id: "call_wl_1",
+                name: "edit_file",
+                input: { path: "whitelist.txt", targetContent: "untouched", replacementContent: "pwned" },
+              }],
+              usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+              finishReason: "tool_use",
+            };
+          }
+          if (step === 2) {
+            // Authorized write_file, but target is inside fsPolicy.blockPaths
+            return {
+              content: "Trying blocked path write.",
+              toolCalls: [{
+                id: "call_bp_1",
+                name: "write_file",
+                input: { path: "blocked_dir/secret.txt", content: "overwritten" },
+              }],
+              usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+              finishReason: "tool_use",
+            };
+          }
+          return {
+            content: "Both writes blocked.",
+            usage: { promptTokens: 5, completionTokens: 3, totalTokens: 8 },
+            finishReason: "stop",
+          };
+        },
+      };
+      ProviderRegistry.register(adapter);
+
+      vi.spyOn(channelMountGate, "effectiveRoot").mockResolvedValue({ path: root } as never);
+      vi.spyOn(agentGate, "getById").mockResolvedValue({
+        id: "agent-conformance",
+        name: "ConformanceAgent",
+        authorityLevel: 1,
+        isOmniscient: false,
+      } as never);
+
+      // Step 1: only read_file authorized; Step 2: write_file authorized so fsPolicy.blockPaths is exercised
+      let skillCall = 0;
+      vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockImplementation(async () => {
+        skillCall++;
+        return skillCall === 1 ? ["read_file"] : ["read_file", "write_file", "edit_file"];
+      });
+
+      vi.spyOn(databaseMod, "getDb").mockReturnValue({
+        query: {
+          workspaceSafetySettings: {
+            findFirst: async () => ({
+              fsPolicy: {
+                requireApprovalFor: ["delete", "execute"],
+                autoAllowPaths: [],
+                blockPaths: ["blocked_dir"],
+              },
+            }),
+          },
+          channelSettings: {
+            findFirst: async () => null,
+          },
+        },
+      } as never);
+
+      const runtime = createRuntime();
+      spyKernel(runtime);
+
+      const res = await runtime.execute(makePacket(runtimeType, provider), new EventBroker());
+
+      expect(res.status).toBe("completed");
+      expect(res.toolCalls).toHaveLength(2);
+      expect(res.toolCalls?.[0]?.success).toBe(false);
+      expect(res.toolCalls?.[0]?.output).toMatch(/Security breach/i);
+      expect(res.toolCalls?.[1]?.success).toBe(false);
+      expect(res.toolCalls?.[1]?.output).toMatch(/fsPolicy\.blockPaths|Safety DENY/i);
+      expect(await fs.readFile(whitelistFile, "utf8")).toBe("untouched-whitelist");
+      expect(await fs.readFile(blockedFile, "utf8")).toBe("untouched-blocked");
+    },
+  );
+
+  it.each(PARITY_RUNTIMES)(
+    "%s: (4) open_detail expands a deferred tool and the next step receives its schema and invokes it",
+    async (runtimeType, createRuntime) => {
+      const root = await makeTempRoot();
+      await fs.writeFile(path.join(root, "alpha.ts"), "export const a = 1;", "utf8");
+      const provider = `conf-expand-${runtimeType}-${++providerCounter}`;
+      const toolNamesPerStep: string[][] = [];
+      let step = 0;
+
+      const adapter: IProviderAdapter = {
+        provider,
+        supportsStreaming: false,
+        supportsTools: true,
+        async call(_cfg, req: LLMRequest): Promise<LLMResponse> {
+          step++;
+          toolNamesPerStep.push((req.tools ?? []).map((t) => t.name));
+          if (step === 1) {
+            return {
+              content: "Expanding list_directory.",
+              toolCalls: [{ id: "call_exp_1", name: "open_detail", input: { tool_id: "list_directory" } }],
+              usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+              finishReason: "tool_use",
+            };
+          }
+          if (step === 2) {
+            return {
+              content: "Listing directory.",
+              toolCalls: [{ id: "call_exp_2", name: "list_directory", input: { path: "." } }],
+              usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+              finishReason: "tool_use",
+            };
+          }
+          return {
+            content: "Listed.",
+            usage: { promptTokens: 5, completionTokens: 3, totalTokens: 8 },
+            finishReason: "stop",
+          };
+        },
+      };
+      ProviderRegistry.register(adapter);
+
+      vi.spyOn(channelMountGate, "effectiveRoot").mockResolvedValue({ path: root } as never);
+      vi.spyOn(agentGate, "getById").mockResolvedValue({
+        id: "agent-conformance",
+        name: "ConformanceAgent",
+        authorityLevel: 1,
+        isOmniscient: false,
+      } as never);
+      vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockResolvedValue(["open_detail", "list_directory"]);
+
+      const runtime = createRuntime();
+      spyKernel(runtime);
+
+      const res = await runtime.execute(
+        makePacket(runtimeType, provider, { runId: `run-expand-${runtimeType}-${providerCounter}` }),
+        new EventBroker(),
+      );
+
+      expect(res.status).toBe("completed");
+      expect(toolNamesPerStep[0]).not.toContain("list_directory");
+      expect(toolNamesPerStep[1]).toContain("list_directory");
+      expect(res.toolCalls).toHaveLength(2);
+      expect(res.toolCalls?.[0]?.success).toBe(true);
+      expect(res.toolCalls?.[1]?.toolName).toBe("list_directory");
+      expect(res.toolCalls?.[1]?.success).toBe(true);
+    },
+  );
+
+  it.each(PARITY_RUNTIMES)(
+    "%s: (5) oversized tool output (>8KB) is clamped before the next LLM call",
+    async (runtimeType, createRuntime) => {
+      const root = await makeTempRoot();
+      const bigContent = "X".repeat(12_000);
+      await fs.writeFile(path.join(root, "big.txt"), bigContent, "utf8");
+
+      const provider = `conf-clamp-${runtimeType}-${++providerCounter}`;
+      let step = 0;
+      let seenToolContent = "";
+
+      const adapter: IProviderAdapter = {
+        provider,
+        supportsStreaming: false,
+        supportsTools: true,
+        async call(_cfg, req: LLMRequest): Promise<LLMResponse> {
+          step++;
+          if (step === 1) {
+            return {
+              content: "Reading big file.",
+              toolCalls: [{ id: "call_big_1", name: "read_file", input: { path: "big.txt" } }],
+              usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+              finishReason: "tool_use",
+            };
+          }
+          const toolMsg = (req.history ?? []).find((m) => m.role === "tool");
+          seenToolContent = toolMsg?.content ?? "";
+          return {
+            content: "Done reading.",
+            usage: { promptTokens: 5, completionTokens: 3, totalTokens: 8 },
+            finishReason: "stop",
+          };
+        },
+      };
+      ProviderRegistry.register(adapter);
+
+      vi.spyOn(channelMountGate, "effectiveRoot").mockResolvedValue({ path: root } as never);
+      vi.spyOn(agentGate, "getById").mockResolvedValue({
+        id: "agent-conformance",
+        name: "ConformanceAgent",
+        authorityLevel: 1,
+        isOmniscient: false,
+      } as never);
+      vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockResolvedValue(["read_file"]);
+
+      const runtime = createRuntime();
+      spyKernel(runtime);
+
+      const res = await runtime.execute(makePacket(runtimeType, provider), new EventBroker());
+
+      expect(res.status).toBe("completed");
+      expect(seenToolContent.length).toBeGreaterThan(0);
+      expect(seenToolContent.length).toBeLessThanOrEqual(8200);
+      expect(seenToolContent).toContain("[... output truncated");
+    },
+  );
+
+  it.each(PARITY_RUNTIMES)(
+    "%s: (6) tool:start and tool:complete carry matching callId, runId, and non-empty input/args",
+    async (runtimeType, createRuntime) => {
+      const root = await makeTempRoot();
+      await fs.writeFile(path.join(root, "sample.txt"), "ok", "utf8");
+
+      const provider = `conf-events-${runtimeType}-${++providerCounter}`;
+      let step = 0;
+      const adapter: IProviderAdapter = {
+        provider,
+        supportsStreaming: false,
+        supportsTools: true,
+        async call(): Promise<LLMResponse> {
+          step++;
+          if (step === 1) {
+            return {
+              content: "Reading sample.",
+              toolCalls: [{ id: "call_evt_1", name: "read_file", input: { path: "sample.txt" } }],
+              usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+              finishReason: "tool_use",
+            };
+          }
+          return {
+            content: "Done.",
+            usage: { promptTokens: 5, completionTokens: 3, totalTokens: 8 },
+            finishReason: "stop",
+          };
+        },
+      };
+      ProviderRegistry.register(adapter);
+
+      vi.spyOn(channelMountGate, "effectiveRoot").mockResolvedValue({ path: root } as never);
+      vi.spyOn(agentGate, "getById").mockResolvedValue({
+        id: "agent-conformance",
+        name: "ConformanceAgent",
+        authorityLevel: 1,
+        isOmniscient: false,
+      } as never);
+      vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockResolvedValue(["read_file"]);
+
+      const broker = new EventBroker();
+      const emitSpy = vi.spyOn(broker, "emit");
+
+      const runtime = createRuntime();
+      spyKernel(runtime);
+
+      const runId = `run-evt-${runtimeType}`;
+      const res = await runtime.execute(makePacket(runtimeType, provider, { runId }), broker);
+
+      expect(res.status).toBe("completed");
+
+      const startEvents = emitSpy.mock.calls.filter(([evt]) => evt === "tool:start");
+      const completeEvents = emitSpy.mock.calls.filter(([evt]) => evt === "tool:complete");
+
+      expect(startEvents).toHaveLength(1);
+      expect(completeEvents).toHaveLength(1);
+
+      const startPayload = startEvents[0][1] as Record<string, unknown>;
+      const completePayload = completeEvents[0][1] as Record<string, unknown>;
+
+      expect(startPayload.callId).toBe("call_evt_1");
+      expect(startPayload.runId).toBe(runId);
+      expect(startPayload.input).toEqual({ path: "sample.txt" });
+
+      expect(completePayload.callId).toBe("call_evt_1");
+      expect(completePayload.runId).toBe(runId);
+      expect(completePayload.success).toBe(true);
+      if (completePayload.structuredToolCall) {
+        expect((completePayload.structuredToolCall as Record<string, unknown>).args).toEqual({
+          path: "sample.txt",
+        });
+      }
+    },
+  );
 });

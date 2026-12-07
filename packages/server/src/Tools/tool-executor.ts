@@ -382,6 +382,16 @@ export class ToolExecutor {
         throw new Error(`Agent not found with id: ${agentId}`);
       }
 
+      // §31 defense-in-depth: even if a caller omitted partialCtx.stateless,
+      // an L3 (non-omniscient) agent loaded from DB/gate must never write private memory.
+      if (agent.authorityLevel === 3 && !agent.isOmniscient && MEMORY_WRITE_TOOL_IDS.has(toolId)) {
+        return {
+          success: false,
+          output: "",
+          error: `Stateless worker: tool "${toolId}" writes private agent memory, which an L3 worker (@${agent.name}, Level 3) must not accumulate (CrowdOS §31). Complete the subtask and return your findings in the task result instead.`,
+        };
+      }
+
       // 2. Authorize Tool (Resolves direct grants + active skill tools + universal tools)
       // SK-002: authorize inside the SAME workspace handle the agent row
       // came from. Ambient authz disagreed with tenant identity in split-DB.

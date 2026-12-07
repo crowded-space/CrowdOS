@@ -9,17 +9,24 @@ export interface MessageContentPart {
   result?: string;
 }
 
+export interface PiToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  parseError?: string;
+  rawArguments?: string;
+  thoughtSignature?: string;
+}
+
 export interface PiMessage {
   role: MessageRole;
   content: string;
   thoughts?: string;
-  toolCalls?: Array<{
-    id: string;
-    name: string;
-    arguments: Record<string, unknown>;
-  }>;
+  toolCalls?: PiToolCall[];
   toolCallId?: string;
   name?: string;
+  thinkingBlocks?: unknown[];
+  reasoningItems?: unknown[];
 }
 
 export interface PiToolSchema {
@@ -61,11 +68,9 @@ export interface PiStreamChunk {
 export interface PiLLMResponse {
   content: string;
   thoughts?: string;
-  toolCalls?: Array<{
-    id: string;
-    name: string;
-    arguments: Record<string, unknown>;
-  }>;
+  toolCalls?: PiToolCall[];
+  thinkingBlocks?: unknown[];
+  reasoningItems?: unknown[];
   usage?: {
     promptTokens: number;
     completionTokens: number;

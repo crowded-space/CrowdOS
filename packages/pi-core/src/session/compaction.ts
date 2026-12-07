@@ -34,6 +34,49 @@ export function estimateMessagesTokens(messages: PiMessage[]): number {
   }, 0);
 }
 
+export function findSafeCompactionCutIndex(
+  nonSystemMessages: PiMessage[],
+  keepRecentMessages: number
+): number {
+  const targetCut = nonSystemMessages.length - keepRecentMessages;
+  if (targetCut <= 0) return 0;
+  if (targetCut >= nonSystemMessages.length) return nonSystemMessages.length;
+
+  let cut = targetCut;
+  if (nonSystemMessages[cut]?.role === 'tool') {
+    while (cut > 0 && nonSystemMessages[cut]?.role === 'tool') {
+      cut--;
+    }
+    if (
+      cut > 0 &&
+      nonSystemMessages[cut]?.role === 'assistant' &&
+      Boolean(nonSystemMessages[cut]?.toolCalls?.length)
+    ) {
+      return cut;
+    }
+    if (
+      cut === 0 &&
+      nonSystemMessages[0]?.role === 'assistant' &&
+      Boolean(nonSystemMessages[0]?.toolCalls?.length)
+    ) {
+      // Group starts at 0; cutting at 0 would drop nothing, so walk forward past the tool group.
+      let fwd = targetCut;
+      while (fwd < nonSystemMessages.length && nonSystemMessages[fwd]?.role === 'tool') {
+        fwd++;
+      }
+      return fwd;
+    }
+    // Orphaned tool turns with no owning assistant(toolCalls): walk forward past them.
+    let fwd = targetCut;
+    while (fwd < nonSystemMessages.length && nonSystemMessages[fwd]?.role === 'tool') {
+      fwd++;
+    }
+    return fwd;
+  }
+
+  return cut;
+}
+
 export function compactHistory(
   messages: PiMessage[],
   config: CompactionConfig = { maxContextTokens: 32000, reserveTokens: 4000, keepRecentMessages: 20 }
@@ -52,8 +95,13 @@ export function compactHistory(
     return { messages, compacted: false };
   }
 
-  const recentMessages = nonSystemMessages.slice(-config.keepRecentMessages);
-  const olderMessages = nonSystemMessages.slice(0, -config.keepRecentMessages);
+  const cut = findSafeCompactionCutIndex(nonSystemMessages, config.keepRecentMessages);
+  if (cut <= 0 || cut >= nonSystemMessages.length) {
+    return { messages, compacted: false };
+  }
+
+  const olderMessages = nonSystemMessages.slice(0, cut);
+  const recentMessages = nonSystemMessages.slice(cut);
 
   const marker: PiMessage = {
     role: 'user',
@@ -85,8 +133,13 @@ export async function compactHistoryAsync(
     return { messages, compacted: false, droppedCount: 0 };
   }
 
-  const recentMessages = nonSystemMessages.slice(-config.keepRecentMessages);
-  const olderMessages = nonSystemMessages.slice(0, -config.keepRecentMessages);
+  const cut = findSafeCompactionCutIndex(nonSystemMessages, config.keepRecentMessages);
+  if (cut <= 0 || cut >= nonSystemMessages.length) {
+    return { messages, compacted: false, droppedCount: 0 };
+  }
+
+  const olderMessages = nonSystemMessages.slice(0, cut);
+  const recentMessages = nonSystemMessages.slice(cut);
   const droppedCount = olderMessages.length;
 
   if (!isHonestCompactionEnabled()) {

@@ -19,9 +19,14 @@ expanded on demand rather than fully injected into every context".
 - `[Observed]` The agent has two expansion verbs: `open_detail` (capabilities) and `load_skill`
   (skills). Both are injected as universals for tool-capable runtimes.
 - `[Observed]` An expanded capability becomes CALLABLE on the next model call. `open_detail` records
-  the disclosed schemas against the run and the agentic runtime unions them into the request —
-  without that hand-off the agent would be told a capability exists, expand it, and still be unable
-  to invoke it.
+  the disclosed schemas against the run (`shared/core/tool-expansion-registry.ts`), and both
+  `AgenticRuntime` (`withExpandedTools`) and `CodingRuntime` (`resolveTools` hook unioning
+  `expandedToolSchemas(packet.runId)` via `PiToolBridge`, cleared in `finally` via
+  `clearToolExpansions`) inject them into the next request — without that hand-off the agent would
+  be told a capability exists, expand it, and still be unable to invoke it.
+- `[Observed]` `open_detail`'s `tool_id` escape hatch also enforces the §31 L3/stateless guard
+  (`ctx?.stateless === true || ctx?.authorityLevel === 3`) for `remember` and
+  `discard_memory_from_context`.
 - `[Observed]` Nothing advertised is unreachable, and nothing reachable is unadvertised. "Reachable"
   here means the executor's full rule: grant (`skillsGate.getResolvedToolsForAgent`) PLUS authority
   level (`agent.authorityLevel` vs the tool's `authLevelRequired` — fail-closed `?? 0` default, so
@@ -54,9 +59,11 @@ expanded on demand rather than fully injected into every context".
 6. **Return + make callable.** `open_detail` returns the expanded tool schemas as JSON AND records
    them against the current run (`shared/core/tool-expansion-registry.ts`). `load_skill` returns the
    Markdown body. Both are ordinary tool results and land in history like any other.
-6a. **Next iteration.** The agentic runtime unions the run’s recorded schemas into the packet before
-   the next model call (`withExpandedTools`), so the expanded tool is now invocable. Returns the same
-   packet reference when nothing was expanded, keeping the un-expanded path byte-identical.
+6a. **Next iteration.** `AgenticRuntime` (`withExpandedTools`) and `CodingRuntime` (`resolveTools`
+   hook via `PiToolBridge` + `expandedToolSchemas(packet.runId)`, cleaned up in `finally` via
+   `clearToolExpansions`) union the run’s recorded schemas into the next model call, so the
+   expanded tool is now invocable. `AgenticRuntime` returns the same packet reference when nothing
+   was expanded, keeping the un-expanded path byte-identical.
 7. **Execution.** Any tool the agent then calls is authorized independently in `ToolExecutor` against
    the same resolved list AND the same authority-level rule the discovery layer used.
 

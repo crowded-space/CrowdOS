@@ -10,7 +10,7 @@ In-scope:
 - Time-based hard purge + `RETENTION_DAYS` retention sweep.
 - Creation/update event emits (`diff.created` vs `artifact.created` + always `artifact.updated`).
 Non-goals (other domains):
-- Execution, diff computation, hash chaining → Runtime (`coding-runtime.ts`, `research-runtime.ts`, `swarm-runtime.ts` build `beforeHash/afterHash/patch/contentRef`).
+- Execution, diff computation, hash chaining → Tools (`Tools/fs-write-tools.ts` for `write_file`/`edit_file` `beforeHash/afterHash/patch/contentRef`) and Runtime (`research-runtime.ts`, `swarm-runtime.ts`).
 - Run lifecycle, checkpointing, resume → Runs (`runsGate`; artifacts only reference `runId`).
 - Workspace lifecycle/sharding → Workspace (owns `workspaces` rows; artifacts only FK to them).
 - Transport (REST query validation, auth) → Routes (call `artifactsGate`, never contain logic).
@@ -32,7 +32,7 @@ Non-goals (other domains):
 - `[Inferred]` `create` is not idempotent UNLESS the caller supplies a `dedupeKey` — each call without one mints a new `art_<rand>_<time>` id, so caller retries duplicate.
 
 ## Flow
-1. Produce: runtimes compute `beforeHash/afterHash/patch/contentRef` then call `artifactsGate.create({ runId, workspaceId, producerAgent, type, path, beforeHash, afterHash, patch, contentRef, semanticTags, metadata, dedupeKey })` (`createArtifact`; callers `coding-runtime.ts`, `research-runtime.ts`, `swarm-runtime.ts`, `delegation-service.ts`).
+1. Produce: tools and runtimes compute `beforeHash/afterHash/patch/contentRef` then call `artifactsGate.create({ runId, workspaceId, producerAgent, type, path, beforeHash, afterHash, patch, contentRef, semanticTags, metadata, dedupeKey })` (`createArtifact`; callers `Tools/fs-write-tools.ts` via `writeFileHandler`/`editFileHandler`, `research-runtime.ts`, `swarm-runtime.ts`, `delegation-service.ts`).
 2. Dedupe (ART-6): when the caller supplies `dedupeKey`, `findArtifactByDedupeKey` looks the key up in `metadata` scoped to the workspace (DB leg `metadata->>'dedupeKey'`, file tier `localFindArtifactByDedupeKey`); a hit returns the existing row unchanged — no body write, no insert, no emit. A miss continues to step 3.
 3. Write body: `writeArtifactFile` writes `<workspaceFolder>/vfs/artifacts/<runId>/<artifactId>.<ext>` and returns the folder-relative path (or `null` on failure/no body). `buildArtifactMetadata` then fixes the row metadata: `sourcePath` = caller path (ART-8), `artifactPath` = written path, `dedupeKey` = caller key (ART-6).
 4. Insert: repository mints `art_<8hex>_<base36time>` id and inserts with `createdAt = now`; `path` is the written folder-relative path or `null` (ART-8). `workspaceId` FK cascades from `workspaces`, `runId` FK cascades from `runs` (`schema.ts:524-541`). The local index row is written first and the DB insert is a best-effort replica.
@@ -72,9 +72,9 @@ Gates this domain calls:
 - `workspace-gate.ts` — `resolveWorkspaceFolder` / `getWorkspaceRecord` / `resolveRecordArtifactDir` / `resolveArtifactsDir` / `toFolderRelative` for the body write.
 - Non-gate internals used: `shared/config/database.ts` (`getDb`), `db/schema.ts` (`artifacts` def).
 Known outside callers of `artifactsGate`:
-- Runtime: `runtime/runtimes/coding-runtime.ts` (diff/file creates on edit/write), `runtime/runtimes/research-runtime.ts` (report/citations creates), `runtime/runtimes/swarm-runtime.ts` (run output creates).
+- Runtime: `runtime/runtimes/research-runtime.ts` (report/citations creates), `runtime/runtimes/swarm-runtime.ts` (run output creates).
 - Swarm: `swarm/delegation-service.ts` (delegation artifact create).
-- Tools: `tool-registry.ts` `create_artifact` handler (L0+L1 agent verb; server-derived workspace/producer/run/path; forwards the optional `dedupeKey` argument).
+- Tools: `Tools/fs-write-tools.ts` (`writeFileHandler`/`editFileHandler` diff/file creates on `write_file`/`edit_file`), `tool-registry.ts` `create_artifact` handler (L0+L1 agent verb; server-derived workspace/producer/run/path; forwards the optional `dedupeKey` argument).
 - Routes: `routes/artifacts.ts` (listByRun/listByWorkspace/getById).
 - Tests: `artifacts/artifacts-gate.test.ts`, `runtime/runtimes/research-runtime.test.ts` (mocked `create`), `artifacts/artifact-local-mode.test.ts` (no-DB create/get/list + tool dispatch + local-tier dedupe, 2026-10-12), `artifacts/artifacts-fix-art5.test.ts`, `artifacts/artifacts-fix-art6-8.test.ts`, `artifacts/artifacts-fix-art13.test.ts` (ART-5/ART-6/ART-8/ART-13 regression guards).
 Tables shared with other domains (FK → cascade, owned elsewhere):
