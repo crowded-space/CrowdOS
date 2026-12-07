@@ -46,6 +46,7 @@ export interface RunStatusChangedEventPayload {
   from?: string;
   reason?: string | null;
   errorCode?: string | null;
+  rolledBackFrom?: string;
 }
 
 export interface BudgetWarningEventPayload {

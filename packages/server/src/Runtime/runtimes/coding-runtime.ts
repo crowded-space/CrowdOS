@@ -452,7 +452,7 @@ export class CodingRuntime extends BaseRuntime {
         packet.authorityLevel,
         responseToPersist,
         false,
-        packet.runId ? { runId: packet.runId } : undefined,
+        this.buildFinalMessageMetadata(packet),
         undefined,
         packet.workspaceId
       );

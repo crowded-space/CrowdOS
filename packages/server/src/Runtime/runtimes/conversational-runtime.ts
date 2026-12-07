@@ -75,7 +75,7 @@ export class ConversationalRuntime extends BaseRuntime {
         packet.authorityLevel,
         llmResponse.content,
         false,
-        packet.runId ? { runId: packet.runId } : undefined,
+        this.buildFinalMessageMetadata(packet),
         undefined,
         packet.workspaceId
       )

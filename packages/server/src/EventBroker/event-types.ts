@@ -52,6 +52,7 @@ export interface RunStatusChangedEventPayload {
   /** RUN-1: machine-audited writers supply why the transition happened. */
   reason?: string | null;
   errorCode?: string | null;
+  rolledBackFrom?: string;
 }
 
 export interface BudgetWarningEventPayload {

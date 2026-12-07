@@ -49,7 +49,7 @@ export class ToolSchemaMiddleware implements IContextMiddleware {
     // (Matches the defense-in-depth intent below: universals always land.)
     let allowedToolIds: string[] = [];
     try {
-      allowedToolIds = await skillsGate.getResolvedToolsForAgent(agent.id);
+      allowedToolIds = await skillsGate.getResolvedToolsForAgent(agent.id, workspaceId);
     } catch {
       allowedToolIds = [];
     }

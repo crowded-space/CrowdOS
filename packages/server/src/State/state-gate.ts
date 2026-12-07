@@ -1,10 +1,8 @@
 // ─── State Gate (CrowdOS §28 event→reducer→state) ─────────────────────
 // Emission point for run transitions routed through the gate
-// (validate via state machine → persist → emit). Approval decide paths
-// (sweeper, REST, socket) funnel here since XD-009; tool-executor approval
-// waits keep direct runsGate calls with warn-on-failure (XD-028) because the
-// wait loop owns retry semantics the funnel would duplicate; research-runtime
-// child hops stay direct until consolidated (STATE-002).
+// (validate via state machine → persist → emit). Approval wait and decide paths
+// (ToolExecutor, sweeper, REST, socket) funnel here so run.status_changed
+// always emits; research-runtime child hops stay direct until consolidated (STATE-002).
 // Depends-on: runs-gate, messages/message-gate, event-broker-gate (gates only)
 import { runsGate } from "../Runs/runs-gate.js";
 import { messageGate } from "../Messages/message-gate.js";
@@ -28,6 +26,8 @@ export interface RunTransitionInput {
   broker?: EventBroker | null;
   /** XD-002: thread the owning workspace so split-DB runs transition on their own handle. */
   workspaceId?: string | null;
+  /** §25/§34: runtime that would have been selected before rollback flag fell back to agentic. */
+  rolledBackFrom?: string;
 }
 
 export async function applyRunTransition(input: RunTransitionInput) {
@@ -49,6 +49,7 @@ export async function applyRunTransition(input: RunTransitionInput) {
     from: outcome.from,
     reason: outcome.reason,
     errorCode: outcome.row.errorCode,
+    ...(input.rolledBackFrom ? { rolledBackFrom: input.rolledBackFrom } : {}),
   };
   const room = { channelId: outcome.row.channelId };
   // Single emission point for executor-driven transitions. The shared emitter

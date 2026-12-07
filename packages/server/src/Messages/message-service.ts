@@ -403,15 +403,29 @@ function mergeMessageRows(
   return mergedList;
 }
 
-/** Raw newest-first rows for context middlewares (owning-workspace tier). */
-export async function listRecentMessages(channelId: string, limit: number, dbOverride?: any): Promise<any[]> {
+/**
+ * Raw newest-first rows for context middlewares (owning-workspace tier).
+ * Defaults to main-channel messages (`threadId IS NULL` / `!m.threadId`) so
+ * thread replies do not leak into main channel context unless `opts.threadId`
+ * is explicitly requested.
+ */
+export async function listRecentMessages(
+  channelId: string,
+  limit: number,
+  dbOverride?: any,
+  opts?: { threadId?: string | null },
+): Promise<any[]> {
   // MSG-014: non-finite limit (NaN from direct callers) propagated into
   // limit+1 math tier-dependently. Clamp like the page path.
   const safeLimit = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), MAX_PAGE_LIMIT) : DEFAULT_PAGE_LIMIT;
   limit = safeLimit;
+  const threadFilter: string | null = opts?.threadId !== undefined ? opts.threadId : null;
+  const pgWhere = threadFilter === null
+    ? and(eq(messages.channelId, channelId), isNull(messages.threadId))
+    : and(eq(messages.channelId, channelId), eq(messages.threadId, threadFilter));
   if (dbOverride) {
     return dbOverride.query.messages.findMany({
-      where: eq(messages.channelId, channelId),
+      where: pgWhere,
       orderBy: (table: any, { desc }: any) => [desc(table.timestamp), desc(table.sequenceNumber)],
       limit,
     });
@@ -423,14 +437,14 @@ export async function listRecentMessages(channelId: string, limit: number, dbOve
     async () => {
       const db = (await resolveWorkspaceHandle(workspaceId)) ?? getDb();
       return db.query.messages.findMany({
-        where: eq(messages.channelId, channelId),
+        where: pgWhere,
         // MSG-006: seq tiebreak so same-timestamp rows order deterministically,
         // matching getChannelMessagesPage and the local path.
         orderBy: (table: any, { desc }: any) => [desc(table.timestamp), desc(table.sequenceNumber)],
         limit,
       });
     },
-    async () => localListRawMessages(channelId, { limit, workspaceId }),
+    async () => localListRawMessages(channelId, { limit, workspaceId, threadId: threadFilter }),
   );
 }
 

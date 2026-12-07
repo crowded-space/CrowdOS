@@ -1,12 +1,16 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   accountPromptTokens,
   enforcePerIterationBudget,
+  estimateHistoryEntryTokens,
   estimateToolSchemaTokens,
+  groupAtomicTurns,
   resolveEffectiveContextCap,
   resolvePacketContextCap,
   trimHistoryToCap,
 } from "./context-budget.js";
+import { ContextLimitMiddleware } from "./middlewares/context-limit-middleware.js";
+import { skillsGate } from "../../Skills/skills-gate.js";
 import type { ContextPacket, HistoryMessage } from "../types.js";
 
 function msg(partial: Partial<HistoryMessage> & { content: string }): HistoryMessage {
@@ -164,5 +168,127 @@ describe("enforcePerIterationBudget", () => {
     expect(result).not.toBe(packet);
     expect(result.history).toHaveLength(2);
     expect(result.history.some((h) => h.isSelf)).toBe(true);
+  });
+});
+
+describe("Stage 3: atomic tool-pair trimming, full token accounting & tenant scope", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("counts toolCalls, toolName, toolCallId, and thinkingBlocks in accountPromptTokens", () => {
+    const plain = msg({ role: "assistant", content: "hi" });
+    const rich = msg({
+      role: "assistant",
+      content: "hi",
+      toolCalls: [{ id: "call_1", name: "read_file", input: { path: "a".repeat(200) } }],
+      thinkingBlocks: [{ type: "thinking", thinking: "t".repeat(200), signature: "sig_123" }],
+    });
+    const a = accountPromptTokens({ systemPrompt: "", history: [plain], userPrompt: "" });
+    const b = accountPromptTokens({ systemPrompt: "", history: [rich], userPrompt: "" });
+    expect(estimateHistoryEntryTokens(rich)).toBeGreaterThan(estimateHistoryEntryTokens(plain));
+    expect(b.totalTokens).toBeGreaterThan(a.totalTokens + 80);
+  });
+
+  it("groupAtomicTurns binds assistant(toolCalls) inseparably with its tool results", () => {
+    const history: HistoryMessage[] = [
+      msg({ role: "user", content: "check files", isSelf: false }),
+      msg({
+        role: "assistant",
+        content: "",
+        isSelf: true,
+        toolCalls: [
+          { id: "c1", name: "read_file", input: { path: "a.ts" } },
+          { id: "c2", name: "read_file", input: { path: "b.ts" } },
+        ],
+      }),
+      msg({ role: "tool", content: "contents-a", toolCallId: "c1", toolName: "read_file" }),
+      msg({ role: "tool", content: "contents-b", toolCallId: "c2", toolName: "read_file" }),
+    ];
+    const groups = groupAtomicTurns(history);
+    expect(groups.map((g) => ({ indices: g.indices, isSelf: g.isSelf }))).toEqual([
+      { indices: [0], isSelf: false },
+      { indices: [1, 2, 3], isSelf: true },
+    ]);
+  });
+
+  it("trimHistoryToCap never splits an assistant(toolCalls) turn from its tool results", () => {
+    const history: HistoryMessage[] = [
+      msg({ role: "user", content: "u".repeat(400), isSelf: false }),
+      msg({
+        role: "assistant",
+        content: "step1",
+        isSelf: true,
+        toolCalls: [{ id: "old_1", name: "read_file", input: { path: "old.ts" } }],
+      }),
+      msg({ role: "tool", content: "o".repeat(800), toolCallId: "old_1", toolName: "read_file" }),
+      msg({
+        role: "assistant",
+        content: "step2",
+        isSelf: true,
+        toolCalls: [{ id: "new_1", name: "read_file", input: { path: "new.ts" } }],
+      }),
+      msg({ role: "tool", content: "n".repeat(800), toolCallId: "new_1", toolName: "read_file" }),
+    ];
+    // Cap forces Pass 1 (drops user turn) + Pass 2 (drops older tool group),
+    // while keeping the newest self assistant(toolCalls) + its tool result intact.
+    const result = trimHistoryToCap(history, { capTokens: 300, fixedTokens: 50 });
+    expect(result.trimmed).toBe(true);
+    expect(result.history.map((h) => ({ role: h.role, callId: h.toolCallId ?? h.toolCalls?.[0]?.id }))).toEqual([
+      { role: "assistant", callId: "new_1" },
+      { role: "tool", callId: "new_1" },
+    ]);
+  });
+
+  it("ContextLimitMiddleware reserves notice tokens before trimming", async () => {
+    const middleware = new ContextLimitMiddleware();
+    const packet: any = {
+      systemPromptBlocks: [{ id: "base", priority: 10, content: "s".repeat(1600) }],
+      history: [
+        msg({ content: "a".repeat(2400), isSelf: false }),
+        msg({ content: "b".repeat(800), isSelf: false }),
+        msg({ content: "c".repeat(400), isSelf: true }),
+      ],
+      userPrompt: "go",
+      policies: { maxTokenBudget: 1000 },
+      metadata: {},
+      tools: [],
+    };
+    await middleware.process(packet, {
+      agent: { id: "a1", name: "Agent", contextTokenCap: 1000 } as any,
+      channelId: "ch-1",
+      workspaceId: "ws-1",
+      runtimeType: "agentic",
+    } as any);
+    expect(packet.systemPromptBlocks.some((b: any) => b.id === "context_limit_notice")).toBe(true);
+    const finalTotal = accountPromptTokens({
+      systemPrompt: packet.systemPromptBlocks.map((b: any) => b.content).join("\n\n"),
+      history: packet.history,
+      userPrompt: packet.userPrompt,
+      tools: packet.tools,
+    }).totalTokens;
+    expect(finalTotal).toBeLessThanOrEqual(1000);
+  });
+
+  it("ToolSchemaMiddleware passes ctx.workspaceId to skillsGate.getResolvedToolsForAgent", async () => {
+    await import("./context-pipeline-manager.js");
+    const { ToolSchemaMiddleware } = await import("./middlewares/tool-schema-middleware.js");
+    const spy = vi.spyOn(skillsGate, "getResolvedToolsForAgent").mockResolvedValue([]);
+    const middleware = new ToolSchemaMiddleware();
+    const packet: any = {
+      systemPromptBlocks: [],
+      history: [],
+      userPrompt: "hi",
+      policies: { maxTokenBudget: 8000 },
+      metadata: {},
+      tools: [],
+    };
+    await middleware.process(packet, {
+      agent: { id: "agent-ws-test", name: "Scoped", authorityLevel: 1 } as any,
+      channelId: "ch-1",
+      workspaceId: "ws-tenant-42",
+      runtimeType: "agentic",
+    } as any);
+    expect(spy).toHaveBeenCalledWith("agent-ws-test", "ws-tenant-42");
   });
 });

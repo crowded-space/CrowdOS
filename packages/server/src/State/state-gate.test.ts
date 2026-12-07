@@ -189,16 +189,16 @@ describe("STATE-002: gate-side emission contract", () => {
       if (src.includes("runsGate.transition(")) direct.push(rel);
     }
     direct.sort();
-    // Ledger STATE-002: the gate itself plus the two documented direct writers
-    // that consolidation must remove (XD-028 tool-executor waits; research child hops).
+    // Ledger STATE-002: the gate itself plus the remaining documented direct writer
+    // (research child hops); Tools/tool-executor.ts approval waits now funnel through stateGate.
     expect(direct).toEqual([
       "Runtime/runtimes/research-runtime.ts",
       "State/state-gate.ts",
-      "Tools/tool-executor.ts",
     ]);
-    // Approval decide paths funnel through stateGate since XD-009; a direct
+    // Approval wait & decide paths funnel through stateGate; a direct
     // call here is a regression back to the no-emit bypass.
     for (const funneled of [
+      "Tools/tool-executor.ts",
       "approvals/approval-sweeper.ts",
       "routes/approvals.ts",
       "shared/sockets/register-socket-server.ts",

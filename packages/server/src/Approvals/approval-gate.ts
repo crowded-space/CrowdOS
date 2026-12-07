@@ -10,8 +10,9 @@ import {
   expirePendingApprovals,
   sweepExpired,
   findPending,
+  listPendingForWorkspace,
 } from "./approval-repository.js";
-import type { ApprovalRow } from "./approval-repository.js";
+import type { ApprovalRow, pendingApprovalWithRun } from "./approval-repository.js";
 import type {
   ApprovalRequest,
   ApprovalRiskClass,
@@ -35,7 +36,7 @@ import {
 } from "./approval-sweeper.js";
 import { emitDecided, type ApprovalDecidedPayload } from "./approval-events.js";
 
-export type { ApprovalRow, ApprovalRequest, ApprovalRiskClass, ApprovalStatus, CreateApprovalInput, DecideApprovalInput, ApprovalDecidedPayload };
+export type { ApprovalRow, pendingApprovalWithRun, ApprovalRequest, ApprovalRiskClass, ApprovalStatus, CreateApprovalInput, DecideApprovalInput, ApprovalDecidedPayload };
 export {
   isApprovalsEnabled,
   computeScopeHash,
@@ -56,6 +57,7 @@ export const approvalGate = {
   getById,
   findPending,
   findPendingByRun,
+  listPendingForWorkspace,
   listByRun,
   findReusableGrant,
   decide,

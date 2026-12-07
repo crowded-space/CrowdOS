@@ -70,7 +70,7 @@ export class RuntimeExecutor {
       // §24 → §25: stabilize intent first, then route. The Router stays
       // authoritative — the intent rides the packet for runtimes to consume.
       const interpreterOutput = interpret({ content: userInput, explicitRuntime })
-      const runtimeType = this.router.route({
+      const routeDecision = this.router.decideAndLog({
         agent,
         preferredRuntime,
         explicitRuntime,
@@ -80,6 +80,8 @@ export class RuntimeExecutor {
         // interpretation is computed, attached to the packet, and never read.
         interpreterOutput,
       })
+      const runtimeType = routeDecision.runtime
+      const rolledBackFrom = routeDecision.rolledBackFrom
 
       let resolvedType = runtimeType
       const runtimes = this.getRuntimeMap()
@@ -100,17 +102,17 @@ export class RuntimeExecutor {
           if (resumeContext) {
             isResume = true
             if (run.status === "queued") {
-              run = await this.walkTransitions(broker, run, ["starting", "running"], "resume_started", null)
+              run = await this.walkTransitions(broker, run, ["starting", "running"], "resume_started", null, rolledBackFrom)
               if (run.status !== "running") throw new Error(`[RuntimeExecutor] Resume failed for run ${run.id}: resume walk ended at ${run.status}, expected running`)
             } else if (run.status === "resumable") {
-              run = await this.walkTransitions(broker, run, ["queued", "starting", "running"], "resume_started", null)
+              run = await this.walkTransitions(broker, run, ["queued", "starting", "running"], "resume_started", null, rolledBackFrom)
               if (run.status !== "running") throw new Error(`[RuntimeExecutor] Resume failed for run ${run.id}: resume walk ended at ${run.status}, expected running`)
             } else if (run.status !== "running") {
               throw new Error(`[RuntimeExecutor] Resume requested for run ${run.id} in status ${run.status} — refusing to execute with stale state`)
             }
           } else if (run.status === "created" || run.status === "queued" || run.status === "starting") {
             // H4: fresh-run / BullMQ retry reuse — adopt the caller's row, never insert a new one.
-            run = await this.walkTransitions(broker, run, ["starting", "running"], "execution_started", null)
+            run = await this.walkTransitions(broker, run, ["starting", "running"], "execution_started", null, rolledBackFrom)
           } else if (run.status !== "running") {
             // B-02: refusing to execute with stale state (matches the resume
             // path above). A warn-and-continue here let non-executable
@@ -120,10 +122,10 @@ export class RuntimeExecutor {
         } else if (resumeContext) {
           throw new Error(`Resume requested but run not found: ${requestedRunId}`)
         } else {
-          run = await this.openRun(broker, agent.id, channelId, workspaceId, resolvedType)
+          run = await this.openRun(broker, agent.id, channelId, workspaceId, resolvedType, rolledBackFrom)
         }
       } else {
-        run = await this.openRun(broker, agent.id, channelId, workspaceId, resolvedType)
+        run = await this.openRun(broker, agent.id, channelId, workspaceId, resolvedType, rolledBackFrom)
       }
 
       // Audit HIGH-2: bind the run row id onto the registry entry's abort
@@ -143,6 +145,11 @@ export class RuntimeExecutor {
         interpreterOutput,
         operatorContext: operatorContext ?? null,
       })
+      packet.metadata.routeDecision = {
+        runtime: resolvedType,
+        reason: routeDecision.reason,
+        ...(rolledBackFrom ? { rolledBackFrom } : {}),
+      }
       if (isResume && resumeContext) {
         (packet as unknown as Record<string, unknown>).resumeContext = resumeContext
       }
@@ -163,7 +170,7 @@ export class RuntimeExecutor {
         if (heartbeat) clearInterval(heartbeat)
       }
 
-      if (run) await this.closeRun(broker, run, result.status)
+      if (run) await this.closeRun(broker, run, result.status, undefined, rolledBackFrom)
 
       // Real token accounting (P1): persist usage for budget enforcement.
       // Off the hot path — the response is already streamed/persisted; budget
@@ -215,14 +222,15 @@ export class RuntimeExecutor {
     agentId: string,
     channelId: string,
     workspaceId: string,
-    runtimeType: string
+    runtimeType: string,
+    rolledBackFrom?: RuntimeType
   ): Promise<RunRow | null> {
     try {
       // RUN-1: rows start in 'created'; the honest chain created→starting→running
       // is walked through the state machine, one durable event per hop.
       const run = await runsGate.create({ agentId, channelId, workspaceId, runtimeType })
       if (!run) return null
-      return await this.walkTransitions(broker, run, ['starting', 'running'], 'execution_started', null)
+      return await this.walkTransitions(broker, run, ['starting', 'running'], 'execution_started', null, rolledBackFrom)
     } catch (err) {
       console.error('[RuntimeExecutor] Failed to record run start:', err)
       return null
@@ -233,7 +241,8 @@ export class RuntimeExecutor {
     broker: EventBroker,
     run: RunRow,
     resultStatus: RuntimeResult['status'],
-    errorCodeOverride?: string
+    errorCodeOverride?: string,
+    rolledBackFrom?: RuntimeType
   ): Promise<void> {
     return (async () => {
       try {
@@ -247,7 +256,7 @@ export class RuntimeExecutor {
           : ['failed']
         const errorCode = errorCodeOverride ?? (target === 'failed' ? resultStatus.toUpperCase() : null)
 
-        await this.walkTransitions(broker, run, hops, `close:${resultStatus}`, errorCode)
+        await this.walkTransitions(broker, run, hops, `close:${resultStatus}`, errorCode, rolledBackFrom)
       } catch (err) {
         console.error('[RuntimeExecutor] Failed to finalize run:', err)
       }
@@ -259,7 +268,8 @@ export class RuntimeExecutor {
     run: RunRow,
     hops: RunStatus[],
     reason: string,
-    lastHopErrorCode: string | null
+    lastHopErrorCode: string | null,
+    rolledBackFrom?: RuntimeType
   ): Promise<RunRow> {
     // CrowdOS §28: sole mutator is stateGate — validate→persist→emit in one place.
     const { stateGate } = await import('../State/state-gate.js')
@@ -275,6 +285,7 @@ export class RuntimeExecutor {
         // XD-002: the run row knows its workspace; thread it so the
         // transition resolves the same DB handle the row was created on.
         workspaceId: (current as unknown as Record<string, unknown>).workspaceId as string | null ?? null,
+        ...(rolledBackFrom ? { rolledBackFrom } : {}),
       })
       if (!outcome) {
         throw new Error(

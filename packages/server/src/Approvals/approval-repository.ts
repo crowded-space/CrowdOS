@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, gt, isNull, lt, desc, or } from "drizzle-orm";
 import { getDb, withTransaction } from "../shared/config/database.js";
-import { approvalRequests } from "../db/schema.js";
+import { approvalRequests, runs } from "../db/schema.js";
 import type { ApprovalRiskClass, ApprovalStatus, CreateApprovalInput, DecideApprovalInput } from "./approval-types.js";
 import { APPROVAL_PENDING_TTL_MS, APPROVAL_REUSABLE_TTL_MS } from "./approval-types.js";
 
 export type ApprovalRow = typeof approvalRequests.$inferSelect;
+export type pendingApprovalWithRun = ApprovalRow & {
+  channelId: string | null;
+  workspaceId: string | null;
+};
 
 function toApprovalStatus(s: string): ApprovalStatus {
   return s as ApprovalStatus;
@@ -214,4 +218,45 @@ export async function findPending(approvalId: string, workspaceId?: string | nul
     .where(and(eq(approvalRequests.id, approvalId), eq(approvalRequests.status, "pending")))
     .limit(1);
   return row ?? null;
+}
+
+/**
+ * List currently pending, non-expired approvals scoped to the active workspace
+ * (and optional channel) so clients can rehydrate pending approval cards on
+ * cold boot and socket reconnect without missing waits.
+ */
+export async function listPendingForWorkspace(
+  workspaceId?: string | null,
+  opts: { channelId?: string | null; limit?: number } = {},
+): Promise<pendingApprovalWithRun[]> {
+  const db = await resolveApprovalReadDb(workspaceId);
+  if (!db) return [];
+  const now = new Date();
+  const limit = Math.min(Math.max(Math.trunc(opts.limit ?? 100), 1), 200);
+  const predicates = [
+    eq(approvalRequests.status, "pending"),
+    or(isNull(approvalRequests.expiresAt), gt(approvalRequests.expiresAt, now)),
+  ];
+  if (workspaceId) {
+    predicates.push(eq(runs.workspaceId, workspaceId));
+  }
+  if (opts.channelId) {
+    predicates.push(eq(runs.channelId, opts.channelId));
+  }
+  const rows = await db
+    .select({
+      approval: approvalRequests,
+      channelId: runs.channelId,
+      workspaceId: runs.workspaceId,
+    })
+    .from(approvalRequests)
+    .innerJoin(runs, eq(approvalRequests.runId, runs.id))
+    .where(and(...predicates))
+    .orderBy(desc(approvalRequests.createdAt))
+    .limit(limit);
+  return rows.map((r) => ({
+    ...r.approval,
+    channelId: r.channelId ?? null,
+    workspaceId: r.workspaceId ?? null,
+  }));
 }

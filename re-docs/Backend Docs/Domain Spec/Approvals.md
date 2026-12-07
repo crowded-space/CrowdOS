@@ -28,13 +28,13 @@ Non-goals (other domains):
 1. Classify + hash: `tool-executor.ts:405` maps Guard verdict to `riskClass` via `approvalGate.mapRisk`, builds truncated preview via `approvalGate.argsPreview` (`tool-executor.ts:406`, `approval-types.ts:109`), hashes `(tool, preview)` to 16-hex scope via `approvalGate.computeScopeHash` (`tool-executor.ts:410`, `approval-types.ts:65`).
 2. Reusable fast path: executor checks `findReusableGrant(tool, scopeHash, requestedBy)` (`tool-executor.ts:415`, `approval-repository.ts:72`); on hit it writes an audit `createApproved` row with 1h expiry (`tool-executor.ts:418-426`, `approval-repository.ts:47`), emits `approval.requested` + `approval.decided` auto-approved (`tool-executor.ts:434-438`), and executes without pausing.
 3. Pending create: on miss, executor builds `expiresAt = now + pendingTtl` and calls `createPending({ runId, toolName, argsPreview, riskClass, requestedBy, scope: scopeHash })` (`tool-executor.ts:451-460`, `approval-repository.ts:43`); repository defaults missing `expiresAt` to pending-TTL (`approval-repository.ts:18`).
-4. Pause run: executor moves `running → waiting_for_approval` via `runsGate.transition` (`tool-executor.ts:468`); emits room-scoped `approval.requested` (`tool-executor.ts:478`).
+4. Pause run: executor moves `running → waiting_for_approval` via `stateGate.applyRunTransition` (`transitionRunForApproval` in `tool-executor.ts`); emits room-scoped `approval.requested`.
 5. Wait: executor blocks on broker `approval.decided` fast path plus exponential DB poll (`getById` per tick) until `approved`/`denied`/`expired`, abort, or TTL-plus-guard ceiling; on TTL lapse it resolves locally as `expired` without writing (sweeper owns expiry).
 6. Decide: operator `POST /api/approvals/:id/decision` or `approval:decide` socket validates `pending` then calls `decide(id, { decision, decidedBy, scope, expiresAt })`; repository atomically claims, then optionally extends `(scope, expiresAt)` for `approved`.
 7. Post-decision: route/socket/executor/sweeper all emit via the single `emitDecided()` helper and idempotently resume `waiting_for_approval → running`.
 8. FS-tool variant: `write_file`/`delete_file`/`edit_file` read channel/workspace `requireApprovalFor` policy, check `findReusableGrant`, and on miss run the same `createPending → waiting → poll` loop with `destructive` risk.
 9. Expiry sweep (sole owner): `sweepApprovalsOnce` fans out per workspace DB; per DB `expirePendingApprovals` runs single `UPDATE ... WHERE pending AND expiresAt < now RETURNING`; each expired row resumes its `waiting_for_approval` run to `running` and emits via `emitDecided()` with `decision: expired` + `workspaceId` tag.
-10. Read/list: `GET /api/approvals?runId=` → `listByRun` newest-first limit 200 (`routes/approvals.ts:11`, `approval-repository.ts:67`); `GET /api/approvals/:id` → `getById` 404 on miss (`routes/approvals.ts:17`, `approval-repository.ts:52`); socket `approval:list` → same `listByRun` (`register-socket-server.ts:1166`).
+10. Read/list: `GET /api/approvals?runId=` → `listByRun` newest-first limit 200 (`routes/approvals.ts`, `approval-repository.ts`); `GET /api/approvals?status=pending` (with optional `channelId`) → `listPendingForWorkspace` returning active unexpired pending approvals joined with `runs` for workspace/channel scoping; `GET /api/approvals/:id` → `getById` 404 on miss; socket `approval:list` → `listByRun`.
 
 ## Current Implementation
 | File | Role |
@@ -64,7 +64,9 @@ Non-goals (other domains):
 - `approvalGate.createApproved` — forces `status: approved` with reusable expiry.
 - `approvalGate.getById` — fetch one row by id (`null` on miss or DB-less local mode); optional `workspaceId`.
 - `approvalGate.findPending` — fetch one row by id only if `pending` (`null` in DB-less local mode); optional `workspaceId`.
+- `pendingApprovalWithRun` — `ApprovalRow` enriched with owning run `channelId` and `workspaceId`.
 - `approvalGate.findPendingByRun` — up to 200 `pending` rows for a run (`[]` in DB-less local mode); optional `workspaceId`.
+- `approvalGate.listPendingForWorkspace` — up to 200 unexpired `pending` rows scoped to `workspaceId` (and optional `channelId`), joined with `runs` (`[]` in DB-less local mode).
 - `approvalGate.listByRun` — up to 200 rows for a run, newest first (`[]` in DB-less local mode); optional `workspaceId`.
 - `approvalGate.findReusableGrant` — unexpired `approved` grant by `(tool, scope, requester)` (`null` in DB-less local mode); optional `workspaceId`.
 - `approvalGate.decide` — atomic pending-only claim + optional reusable extension; `null` on loss/miss.

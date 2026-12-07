@@ -110,13 +110,16 @@ export async function localAppendMessage(
 /** Raw rows newest-first (timestamp desc, seq desc), with optional keyset page. */
 export async function localListRawMessages(
   channelId: string,
-  opts: { limit?: number; before?: { timestamp: Date; seq: number }; workspaceId?: string | null; threadId?: string } = {},
+  opts: { limit?: number; before?: { timestamp: Date; seq: number }; workspaceId?: string | null; threadId?: string | null } = {},
 ): Promise<any[]> {
   const limit = opts.limit ?? 51;
   const rows = await readJsonl(channelId, opts.workspaceId);
   const inChannel = rows.filter((r) => {
     const message = r as unknown as LocalMessageRow;
-    return message.channelId === channelId && (opts.threadId === undefined || message.threadId === opts.threadId);
+    if (message.channelId !== channelId) return false;
+    if (opts.threadId === null) return !message.threadId;
+    if (opts.threadId !== undefined) return message.threadId === opts.threadId;
+    return true;
   });
   const filtered = opts.before
     ? inChannel.filter((r) => {

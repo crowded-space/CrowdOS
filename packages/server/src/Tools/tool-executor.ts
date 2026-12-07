@@ -201,6 +201,39 @@ function waitForApprovalDecision(opts: {
   });
 }
 
+/**
+ * Route ToolExecutor approval pause/resume transitions through stateGate
+ * (CrowdOS §28 Invariant #1) so `run.status_changed` (`waiting_for_approval`
+ * <-> `running`) reaches subscribed clients immediately.
+ */
+async function transitionRunForApproval(
+  runId: string,
+  to: "waiting_for_approval" | "running",
+  reason: string,
+  partialCtx: Partial<ToolExecutionContext> | undefined,
+  workspaceId: string | null | undefined,
+): Promise<void> {
+  try {
+    const { stateGate } = await import("../State/state-gate.js");
+    const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
+    const { globalBroker } = await import("../shared/sockets/register-socket-server.js").catch(() => ({ globalBroker: null }));
+    const broker =
+      ((partialCtx as unknown as { broker?: unknown })?.broker as any) ??
+      (globalBroker as any) ??
+      (getSharedBroker() as any) ??
+      null;
+    await stateGate.applyRunTransition({
+      runId,
+      to,
+      reason,
+      broker,
+      workspaceId: workspaceId ?? null,
+    });
+  } catch (terr: any) {
+    console.warn(`[ToolExecutor] transition to ${to} failed for run ${runId}:`, terr?.message ?? terr);
+  }
+}
+
 async function runBoundedPool<T>(items: T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
   let cursor = 0;
   const runners = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
@@ -528,10 +561,14 @@ export class ToolExecutor {
               throw new Error(`Failed to create approval request: ${(e as Error)?.message || String(e)}`);
             }
 
-            // Transition run WAITING_FOR_APPROVAL (RUN-1 state machine)
-            try {
-              await runsGate.transition(runId, "waiting_for_approval", `approval_required:${toolId}:${riskClass}`);
-            } catch {}
+            // Transition run WAITING_FOR_APPROVAL via stateGate (§28 Invariant #1)
+            await transitionRunForApproval(
+              runId,
+              "waiting_for_approval",
+              `approval_required:${toolId}:${riskClass}`,
+              partialCtx,
+              workspaceIdForEvent,
+            );
 
             // Emit approval.requested (room-scoped)
             try {
@@ -579,7 +616,7 @@ export class ToolExecutor {
             if (abortSignal?.aborted || awaited.row === null) {
               // Distinguish abort vs disappeared
               const check = awaited.row === null && abortSignal?.aborted ? 'approval_cancelled' : 'approval_not_found';
-              try { await runsGate.transition(runId, "running", check); } catch (terr: any) { console.warn(`[ToolExecutor] transition to running failed for run ${runId}:`, terr?.message ?? terr); }
+              await transitionRunForApproval(runId, "running", check, partialCtx, workspaceIdForEvent);
               if (abortSignal?.aborted) throw new Error(`Tool "${toolId}" approval wait cancelled by user.`);
               throw new Error(`Approval ${pendingRow.id} disappeared — denying command.`);
             }
@@ -609,10 +646,10 @@ export class ToolExecutor {
 
             if (decidedRow!.status === "approved") {
               // Resume run RUNNING and fall through to handler execution
-              try { await runsGate.transition(runId, "running", "approval_granted"); } catch (terr: any) { console.warn(`[ToolExecutor] transition to running failed for run ${runId}:`, terr?.message ?? terr); }
+              await transitionRunForApproval(runId, "running", "approval_granted", partialCtx, workspaceIdForEvent);
             } else {
               // DENY / EXPIRED: resume RUNNING but fail the tool safely; run continues per APR-1 policy (documented)
-              try { await runsGate.transition(runId, "running", `approval_${decidedRow!.status}`); } catch (terr: any) { console.warn(`[ToolExecutor] transition failed for run ${runId}:`, terr?.message ?? terr); }
+              await transitionRunForApproval(runId, "running", `approval_${decidedRow!.status}`, partialCtx, workspaceIdForEvent);
               const reasonMap: Record<string, string> = {
                 denied: `approval denied by operator`,
                 expired: `approval expired (TTL default-deny)`,
@@ -803,7 +840,13 @@ export class ToolExecutor {
               scope: scopeHash,
               expiresAt,
             });
-            try { await runsGate.transition(runId, "waiting_for_approval", `approval_required:${toolId}:${riskClass}`); } catch (terr: any) { console.warn(`[ToolExecutor] transition to waiting_for_approval failed for run ${runId}:`, terr?.message ?? terr); }
+            await transitionRunForApproval(
+              runId,
+              "waiting_for_approval",
+              `approval_required:${toolId}:${riskClass}`,
+              partialCtx,
+              workspaceIdForEvent,
+            );
             // Emit approval.requested
             try {
               const { getSharedBroker } = await import("../EventBroker/event-broker-gate.js");
@@ -830,7 +873,13 @@ export class ToolExecutor {
             });
             const decidedRow: ApprovalRow = awaitedFs.row;
             if (abortSignal?.aborted || !decidedRow) {
-              try { await runsGate.transition(runId, "running", abortSignal?.aborted ? "approval_cancelled" : "approval_not_found"); } catch (terr: any) { console.warn(`[ToolExecutor] transition to running failed for run ${runId}:`, terr?.message ?? terr); }
+              await transitionRunForApproval(
+                runId,
+                "running",
+                abortSignal?.aborted ? "approval_cancelled" : "approval_not_found",
+                partialCtx,
+                workspaceIdForEvent,
+              );
               throw new Error(decidedRow === null && abortSignal?.aborted ? `Tool "${toolId}" approval wait cancelled by user.` : `Approval ${pendingRow.id} disappeared — denying FS operation.`);
             }
             if (!awaitedFs.fromBroker) {
@@ -853,9 +902,9 @@ export class ToolExecutor {
               } catch {}
             }
             if (decidedRow.status === "approved") {
-              try { await runsGate.transition(runId, "running", "approval_granted"); } catch (terr: any) { console.warn(`[ToolExecutor] transition to running failed for run ${runId}:`, terr?.message ?? terr); }
+              await transitionRunForApproval(runId, "running", "approval_granted", partialCtx, workspaceIdForEvent);
             } else {
-              try { await runsGate.transition(runId, "running", `approval_${decidedRow.status}`); } catch (terr: any) { console.warn(`[ToolExecutor] transition failed for run ${runId}:`, terr?.message ?? terr); }
+              await transitionRunForApproval(runId, "running", `approval_${decidedRow.status}`, partialCtx, workspaceIdForEvent);
               const why = decidedRow.status === "denied" ? "approval denied by operator" : `approval ${decidedRow.status}`;
               throw new Error(`Safety ASK denied: FS ${toolOp} on "${(args as any).path}" — ${why} (run ${runId} resumed, tool failed safely)`);
             }

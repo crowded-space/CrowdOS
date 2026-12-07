@@ -84,4 +84,20 @@ describe("messageGate.getThreadPage Local pagination", () => {
       { messages: [revived(rows[0])], nextCursor: null },
     ]);
   });
+
+  it("messageGate.listRecent excludes thread replies by default and filters explicitly when threadId is provided", async () => {
+    const rows = [
+      threadMessage("main-1", "2026-01-01T00:00:01.000Z", 1, null),
+      threadMessage("reply-1", "2026-01-01T00:00:02.000Z", 2, THREAD_ID),
+      threadMessage("main-2", "2026-01-01T00:00:03.000Z", 3, null),
+      threadMessage("reply-2", "2026-01-01T00:00:04.000Z", 4, THREAD_ID),
+    ];
+    for (const row of rows) await appendJsonl(CHANNEL_ID, row, WORKSPACE_ID);
+
+    const mainOnly = await messageGate.listRecent(CHANNEL_ID, 10);
+    expect(mainOnly.map((m) => m.id)).toEqual(["main-2", "main-1"]);
+
+    const threadOnly = await messageGate.listRecent(CHANNEL_ID, 10, undefined, { threadId: THREAD_ID });
+    expect(threadOnly.map((m) => m.id)).toEqual(["reply-2", "reply-1"]);
+  });
 });

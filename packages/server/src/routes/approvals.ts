@@ -4,9 +4,15 @@ import { approvalGate, emitDecided } from "../Approvals/approval-gate.js";
 import { runsGate } from "../Runs/runs-gate.js";
 import { validatorCompiler } from "../shared/core/validation.js";
 
-const approvalsQuerySchema = z.object({
-  runId: z.string().min(1),
-});
+const approvalsQuerySchema = z
+  .object({
+    runId: z.string().min(1).optional(),
+    status: z.enum(["pending"]).optional(),
+    channelId: z.string().min(1).optional(),
+  })
+  .refine((q) => Boolean(q.runId || q.status === "pending"), {
+    message: "Either runId or status=pending is required",
+  });
 
 const approvalIdParamsSchema = z.object({
   id: z.string().min(1),
@@ -33,22 +39,26 @@ export async function approvalsRoutes(app: FastifyInstance) {
     app.setValidatorCompiler(validatorCompiler);
   }
 
-  // List approvals for a run
+  // List approvals for a run, or list pending approvals for the active workspace (?status=pending)
   // Local-first: loopback is the trust boundary; no role gates (single user).
   app.get<{ Querystring: z.infer<typeof approvalsQuerySchema> }>(
     "/api/approvals",
     { schema: { querystring: approvalsQuerySchema } },
     async (request, reply) => {
-      const { runId } = request.query;
+      const { runId, status, channelId } = request.query;
       const workspaceId = workspaceIdFrom(request);
-      if (workspaceId) {
-        const run = await runsGate.getById(runId, workspaceId);
-        if (run && run.workspaceId !== workspaceId) {
-          return reply.status(403).send({ error: "Forbidden", message: "Run belongs to another workspace" });
+      if (runId) {
+        if (workspaceId) {
+          const run = await runsGate.getById(runId, workspaceId);
+          if (run && run.workspaceId !== workspaceId) {
+            return reply.status(403).send({ error: "Forbidden", message: "Run belongs to another workspace" });
+          }
         }
+        const rows = await approvalGate.listByRun(runId, workspaceId);
+        return reply.send({ runId, approvals: rows });
       }
-      const rows = await approvalGate.listByRun(runId, workspaceId);
-      return reply.send({ runId, approvals: rows });
+      const rows = await approvalGate.listPendingForWorkspace(workspaceId, { channelId: channelId ?? null });
+      return reply.send({ status: status ?? "pending", approvals: rows });
     },
   );
 

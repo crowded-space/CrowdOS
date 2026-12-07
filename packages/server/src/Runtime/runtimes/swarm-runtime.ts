@@ -276,7 +276,7 @@ export class SwarmRuntime extends BaseRuntime {
           packet.authorityLevel,
           finalResponse,
           false,
-          packet.runId ? { runId: packet.runId } : undefined,
+          this.buildFinalMessageMetadata(packet),
           undefined,
           packet.workspaceId
         )

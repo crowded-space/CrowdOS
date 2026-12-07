@@ -348,7 +348,7 @@ export class AgenticRuntime extends BaseRuntime {
         broker, packet.channelId, packet.agentId,
         packet.agentName, packet.authorityLevel,
         responseToPersist, false,
-        packet.runId ? { runId: packet.runId } : undefined,
+        this.buildFinalMessageMetadata(packet),
         undefined,
         packet.workspaceId
       )

@@ -76,14 +76,97 @@ export interface PromptTokenAccount {
   totalTokens: number;
 }
 
+/** Estimate tokens for one history entry, including tool call payloads and thinking blocks. */
+export function estimateHistoryEntryTokens(
+  h: Pick<HistoryMessage, "content"> &
+    Partial<Pick<HistoryMessage, "toolCalls" | "toolName" | "toolCallId" | "thinkingBlocks" | "reasoningItems">>
+): number {
+  let tokens = estimateTokens(h.content || "");
+  if (h.toolName) tokens += estimateTokens(h.toolName);
+  if (h.toolCallId) tokens += estimateTokens(h.toolCallId);
+  if (h.toolCalls && h.toolCalls.length > 0) {
+    try {
+      tokens += estimateTokens(JSON.stringify(h.toolCalls));
+    } catch {}
+  }
+  if (h.thinkingBlocks && h.thinkingBlocks.length > 0) {
+    try {
+      tokens += estimateTokens(JSON.stringify(h.thinkingBlocks));
+    } catch {}
+  }
+  if (h.reasoningItems && h.reasoningItems.length > 0) {
+    try {
+      tokens += estimateTokens(JSON.stringify(h.reasoningItems));
+    } catch {}
+  }
+  return tokens;
+}
+
+export interface atomicTurnGroup {
+  indices: number[];
+  isSelf: boolean;
+  tokens: number;
+}
+
+/**
+ * Partition history into atomic turn groups so trimming never splits an
+ * assistant(toolCalls) turn from its immediately following role:'tool' results
+ * (which causes provider HTTP 400 orphan tool_use/tool_result errors).
+ * Unattached role:'tool' entries (with no preceding assistant toolCalls) remain
+ * standalone non-self groups so they stay trimmable before any SELF turn.
+ */
+export function groupAtomicTurns<M extends HistoryMessage>(
+  history: ReadonlyArray<M>,
+  tokenCounts?: ReadonlyArray<number>
+): atomicTurnGroup[] {
+  const groups: atomicTurnGroup[] = [];
+  let i = 0;
+  while (i < history.length) {
+    const entry = history[i];
+    const entryTokens = tokenCounts ? tokenCounts[i] : estimateHistoryEntryTokens(entry);
+    if (entry.role === "assistant" && Array.isArray(entry.toolCalls) && entry.toolCalls.length > 0) {
+      const indices: number[] = [i];
+      let groupTokens = entryTokens;
+      let isSelf = Boolean(entry.isSelf);
+      const expectedCallIds = new Set(
+        entry.toolCalls.map((tc) => tc.id).filter((id): id is string => typeof id === "string" && id.length > 0)
+      );
+      let j = i + 1;
+      while (j < history.length && history[j].role === "tool") {
+        const toolEntry = history[j];
+        if (
+          expectedCallIds.size > 0 &&
+          toolEntry.toolCallId &&
+          !expectedCallIds.has(toolEntry.toolCallId)
+        ) {
+          break;
+        }
+        indices.push(j);
+        groupTokens += tokenCounts ? tokenCounts[j] : estimateHistoryEntryTokens(toolEntry);
+        if (toolEntry.isSelf) isSelf = true;
+        j++;
+      }
+      groups.push({ indices, isSelf, tokens: groupTokens });
+      i = j;
+    } else {
+      groups.push({ indices: [i], isSelf: Boolean(entry.isSelf), tokens: entryTokens });
+      i++;
+    }
+  }
+  return groups;
+}
+
 /**
  * Estimate the token footprint of an assembled prompt exactly as the provider
  * adapter will receive it: systemPrompt + (preview-prefixed userPrompt) +
- * every history entry + serialized tool schemas.
+ * every history entry (including toolCalls / thinkingBlocks) + serialized tool schemas.
  */
 export function accountPromptTokens(input: {
   systemPrompt: string;
-  history: ReadonlyArray<Pick<HistoryMessage, "content">>;
+  history: ReadonlyArray<
+    Pick<HistoryMessage, "content"> &
+      Partial<Pick<HistoryMessage, "toolCalls" | "toolName" | "toolCallId" | "thinkingBlocks" | "reasoningItems">>
+  >;
   userPrompt: string;
   memoryPreviewBlock?: string;
   tools?: LLMToolDefinition[] | null;
@@ -92,7 +175,7 @@ export function accountPromptTokens(input: {
   const userChars = input.memoryPreviewBlock
     ? input.memoryPreviewBlock.length + 2 + input.userPrompt.length
     : input.userPrompt.length;
-  const historyTokens = input.history.map((h) => estimateTokens(h.content));
+  const historyTokens = input.history.map((h) => estimateHistoryEntryTokens(h));
   const systemPromptTokens = estimateTokens(input.systemPrompt);
   const userPromptTokens = Math.ceil(userChars / CHARS_PER_TOKEN);
   const toolSchemaTokens = estimateToolSchemaTokens(input.tools);
@@ -128,7 +211,7 @@ export function trimHistoryToCap<M extends HistoryMessage>(
   history: M[],
   opts: { capTokens: number; fixedTokens: number }
 ): TrimmedHistory<M> {
-  const tokens = history.map((h) => estimateTokens(h.content));
+  const tokens = history.map((h) => estimateHistoryEntryTokens(h));
   const totalBefore = opts.fixedTokens + tokens.reduce((sum, t) => sum + t, 0);
 
   let excess = totalBefore - opts.capTokens;
@@ -136,23 +219,25 @@ export function trimHistoryToCap<M extends HistoryMessage>(
     return { history, trimmed: false, removedCount: 0, removedTokens: 0, totalTokensBefore: totalBefore, totalTokensAfter: totalBefore };
   }
 
+  const groups = groupAtomicTurns(history, tokens);
   const removedFlags = new Array<boolean>(history.length).fill(false);
-  let lastSelfIndex = -1;
-  for (let i = 0; i < history.length; i++) {
-    if (history[i].isSelf) lastSelfIndex = i;
+  let lastSelfGroupIdx = -1;
+  for (let g = 0; g < groups.length; g++) {
+    if (groups[g].isSelf) lastSelfGroupIdx = g;
   }
 
-  // Pass 1: oldest non-self first
-  for (let i = 0; i < history.length && excess > 0; i++) {
-    if (history[i].isSelf) continue;
-    removedFlags[i] = true;
-    excess -= tokens[i];
+  // Pass 1: oldest non-self atomic groups first
+  for (let g = 0; g < groups.length && excess > 0; g++) {
+    if (groups[g].isSelf) continue;
+    for (const idx of groups[g].indices) removedFlags[idx] = true;
+    excess -= groups[g].tokens;
   }
-  // Pass 2: oldest self next, protecting the newest self turn
-  for (let i = 0; i < history.length && excess > 0; i++) {
-    if (!history[i].isSelf || i === lastSelfIndex) continue;
-    removedFlags[i] = true;
-    excess -= tokens[i];
+  // Pass 2: oldest self atomic groups next, protecting the newest self group
+  // (including its attached role:'tool' results so tool pairs stay intact).
+  for (let g = 0; g < groups.length && excess > 0; g++) {
+    if (!groups[g].isSelf || g === lastSelfGroupIdx) continue;
+    for (const idx of groups[g].indices) removedFlags[idx] = true;
+    excess -= groups[g].tokens;
   }
 
   const kept: M[] = [];

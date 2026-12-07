@@ -53,6 +53,11 @@ export interface ExecutionMetadata {
   modelName: string
   modelModuleId: string
   startedAt: Date
+  routeDecision?: {
+    runtime: RuntimeType
+    reason: string
+    rolledBackFrom?: RuntimeType
+  }
 }
 
 // CrowdOS §24: semantic stabilization only — targets, communication mode,

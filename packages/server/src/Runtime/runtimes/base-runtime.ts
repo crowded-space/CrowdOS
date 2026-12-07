@@ -64,6 +64,17 @@ export abstract class BaseRuntime implements IRuntime {
     })()
   }
 
+  /** Build final persisted message metadata carrying runId, runtimeType, and any rollback report. */
+  protected buildFinalMessageMetadata(packet: ContextPacket): Record<string, unknown> | undefined {
+    const meta: Record<string, unknown> = {}
+    if (packet.runId) meta.runId = packet.runId
+    const runtimeType = packet.metadata?.runtimeType ?? this.type
+    if (runtimeType) meta.runtimeType = runtimeType
+    const rolledBackFrom = packet.metadata?.routeDecision?.rolledBackFrom
+    if (rolledBackFrom) meta.rolledBackFrom = rolledBackFrom
+    return Object.keys(meta).length > 0 ? meta : undefined
+  }
+
   /** Extract hook/brief summary fields from a monologue for the reflection note. */
   protected summarizeThoughts(thoughts: string): { hook: string; brief: string; cleanBrief: string } {
     const cleanThoughts = thoughts.trim()
@@ -114,7 +125,7 @@ export abstract class BaseRuntime implements IRuntime {
           broker, packet.channelId, packet.agentId,
           packet.agentName, packet.authorityLevel,
           failureMsg, false,
-          packet.runId ? { runId: packet.runId } : undefined,
+          this.buildFinalMessageMetadata(packet),
           undefined,
           packet.workspaceId
         )

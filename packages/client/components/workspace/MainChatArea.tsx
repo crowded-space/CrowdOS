@@ -135,9 +135,7 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
     setDraft,
     clearDraft,
     outbox,
-    queueSend,
-    appliesTo,
-    setAppliesTo
+    queueSend
   } = useCrowdOSStore(useShallow(s => ({
     workspaces: s.workspaces,
     activeWorkspaceId: s.activeWorkspaceId,
@@ -171,8 +169,6 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
     clearDraft: s.clearDraft,
     outbox: s.outbox,
     queueSend: s.queueSend,
-    appliesTo: s.appliesTo,
-    setAppliesTo: s.setAppliesTo,
   })));
 
   const { showSuccess, showInfo, showError } = useToast();
@@ -1697,25 +1693,7 @@ export default function MainChatArea({ onOpenSearch, onOpenSidebar }: MainChatAr
             </div>
           )}
 
-          {/* Phase E: follow-up scope while a run is active. Queue-don't-lock:
-              the composer stays usable during runs; this chooses whether the
-              next send applies to the current run or starts the next turn. */}
-          {isSending && activeChannelId && (
-            <div className="flex items-center gap-1.5 px-4 pb-1.5" role="group" aria-label="Follow-up scope">
-              <span className="text-[10px] font-mono text-zinc-500">Applies to</span>
-              {(['current', 'next'] as const).map(scope => (
-                <button
-                  key={scope}
-                  type="button"
-                  onClick={() => setAppliesTo(activeChannelId, scope)}
-                  aria-pressed={(appliesTo[activeChannelId] ?? 'next') === scope}
-                  className={`px-2 py-1 text-[10px] font-mono rounded-md border transition cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 ${(appliesTo[activeChannelId] ?? 'next') === scope ? 'bg-indigo-500/15 border-indigo-500/30 text-indigo-200' : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'}`}
-                >
-                  {scope === 'current' ? 'Current run' : 'Next turn'}
-                </button>
-              ))}
-            </div>
-          )}
+          {/* Decision D3 = Option B: follow-up "Applies to" toggle hidden until Stage 6 wires server-side steering. */}
 
           {/* Action Bar — thumb-zone optimized, 44px min */}
           <div className="flex items-center justify-between p-2 pt-1 select-none shrink-0 gap-2">

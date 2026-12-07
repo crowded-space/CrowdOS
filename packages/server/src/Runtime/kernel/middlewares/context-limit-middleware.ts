@@ -47,11 +47,14 @@ export class ContextLimitMiddleware implements IContextMiddleware {
 
     if (account.totalTokens <= effectiveCap) return;
 
+    const CONTEXT_LIMIT_NOTICE_TOKENS = 50;
     const historyTokensTotal = account.historyTokens.reduce((sum, t) => sum + t, 0);
     const originalLen = packet.history.length;
     const result = trimHistoryToCap(packet.history, {
       capTokens: effectiveCap,
-      fixedTokens: account.totalTokens - historyTokensTotal,
+      // Reserve tokens for the context_limit_notice block appended below so
+      // adding the notice itself cannot re-overflow effectiveCap.
+      fixedTokens: account.totalTokens - historyTokensTotal + CONTEXT_LIMIT_NOTICE_TOKENS,
     });
     if (!result.trimmed) return;
 

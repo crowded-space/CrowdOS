@@ -417,6 +417,7 @@ export class ToolRegistry {
       },
       dangerLevel: "moderate",
       authLevelRequired: 3,
+      timeoutMs: 300_000,
       handler: async (args, ctx) => {
         if (!Guard.isCommandWhitelisted(args.command)) {
           return { success: false, output: "", error: `Command '${args.command}' is not in the safe whitelist.` };

@@ -352,3 +352,154 @@ describe("cold start, leave reload, and hash hydration", () => {
     expect(state.messages.map((m) => m.content)).toEqual(["Restored message from server"]);
   });
 });
+
+describe("Stage 3: stream finalization metadata preservation & pending approval hydration", () => {
+  it("preserves runId/runtimeType/rolledBackFrom on final message:new when monologue exists and ignores tool-result monologue rows", async () => {
+    vi.stubGlobal("localStorage", makeLocalStorage());
+    vi.resetModules();
+    const { useCrowdOSStore: freshStore } = await import("./crowd-os-store");
+    freshStore.setState({
+      workspaces: [WS_SEED as any],
+      activeWorkspaceId: "ws-seed",
+      activeChannelId: "ch-general",
+      messages: [],
+    } as any);
+
+    const onMessageNew = socketMocks.handlers["message:new"];
+    expect(typeof onMessageNew).toBe("function");
+
+    // Step 1 thought
+    onMessageNew({
+      id: "mono-1",
+      channelId: "ch-general",
+      workspaceId: "ws-seed",
+      authorId: "agent-1",
+      authorName: "Scout",
+      authorType: "agent",
+      isInternalMonologue: true,
+      content: "First reasoning step.",
+      timestamp: "2026-01-01T00:00:01.000Z",
+    });
+
+    // Tool result audit row with isInternalMonologue: true must NOT overwrite monologue
+    onMessageNew({
+      id: "tool-row-1",
+      channelId: "ch-general",
+      workspaceId: "ws-seed",
+      authorId: "agent-1",
+      authorName: "Scout",
+      authorType: "agent",
+      isInternalMonologue: true,
+      content: "🛠️ [Tool Result: read_file]\nfile contents",
+      toolCalls: [{ name: "read_file", args: { path: "a.ts" }, result: "file contents" }],
+      timestamp: "2026-01-01T00:00:02.000Z",
+    });
+
+    // Step 2 thought appends instead of overwriting Step 1
+    onMessageNew({
+      id: "mono-2",
+      channelId: "ch-general",
+      workspaceId: "ws-seed",
+      authorId: "agent-1",
+      authorName: "Scout",
+      authorType: "agent",
+      isInternalMonologue: true,
+      content: "Second reasoning step.",
+      timestamp: "2026-01-01T00:00:03.000Z",
+    });
+
+    // Final agent message with runId, runtimeType, rolledBackFrom
+    onMessageNew({
+      id: "final-1",
+      channelId: "ch-general",
+      workspaceId: "ws-seed",
+      authorId: "agent-1",
+      authorName: "Scout",
+      authorType: "agent",
+      isInternalMonologue: false,
+      content: "Final answer.",
+      metadata: {
+        runId: "run-meta-1",
+        runtimeType: "agentic",
+        rolledBackFrom: "research",
+      },
+      timestamp: "2026-01-01T00:00:04.000Z",
+    });
+
+    const stored = freshStore.getState().messages.find((m) => m.id === "final-1");
+    expect(stored?.metadata).toEqual({
+      runId: "run-meta-1",
+      runtimeType: "agentic",
+      rolledBackFrom: "research",
+      monologue: "First reasoning step.\n\nSecond reasoning step.",
+    });
+  });
+
+  it("rehydrates pending approvals on hydratePendingApprovals and socket reconnect", async () => {
+    const ls = makeLocalStorage();
+    vi.stubGlobal("localStorage", ls);
+    vi.resetModules();
+    const { useCrowdOSStore: freshStore } = await import("./crowd-os-store");
+
+    freshStore.setState({
+      workspaces: [WS_SEED as any],
+      activeWorkspaceId: "ws-seed",
+      activeChannelId: "ch-general",
+      approvalRequests: [],
+    } as any);
+
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = typeof input === "string" ? input : String((input as Request).url ?? input);
+      if (url.includes("/api/approvals?status=pending")) {
+        return jsonRes(true, 200, {
+          status: "pending",
+          approvals: [
+            {
+              id: "apr-pending-1",
+              runId: "run-wait-1",
+              toolName: "execute_bash",
+              argsPreview: { command: "npm install zod" },
+              riskClass: "install",
+              status: "pending",
+              requestedBy: "agent-1",
+              scope: "scope-1",
+              expiresAt: "2099-01-01T00:00:00.000Z",
+              channelId: "ch-general",
+              workspaceId: "ws-seed",
+            },
+          ],
+        });
+      }
+      if (url.includes("/api/runs")) {
+        return jsonRes(true, 200, { runs: [], durable: true });
+      }
+      if (url.includes("/api/channels/ch-general/events")) {
+        return jsonRes(true, 200, { events: [], lastSeq: 0 });
+      }
+      return jsonRes(true, 200, []);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Simulate disconnect -> reconnect
+    socketMocks.handlers["disconnect"]?.();
+    await socketMocks.handlers["connect"]?.();
+    // Flush async microtasks for fire-and-forget hydratePendingApprovals
+    await new Promise((r) => setTimeout(r, 20));
+
+    const approvals = freshStore.getState().approvalRequests;
+    expect(approvals).toEqual([
+      {
+        id: "apr-pending-1",
+        runId: "run-wait-1",
+        tool: "execute_bash",
+        argsPreview: { command: "npm install zod" },
+        riskClass: "install",
+        status: "pending",
+        channelId: "ch-general",
+        scope: "scope-1",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        requestedBy: "agent-1",
+      },
+    ]);
+  });
+});

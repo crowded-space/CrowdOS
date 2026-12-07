@@ -854,6 +854,7 @@ interface CrowdOSState {
   // Retry (existing POST resume) are the only actions.
   jobsByRun: Record<string, jobRow>;
   hydrateRuns: (workspaceId?: string | null) => Promise<void>;
+  hydratePendingApprovals: (workspaceId?: string | null) => Promise<void>;
   stopRun: (runId: string) => void;
   // Phase D: inbox Later flag, local-only (no server defer endpoint exists).
   // Deferred approval ids hide from Pending but stay listed under Later.
@@ -1172,9 +1173,12 @@ const initialSelectedMode: ComposerMode = (() => {
       emitChannelJoinDebounced(activeCh);
       wasDisconnected = false;
     }
-    // Reconcile server run truth on connect/reconnect so stale mirror rows never linger.
+    // Reconcile server run truth & pending approvals on connect/reconnect so stale rows never linger.
     const activeWs = get().activeWorkspaceId;
-    if (activeWs) void get().hydrateRuns(activeWs);
+    if (activeWs) {
+      void get().hydrateRuns(activeWs);
+      void get().hydratePendingApprovals(activeWs);
+    }
     // Flush outbox after gap replay so replayed history lands first.
     try { get().flushOutbox(); } catch {}
   };
@@ -1327,7 +1331,17 @@ const initialSelectedMode: ComposerMode = (() => {
     if (!msg || isForeignWorkspacePayload(msg)) return;
     if (typeof seq === 'number' && msg.channelId) persistSeq(msg.channelId, seq);
     if (msg.isInternalMonologue) {
-      pendingMonologueBuffers[msg.authorId] = msg.content;
+      // Do not overwrite pending reasoning monologue with internal tool-result audit rows.
+      const isToolResultRow =
+        (Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0) ||
+        (typeof msg.content === 'string' && msg.content.startsWith('🛠️ [Tool Result:'));
+      if (isToolResultRow) {
+        return;
+      }
+      if (typeof msg.content === 'string' && msg.content.trim().length > 0) {
+        const prev = pendingMonologueBuffers[msg.authorId];
+        pendingMonologueBuffers[msg.authorId] = prev ? `${prev}\n\n${msg.content}` : msg.content;
+      }
       return;
     }
     if (msg.authorType === 'agent') {
@@ -1343,6 +1357,16 @@ const initialSelectedMode: ComposerMode = (() => {
     const monologue = msg.authorType === 'agent' && pendingMonologueBuffers[msg.authorId]
       ? stripToolCalls(pendingMonologueBuffers[msg.authorId])
       : undefined;
+    const baseMetadata: Record<string, any> = msg.metadata ? { ...msg.metadata } : {};
+    const mergedMonologue =
+      monologue ??
+      (baseMetadata.monologue ? stripToolCalls(baseMetadata.monologue) : undefined);
+    if (mergedMonologue) {
+      baseMetadata.monologue = mergedMonologue;
+    } else {
+      delete baseMetadata.monologue;
+    }
+    const mergedMetadata = Object.keys(baseMetadata).length > 0 ? baseMetadata : undefined;
     const mapped: Message = {
       id: msg.id,
       type: msg.authorType === 'user' ? 'human' : msg.authorType === 'system' ? 'system' : 'agent',
@@ -1353,11 +1377,7 @@ const initialSelectedMode: ComposerMode = (() => {
       channelId: msg.channelId,
       timestamp: msg.timestamp ? new Date(msg.timestamp).toISOString() : new Date().toISOString(),
       mentions: msg.mentions?.map((m: any) => m.targetName) || [],
-      metadata: monologue
-        ? { monologue }
-        : (msg.metadata
-            ? { ...msg.metadata, monologue: msg.metadata.monologue ? stripToolCalls(msg.metadata.monologue) : undefined }
-            : undefined),
+      metadata: mergedMetadata,
       turnStatus: (msg as any).turnStatus || (msg as any).metadata?.turnStatus || undefined
     };
 
@@ -2741,6 +2761,7 @@ const initialSelectedMode: ComposerMode = (() => {
           }
           set({ jobsByRun: mergedJobs });
           void get().hydrateRuns(targetWsId);
+          void get().hydratePendingApprovals(targetWsId);
         }
 
         // Trigger active channel messages reload
@@ -4684,6 +4705,46 @@ const initialSelectedMode: ComposerMode = (() => {
       }
       set({ jobsByRun: nextJobs, runRuntimeByRun: nextRuntimes });
       persistJobsByRun(nextJobs, targetWsId);
+    },
+
+    hydratePendingApprovals: async (workspaceId) => {
+      const targetWsId = workspaceId ?? get().activeWorkspaceId;
+      if (!targetWsId) return;
+      let res: Awaited<ReturnType<typeof apiClient.listPendingApprovals>> | null = null;
+      try {
+        res = await apiClient.listPendingApprovals();
+      } catch {
+        return;
+      }
+      if (!res || !Array.isArray(res.approvals)) return;
+      if (get().activeWorkspaceId !== targetWsId) return;
+
+      const serverPending: ApprovalRequest[] = res.approvals
+        .filter((row) => !row.workspaceId || row.workspaceId === targetWsId)
+        .map((row) => ({
+          id: row.id,
+          runId: row.runId,
+          tool: row.toolName || 'unknown',
+          argsPreview: (row.argsPreview as Record<string, unknown> | null) ?? null,
+          riskClass: row.riskClass || 'general',
+          status: 'pending' as const,
+          channelId: row.channelId ?? null,
+          scope: row.scope ?? null,
+          expiresAt: row.expiresAt ?? null,
+          requestedBy: row.requestedBy ?? null,
+        }));
+
+      const serverIds = new Set(serverPending.map((r) => r.id));
+      set((state: any) => {
+        const prev = (state.approvalRequests as ApprovalRequest[]) || [];
+        const decidedKept = prev.filter((r) => r.status !== 'pending' && !serverIds.has(r.id));
+        const mergedPending = serverPending.map((srv) => {
+          const existing = prev.find((p) => p.id === srv.id);
+          if (existing && existing.status !== 'pending') return existing;
+          return { ...srv, channelId: srv.channelId ?? existing?.channelId ?? null };
+        });
+        return { approvalRequests: [...decidedKept, ...mergedPending] };
+      });
     },
 
     retryRun: async (runId) => {

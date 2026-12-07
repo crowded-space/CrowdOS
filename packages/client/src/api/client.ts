@@ -481,6 +481,31 @@ export const apiClient = {
       'Failed to decide approval'
     );
   },
+  async listPendingApprovals(channelId?: string | null) {
+    const query = channelId
+      ? `status=pending&channelId=${encodeURIComponent(channelId)}`
+      : 'status=pending';
+    return fetchJsonOrThrow<{
+      status: 'pending';
+      approvals: Array<{
+        id: string;
+        runId: string;
+        toolName: string;
+        argsPreview: Record<string, unknown> | null;
+        riskClass: string;
+        status: string;
+        requestedBy: string | null;
+        scope: string | null;
+        expiresAt: string | null;
+        channelId?: string | null;
+        workspaceId?: string | null;
+      }>;
+    }>(
+      `${BACKEND_URL}/api/approvals?${query}`,
+      { method: 'GET' },
+      'Failed to list pending approvals'
+    );
+  },
   async listRuns(limit = 100) {
     return fetchJsonOrThrow<{
       runs: Array<{

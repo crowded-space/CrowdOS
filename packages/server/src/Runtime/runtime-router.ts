@@ -124,7 +124,7 @@ export class RuntimeRouter {
       : { runtime: rolled.runtime, reason: 'tier' }
   }
 
-  route(ctx: RoutingContext): RuntimeType {
+  decideAndLog(ctx: RoutingContext): RouteDecision {
     const decision = this.decide(ctx)
     // Decision telemetry: one structured line per routing decision so "why did
     // this go to Swarm?" is answerable from the log without a debugger.
@@ -137,6 +137,10 @@ export class RuntimeRouter {
       authorityLevel: ctx.agent?.authorityLevel,
       intent: ctx.interpreterOutput?.mode,
     })
-    return decision.runtime
+    return decision
+  }
+
+  route(ctx: RoutingContext): RuntimeType {
+    return this.decideAndLog(ctx).runtime
   }
 }

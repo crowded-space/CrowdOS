@@ -33,15 +33,13 @@ Non-goals (other domains):
 - `applyMessage` (`state-gate.ts`) — message commit passthrough to `messageGate.append`.
 - `stateGate.applyRunTransition` (`state-gate.ts`) — port alias.
 - `stateGate.applyMessage` (`state-gate.ts`) — port alias.
-- `RunTransitionInput` (`state-gate.ts`) — `{ runId, to, reason?, errorCode?, broker? }` input type.
-- `RunTransitionInput` (`state-gate.ts`) — `{ runId, to, reason?, errorCode?, broker?, workspaceId? }` input type; the executor passes the run row's workspace so split-DB runs transition on their own handle (XD-002 fixed).
+- `RunTransitionInput` (`state-gate.ts`) — `{ runId, to, reason?, errorCode?, broker?, workspaceId?, rolledBackFrom? }` input type; the executor passes the run row's workspace and any `rolledBackFrom` rollback marker (XD-002 / §25/§34). Approval wait and decide paths (`ToolExecutor`, sweeper, REST, socket) funnel through `applyRunTransition` so every hop emits `run.status_changed`.
 - `flushPendingStatusEvents` (`state-gate.ts`) — thin delegate to `flushPendingRunStatusEvents` (`shared/core/run-status-emitter.ts`); STATE-005 repair port: re-emits buffered `run.status_changed` payloads (missing-broker / emit-throw gaps) via the passed or shared broker; returns the delivered count.
 - `resetPendingStatusEventsForTests` (`state-gate.ts`) — clears the pending buffer (tests only).
-- `RunTransitionInput` (`state-gate.ts`) — `{ runId, to, reason?, errorCode?, broker?, workspaceId? }` input type; the executor passes the run row's workspace so split-DB runs transition on their own handle (XD-002 fixed). Approval decide paths (sweeper, REST, socket) funnel through `applyRunTransition` so every hop emits `run.status_changed` (XD-009 fixed; tool-executor waits stay direct with warn logging per XD-028).
 
 ## Relations
 Gates called: `runsGate.transition` (Runs); `messageGate.append` (Messages); `getSharedBroker` (EventBroker, dynamic fallback only). The STATE-005 repair buffer lives in `shared/core/run-status-emitter.ts` (audit MEDIUM-5) and is shared with `resumeRun` and the orphan sweep; `stateGate.flushPendingStatusEvents` stays a thin delegate and takes an optional `EventBroker` param (gate-to-gate callers pass one).
-Known outside callers: Runtime `runtime-executor.ts` `walkTransitions` (sole executor path).
+Known outside callers: Runtime `runtime-executor.ts` `walkTransitions`, Tools `tool-executor.ts` `transitionRunForApproval`, Routes `routes/approvals.ts`, and Approvals `approval-sweeper.ts`.
 
 ## Emits-Listens
 - `run.status_changed` (emits, only on changed transitions; every emitter routes through the shared buffered emitter in `shared/core/run-status-emitter.ts`, which re-emits buffered payloads after missing-broker / emit-throw gaps via `flushPendingStatusEvents`)
@@ -70,7 +68,7 @@ All message commits from execution paths go through `stateGate.applyMessage` (or
 ## Gaps
 - `runsGate.resumeRun` / `orphan-sweep` no longer emit directly: both call `emitRunStatus` from `shared/core/run-status-emitter.ts` (2026-11-18 audit MEDIUM-5), so their transitions are buffered on broker failure like gate-driven ones. Approval/tool writers still emit via their own sites; converging every `run.status_changed` emitter onto this gate remains future work.
 - STATE-003 (fix-state-micro-002-003): `applyRunTransition` passes `errorCode` through unchanged (undefined = preserve stored code, null = explicit clear); pinned by `src/state/state-gate.test.ts`.
-- STATE-002 (fix-state-micro-002-003, partial): header repaired and the gate-side emission contract pinned (exactly one `run.status_changed` per changed transition; silent reject/no-op; direct-writer bypass set locked to tool-executor (XD-028) + research-runtime); consolidating those writers is still future work.
+- STATE-002 (updated): `ToolExecutor` approval wait transitions now funnel through `stateGate.applyRunTransition` (`transitionRunForApproval`), leaving only `research-runtime` child hops to consolidate.
 - Docs drift noted: the Ports list above repeats `RunTransitionInput` three times (stacked external edits); dedupe pending a docs pass.
 - STATE-005 (fix-state-micro-005-007): emit leg has a repair buffer — missing broker or emit throw buffers the latest payload per run (cap 500, latest-wins) and `stateGate.flushPendingStatusEvents()` re-emits; older gaps repair opportunistically on the next live emit. The buffer moved from `state-gate.ts` into `shared/core/run-status-emitter.ts` in the 2026-11-18 audit MEDIUM-5 fix, with the gate keeping thin delegates. Durable repair across hard kills (sweep/outbox) remains open.
 - STATE-007 (fix-state-micro-005-007): in-domain coverage expanded — shared-broker fallback, missing-broker warn+return, emit-throw swallow, and the STATE-005 repair path are pinned in `src/state/state-gate.test.ts` (12 tests).

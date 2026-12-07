@@ -129,8 +129,11 @@ function predicate(table: unknown, column: Column, op: string, values: unknown[]
   const key = tsKeyOf(table, column);
   return (row) => {
     const left = row[key];
-    if (op.trim() === "=") return values.some((v) => eqValue(left, v));
-    if (op.trim() === "<>" || op.trim() === "!=") return !values.some((v) => eqValue(left, v));
+    const normalizedOp = op.trim().replace(/\s+/g, " ").toLowerCase();
+    if (normalizedOp === "=") return values.some((v) => eqValue(left, v));
+    if (normalizedOp === "<>" || normalizedOp === "!=") return !values.some((v) => eqValue(left, v));
+    if (normalizedOp === "is null") return left === null || left === undefined;
+    if (normalizedOp === "is not null") return left !== null && left !== undefined;
     throw new Error(`perfTestDb: unsupported operator '${op}'`);
   };
 }
