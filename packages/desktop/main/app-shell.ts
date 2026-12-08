@@ -21,6 +21,7 @@ export interface DesktopShellHandles {
 
 export interface CreateMainWindowOptions {
   preloadPath: string;
+  icon?: string;
 }
 
 export interface WindowBoundsLike {
@@ -49,6 +50,7 @@ export function buildMainWindowOptions(
     height: 800,
     show: false,
     backgroundColor: "#0A0A0B",
+    ...(opts.icon ? { icon: opts.icon } : {}),
     webPreferences: {
       preload: opts.preloadPath,
       contextIsolation: DESKTOP_SECURITY.contextIsolation,

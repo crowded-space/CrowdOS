@@ -1,161 +1,196 @@
-# CrowdOS
+<p align="center">
+  <img src="./assets/banner-horizontal.svg" alt="Crowd OS — Intelligence · Coordination · Impact" width="100%" />
+</p>
 
-![CrowdOS Banner](assets/banner.png)
+# CrowdOS
 
 > **Intelligence emerges through coordination.**
 
-CrowdOS is a provider-agnostic sandbox orchestration layer for multi-agent systems. Rather than a single AI assistant, it is an operational runtime that coordinates, delegates, and manages collective intelligence across models, providers, and execution layers.
-
-CrowdOS is fundamentally:
-
-- agent-native
-- orchestration-first
-- emergent by design
-- sandbox-first
-- provider-agnostic
-- modular
-- workspace-oriented
+CrowdOS is a local-first, provider-agnostic workspace and orchestration runtime for multi-agent systems. Rather than wrapping a single chat model or wiring static YAML pipelines, CrowdOS provides an operational environment that coordinates specialist agents across models, providers, tools, and real local repositories.
 
 ---
 
 ## Why CrowdOS Exists
 
-Most multi-agent frameworks are workflow-centric, graph-heavy, YAML-driven, CLI-oriented, developer-only environments.
+Most multi-agent frameworks are graph-heavy, CLI-bound, and developer-only.
 
-CrowdOS takes a different approach: a social-native operating environment. Inspired by community platforms like Discord, structure is meant to be seen and navigated — organizing a community of specialists, not wiring up a pipeline.
-
-Users interact through workspaces, categories, channels, mentions, permissions, and delegation chains instead of writing orchestration graphs manually.
+CrowdOS takes a **social-native** approach inspired by community workspaces like Discord: structure is meant to be seen and navigated. You organize specialists across workspaces, categories, channels, mentions, permissions, and bounded delegation chains instead of maintaining brittle orchestration graphs by hand.
 
 ---
 
 ## Core Concepts
 
-### Workspace-first
+### Workspace-First Isolation
 
-The Workspace is the primary operational boundary — conceptually similar to a Discord server. Categories group Channels; Channels are session boundaries holding history, runtime selection, the active agent, and a filesystem mount. Each Workspace is isolated: same-named agents in different Workspaces are separate instances with separate memory.
+The **Workspace** is the primary operational boundary. Categories organize Channels; Channels are session boundaries holding shared history, runtime selection, the active agent, and filesystem mount scope. Every Workspace is strictly isolated: same-named agents in different Workspaces are independent instances with separate memory, configuration, and mounts.
 
 ```text
 CrowdOS
 └── Workspace
     ├── Categories
     │   └── Channels / Sessions
-    │       ├── History
-    │       ├── Runtime Selector
+    │       ├── Shared History & Event Log
+    │       ├── Runtime Selector (Auto / Pinned)
     │       ├── Active Agent
-    │       └── Filesystem Mount
+    │       └── Filesystem Mount Scope
     ├── Agent Roster
     │   └── Agent Instances
     │       └── Private Agent Memory
     └── Workspace Configuration
 ```
 
-### History belongs to the session, memory belongs to the agent
+### Session History vs. Private Agent Memory
 
-Channel History is shared session history. Agent Memory is private per agent instance — agents can remember, discard, and delete their own memories via tools. One agent can participate in multiple Channels without dragging another session's history along.
+- **Channel History** belongs to the channel session.
+- **Agent Memory** is private to each agent instance (managed via memory tools). One agent can participate across multiple channels without leaking another session's transcript.
+- Agents can narrow or restore context focus with `lock_in` / `lock_out` without splitting the channel.
+- Multiple mentions (`@Raven @Crow @Owl`) execute **serially** in shared context for direct comparison — a multi-mention is never a swarm.
 
-Agents switch between shared and focused context with `lock_in` / `lock_out`, without splitting the Channel. Multiple mentions (`@Raven @Crow @Owl`) route the same message to each agent for comparison — execution is serial in shared context, and a multi-mention is not a swarm.
+### Local-First Persistence & Two-Zone Filesystem
 
-### No VFS, local-first
+CrowdOS separates runtime state from user code:
 
-CrowdOS mounts real local repositories, not a virtual filesystem. Mount inheritance is Workspace → Category → Channel Override, where an override **replaces** rather than merges. The local filesystem (`sandbox/` by default) is the source of truth — JSON for state, Markdown for Skills and Instructions. PostgreSQL/pgvector is optional memory/RAG infrastructure; the system stays operational on local persistence alone.
+- **Zone A (Workspace State):** Local filesystem (`sandbox/` by default) is the source of truth — JSON/JSONL for state and per-channel event logs, Markdown for skills and instructions.
+- **Zone B (Mounted Repositories):** Mount real local repositories directly instead of syncing into a virtual copy. Mount inheritance follows **Workspace → Category → Channel Override**, where each override **replaces** rather than merges.
+
+No external database or message broker is required to run CrowdOS. PostgreSQL/pgvector (history replica, run/approval ledger, hybrid semantic RAG) and Redis (BullMQ workers, cross-process coordination, shared HTTP rate limits) are strictly optional.
 
 ---
 
 ## Agent Hierarchy
 
-Two axes, never confused: **authority level (L0–L3)** decides what an agent *may do*; **label (Raven / Crow)** is thematic identity for what an agent *is*.
-
-- **Raven** — flagship intelligence. Expensive, deliberate, solitary. Strategy, architecture, judgment, deep analysis.
-- **Crow** — generalist army. Cheaper, plentiful, crowded. Scraping, summarization, classification, parallel work.
-
-The label boundary falls between L1 and L2: the top half reasons, the bottom half executes.
+CrowdOS separates **authority level (`L0–L3`)** from thematic **label (`Raven` / `Crow`)**. Authority always comes from the level, never the name.
 
 | Tier | Label | Role | Scope | Memory | Orchestrates |
 |------|-------|------|-------|--------|--------------|
-| L0 | Raven | Personal Assistant | Whole Workspace | Private | Yes |
-| L1 | Raven | Specialist | A defined domain | Private | Via L2 |
-| L2 | Crow | Sub-Specialist | A bounded task | Private | Yes (swarm) |
-| L3 | Crow | Worker | One narrow subtask | Stateless | No |
+| **L0** | Raven | Personal Assistant | Whole Workspace | Private | Yes |
+| **L1** | Raven | Specialist | Defined domain | Private | Via L2 |
+| **L2** | Crow | Sub-Specialist | Bounded task | Private | Yes (Swarm) |
+| **L3** | Crow | Worker | Single narrow subtask | Stateless | No |
 
-**L0** is the highest Workspace authority and the user's personal assistant — privileged tools, final fallback in default-agent resolution, and the only tier that can activate the prestige features. **L1** specialists are user-configured (instructions + model/provider + tools/skills + memory). **L2** orchestrators receive a bounded task from their L1, fan out to L3 workers, and return a consolidated report. **L3** workers are stateless: no persistent identity, no private memory, one surgical subtask each.
-
-Authority always comes from the **level**, never the name. Owl (the Librarian) is a workspace-level indexing service, not a conversational agent.
-
-### Conspiracy and Murder (prestige, non-priority)
-
-- **Conspiracy** — a council of 2–5 Ravens. Heavy-reasoning debate; value comes from disagreement, not throughput. Needs its own orchestration pattern when built.
-- **Murder** — a swarm of Crows. Mechanically the Swarm Runtime, entered through its own L0-activated gateway.
-
-Both trigger only via explicit L0 activation (`Start a Murder` / `Start a Conspiracy`), never by mention, `Auto` routing, or lower tiers. When built, both must be genuine coordination structures, not labels on ordinary execution.
+- **Raven (`L0–L1`)** — deliberate reasoning, architecture, judgment, and deep analysis.
+- **Crow (`L2–L3`)** — bounded decomposition and parallel execution. **L3 workers are strictly stateless**: private memory writes (`remember`) are blocked at the tool executor, and no worker is ever silently invented when an eligible L3 is unavailable.
+- **Owl (Librarian)** — workspace-level indexing service rather than a conversational tier.
 
 ---
 
-## Runtimes
+## Runtimes & Execution
 
-Five runtimes, plus `Auto` — which is not a runtime but the Interpreter → Router selection path that chooses among them.
+Five runtimes share one uniform `RuntimeResult` contract (verified by a conformance test suite), unified tool authorization, capability deferral, cancellation semantics, and real token/cost accounting. **`Auto`** is the Interpreter → Router selection path that picks among them:
 
-1. **Conversational** (Chat) — chat, brainstorming. Low cost, short memory, fast, minimal tools.
-2. **Agentic** — ReAct-style execution with tools, sandbox-aware, dynamic capability discovery.
-3. **Coding** — repository work on a deliberately forked, battle-tested coding engine (`@crowdspace/pi-core`), full filesystem tool surface, diff-oriented output.
-4. **Research** — investigation with evidence bundles and cited synthesis.
-5. **Swarm** — large workloads decomposed into narrow subtasks, delegated to L3 workers with bounded concurrency, then aggregated and verified.
+1. **Conversational** — low-cost, low-latency chat and brainstorming with minimal tool surface.
+2. **Agentic** — ReAct-style iterative tool execution with dynamic capability discovery and live stdout/stderr streaming.
+3. **Coding** — repository editing built on an in-repo forked coding engine (`@crowdspace/pi-core`), full filesystem tool surface, and diff-oriented artifact output.
+4. **Research** — multi-step investigation with web search providers, evidence bundles, and cited synthesis.
+5. **Swarm** — DAG decomposition delegated to stateless L3 workers under bounded concurrency and timeouts, followed by aggregation and verification.
 
-Every runtime honors the same `RuntimeResult` contract (checked by a conformance suite), the same tool authorization rules, cancellation semantics, and usage accounting. Shipped defaults route Research and Swarm back to Agentic (`RESEARCH_V1` / `SWARM_V1` default `false`); the rollback is reported, not hidden.
+**Shipped safety defaults:**
+- `RESEARCH_V1` and `SWARM_V1` default to `false`; requests for Research or Swarm roll back to `Agentic` and visibly report `rolledBackFrom` in structured routing logs and the UI.
+- `APPROVALS_ENABLED` defaults to `false` (ASK-class commands fail closed as DENY); set `APPROVALS_ENABLED=true` to enable interactive approve/deny pause-and-resume with reusable per-requester grants.
 
----
+### Providers
 
-## Providers
-
-Provider-agnostic by design. Five adapters ship in `packages/server/src/runtime/providers/`: `google`, `openai`, `anthropic`, `ollama`, `custom` — with tiered model routing and real usage accounting so budgets see true cost.
-
----
-
-## Nitehunter
-
-Nitehunter is CrowdOS's complementary precision-review subsystem (Hunt / Perch / Strike / Pellet / Roost / Silent Flight / Parliament) — system-first observational intelligence beside CrowdOS's agent-first orchestration. It shares the authority hierarchy but is not a sixth runtime. **No implementation exists in the current codebase.**
+Five provider adapters ship in [`packages/server/src/Runtime/providers/`](packages/server/src/Runtime/providers/): `google`, `openai` (Chat Completions + Responses API), `anthropic`, `ollama`, and `custom` — with tiered model routing, prompt caching, and real cost accounting.
 
 ---
 
-## Current Status
+## Architecture & Stack
 
-Source of truth: `CrowdOS.md` §34. Summary:
+| Package | Role | Key Technologies |
+|---------|------|------------------|
+| [`packages/client`](packages/client) (`@crowdspace/client`) | Web UI | React 19, Vite, TailwindCSS v4, Zustand, Socket.IO (`:22077`) |
+| [`packages/server`](packages/server) (`@crowdspace/server`) | API, Socket & Worker | Node.js 22, Fastify 5, TypeScript, Drizzle ORM, Socket.IO, BullMQ 6 (`:12077`) |
+| [`packages/pi-core`](packages/pi-core) (`@crowdspace/pi-core`) | Coding Engine | In-repo forked coding engine backing the Coding Runtime |
+| [`packages/shared`](packages/shared) (`@crowdspace/shared`) | Contracts | Shared TypeScript types, runtime/mode vocabularies, event contracts |
+| [`packages/desktop`](packages/desktop) (`@crowdspace/desktop`) | Desktop Shell | Electron 44 (Windows-first, loopback-only, zero-auth local shell) |
 
-**Implemented:** Workspace model + Portal flow, runtime selector with `Auto` routing and pin/sticky behavior, mention routing (single, pinned, multiple with serial execution + failure handling), `lock_in`/`lock_out`, agent self-managed memory, Librarian/Owl concept, local-first persistence + mount model, five-runtime set with Coding on the forked engine, contract conformance suite, serial multi-mention, stateless L3 workers with visible token accounting and bounded fan-out, structured routing logs.
-
-**Evolving:** L0 authority model, L1/L2/L3 as enforced roles (Router-enforced today, broader rights pending), global Skills triggering, agent configuration details, memory/RAG infrastructure, `Auto` intent vocabulary, swarm data sharding by range/batch, per-subtask worker context slicing.
-
-**Planned / pending:** event-by-event Channel History persistence (priority), large-data sharding (priority), MCP/connector mounts, variables, artifact retention/browsing UI, media support, full L0 (non-priority), workspace import/export (later), Nitehunter (no implementation).
-
----
-
-## Stack
-
-From the codebase (`package.json`):
-
-- **Client** — React 19 + Vite + TailwindCSS v4 + Zustand + `socket.io-client` (`packages/client`, dev port `22077`)
-- **Server** — Node.js + Fastify 5 + TypeScript + Drizzle ORM + Socket.io + BullMQ 6 (`packages/server`, default port `12077`)
-- **Coding engine** — `@crowdspace/pi-core` (in-repo fork backing the Coding Runtime)
-- **Shared contracts** — `@crowdspace/shared`
-- **Desktop** — Electron shell, Windows-first (`packages/desktop`)
-- **Infra** — none required. The local filesystem is the source of truth: the server boots with no Postgres and no Redis, and `QUEUE_MODE=inline` (the default) runs jobs in-process. PostgreSQL is optional (global `DATABASE_URL`, or a per-workspace `databaseUrl` in `workspaces.json`); Redis is optional and read only when `QUEUE_MODE=bullmq`.
+**Optional infrastructure:**
+- **PostgreSQL** — optional (`DATABASE_URL` for global setup, or per-workspace `databaseUrl` in `workspaces.json`). Local files remain authoritative when unconfigured or offline.
+- **Redis** — optional (`REDIS_URL`). Required only for distributed worker queues (`QUEUE_MODE=bullmq`, cross-process cancel & worker event forwarding); also shared by HTTP rate limiting when configured (failing open if unreachable).
 
 ---
 
-## Local Setup
+## Quickstart
+
+### Prerequisites
+
+- **Node.js 22+** and **npm**
+
+### Run Locally (Web)
 
 ```bash
 npm install
-npm run dev            # api + worker + client
+npm run dev            # starts API (:12077), inline worker, and client (:22077)
 ```
 
-No database and no broker are required — the local filesystem is the source of truth and `QUEUE_MODE=inline` (the default) runs jobs in-process. Postgres is optional: set `DATABASE_URL` (or a per-workspace `databaseUrl` in `workspaces.json`), then run `npm run db:bootstrap` to push the schema and seed it.
+No Postgres or Redis instance is needed — `QUEUE_MODE=inline` (default) runs jobs in-process on local filesystem persistence.
 
-Defaults: API `http://localhost:12077`, client `http://localhost:22077` (both configurable via `PORT` / `CLIENT_ORIGIN`). Copy `.env.example` for the full option set — `QUEUE_MODE=bullmq` + `REDIS_URL` is the only path that needs Redis.
+> **First-boot API key:** HTTP routes require API key authentication by default (`Authorization: Bearer <key>` or `X-API-Key`; `/health` stays public). On first boot the server creates one admin key and prints it **once** to stdout.
+
+### Run Desktop Shell (Electron)
+
+```bash
+npm run dev:electron   # builds desktop shell, connects to Vite (:22077), embeds local backend
+```
+
+### Optional PostgreSQL & Configuration
+
+Copy [`.env.example`](.env.example) to `.env` (loaded from `packages/server/.env` or repo root `.env`; sibling files are not merged). To enable optional Postgres-backed features:
+
+```bash
+# Set DATABASE_URL in .env (or configure a per-workspace databaseUrl in the UI)
+npm run db:bootstrap   # pushes schema and seeds default workspace data
+```
 
 ---
 
-## Vision
+## Development & Verification
 
-CrowdOS aims to become a cognitive workspace operating layer, a distributed orchestration kernel, an adaptive runtime platform — provider-agnostic cognitive infrastructure. Not a chatbot framework, not an assistant wrapper, not a static workflow system.
+```bash
+npm run typecheck                           # build @crowdspace/shared & pi-core, typecheck all workspaces
+npm run lint                                # run workspace lint checks
+npm run lint:gates                          # enforce domain facade gates, redaction, socket events & desktop boundaries
+npm test                                    # run unit & integration tests across all workspaces
+npm run build                               # compile all workspaces
+npm run dist --workspace @crowdspace/desktop # package Windows x64 Electron NSIS installer (.exe)
+```
+
+---
+
+## Current Status & Roadmap
+
+### Implemented
+- Workspace model, Portal flow, strict tenant isolation, and Zone A / Zone B repository mount inheritance
+- Five-runtime set (`Conversational`, `Agentic`, `Coding` on `@crowdspace/pi-core`, `Research`, `Swarm`), `Auto` Interpreter → Router selection, server-authoritative per-channel runtime pinning, visible rollback reporting, and contract conformance suite
+- Single, pinned, and serial multi-mention routing; `lock_in` / `lock_out`; private agent memory tools; Owl (Librarian) delta indexing
+- Live token and `tool:output_delta` streaming, inline run/diff/checkpoint UX, sticky approval dock, tri-state tool approval engine (`APPROVALS_ENABLED`), artifact retention sweeps (`RETENTION_DAYS`), and per-channel append-only JSONL event logging + replay
+- Local-first persistence with optional Postgres dual-write/outbox sync, optional BullMQ cross-process execution/cancellation, and Windows Electron desktop shell
+
+### Evolving
+- Broader L0–L3 behavioral authority boundaries beyond Router enforcement
+- `Auto` intent classification vocabulary and tiered model-routing ergonomics
+- Per-subtask context slicing and data/file sharding for Swarm workers
+- Global Skills triggering and hybrid pgvector semantic memory
+
+### Roadmap (Planned)
+- **MCP / Connector Mounts** and workspace variables
+- **Media support** and **workspace import/export** portability
+- **Conspiracy** (L0-activated multi-Raven reasoning council) and **Murder** (L0-activated Swarm gateway) — planned prestige orchestration modes, never reachable via mentions or `Auto`
+- **Nitehunter** — planned complementary precision-review subsystem (not yet implemented in this codebase)
+
+---
+
+## Documentation
+
+- **Product Specification:** [CrowdOS.md](CrowdOS.md)
+- **Backend Domain & Flow Specs:** [re-docs/Backend Docs/_index.md](re-docs/Backend%20Docs/_index.md)
+- **Frontend Domain & Flow Specs:** [re-docs/Frontend Docs/_index.md](re-docs/Frontend%20Docs/_index.md)
+- **Desktop Architecture & Release Runbook:** [re-docs/Desktop Docs/_index.md](re-docs/Desktop%20Docs/_index.md) · [packages/desktop/README.md](packages/desktop/README.md)
+
+---
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).
 
 > **Intelligence is not centralized. Intelligence is coordinated.**

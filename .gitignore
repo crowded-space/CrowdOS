@@ -6,6 +6,8 @@ node_modules/
 # Build & cache
 dist/
 build/
+!packages/desktop/build/
+packages/desktop/release/
 coverage/
 .turbo/
 .cache/

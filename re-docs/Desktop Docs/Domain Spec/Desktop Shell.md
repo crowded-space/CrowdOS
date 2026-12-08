@@ -58,7 +58,9 @@ Non-goals (other owners):
 | `preload/index.ts` | Preload entry: exposes bridge with live `contextBridge`/`ipcRenderer` |
 | `utility/embedded-backend.ts` | Dynamic-import `buildServer` resolver + `127.0.0.1`/`inline` start/stop handle |
 | `scripts/dev-electron.mjs` | Dev launcher: builds pi-core+server+desktop, reuses/starts vite :22077, launches Electron with `CROWDOS_DEV=1` + inspector probe, uses `taskkill /T /F` on Windows |
-| `electron-builder.yml` | Packaging: `com.crowded-space.crowdspace`, NSIS x64 unsigned, `asarUnpack` for `server/dist/**` & `node_modules/**`, bundles `dist` + `client/dist` + `icon_only_dark.png` + `server/dist`, `publish: null` |
+| `build/icon.ico`, `build/icon.png` | Windows multi-resolution app/installer icon (`16..256` px `.ico`) and `512` px PNG generated from canonical `assets/corvid-sigil.svg` |
+| `scripts/after-pack.cjs` | electron-builder `afterPack` hook: stages `packages/server/dist` (excluding tests/maps), drizzle migrations, minimal ESM `package.json`, and all transitive production `node_modules` (including `@crowdspace/shared` and `@crowdspace/pi-core`) into `<appOutDir>/resources/server/` outside `app.asar` |
+| `electron-builder.yml` | Packaging: `com.crowded-space.crowdspace`, `CrowdSpace Nightly`, NSIS x64 (`CrowdSpace-Nightly-Setup-${version}.${ext}`), `build/icon.ico` for EXE & NSIS installer/uninstaller, `asarUnpack` for `client/dist/icon_only_dark.png` & `node_modules/**`, bundles `dist` (excluding tests) + `client/dist` + `package.json`, copies `icon_only_dark.png` via `extraResources`, runs `afterPack: ./scripts/after-pack.cjs`, `publish: null` |
 | `package.json` | Scripts (`build`, `build:preload` esbuild CJS, `dev`, `dev:electron`, `dist`); deps `zod` + optional-peer `electron` |
 
 ## Ports

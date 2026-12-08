@@ -59,9 +59,9 @@
   --color-accent: #465EDB;
 
   /* Crow Sigil & Wordmark color inversion tokens */
-  --crow-body: #FAFAFA;
+  --crow-body: #FFFFFF;
   --crow-ink: #0B0B0E;
-  --crow-accent: #4B55FF;
+  --crow-accent: #635BFF;
 
   --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-smooth: cubic-bezier(0.25, 0.1, 0.25, 1);

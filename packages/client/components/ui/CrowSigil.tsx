@@ -15,68 +15,81 @@ interface CrowSigilProps {
 }
 
 /**
- * Vector Crow Sigil derived from the CrowdOS brand reference sheets.
- * Perched vigilant posture (body facing right, head turned left) with
- * articulated wing coverts, tail feathers, beak line, eye, and talons.
- *
- * Dark & light modes are pure color inversions:
- *  - dark surface  -> white silhouette (#FAFAFA) with dark feather ink (#0B0B0E)
- *  - light surface -> obsidian silhouette (#0B0B0E) with paper feather ink (#FAFAFA)
- *  - auto          -> bound to CSS tokens --crow-body / --crow-ink
+ * Canonical Corvid Sigil path (fill-rule="evenodd") sourced from assets/corvid-sigil.svg.
+ * Interior beak, eye, and feather details are native cutouts so the mark stays crisp on
+ * any surface (dark, light, indigo, or workspace tiles) at any size.
+ */
+const CORVID_SIGIL_PATH =
+  'M 398,228 C 424,202 470,194 514,201 C 536,185 574,183 614,193 C 656,204 686,238 698,286 C 706,322 707,364 702,398 C 709,426 708,468 692,512 C 672,562 630,600 576,626 C 572,652 570,676 565,698 L 632,775 C 654,783 684,784 703,790 C 711,793 715,799 715,805 C 703,800 688,801 668,804 C 642,806 614,807 585,805 C 580,804 579,802 584,798 C 594,792 605,787 611,779 L 541,704 C 538,686 536,668 532,652 C 516,663 502,672 490,680 L 491,705 L 545,777 C 558,784 570,790 577,798 C 579,802 577,805 570,805 C 550,806 522,806 497,804 C 492,803 492,800 497,796 C 507,790 518,785 524,778 L 465,711 L 453,701 C 410,733 362,766 312,796 C 322,775 332,755 340,735 C 286,778 230,822 174,853 C 154,862 138,861 129,855 C 125,850 128,841 136,828 C 172,770 214,708 265,646 C 250,650 238,652 226,653 C 258,612 296,568 342,516 C 354,502 365,490 374,478 C 414,424 466,368 525,332 C 526,312 520,292 508,274 C 492,250 458,236 426,231 C 414,230 404,229 398,228 Z ' +
+  'M 410,227 Q 462,224 514,227 L 514,221 Q 462,218 410,227 Z ' +
+  'M 515,204 Q 512,210 515,217 L 519,217 Q 516,210 518,204 Z ' +
+  'M 517,218 L 520,221 C 519,229 524,235 533,235 C 542,235 548,229 548,222 Q 558,221 569,222 Q 542,214 517,218 Z ' +
+  'M 528,220.5 C 529.6,220.5 530.8,221.7 530.8,223.2 C 530.8,224.7 529.6,225.8 528,225.8 C 526.4,225.8 525.2,224.7 525.2,223.2 C 525.2,221.7 526.4,220.5 528,220.5 Z ' +
+  'M 527,321 Q 544,320 560,318 Q 544,316 527,318 Z ' +
+  'M 529,329 Q 548,328 566,326 Q 548,323 529,325 Z ' +
+  'M 528,335 Q 544,334 559,332 Q 544,330 528,332 Z ' +
+  'M 632,266 C 665,308 686,356 688,406 C 690,454 667,510 616,562 C 674,513 697,456 695,405 C 693,354 671,305 632,266 Z ' +
+  'M 674,376 Q 680,386 683,397 Q 684,386 677,376 Z ' +
+  'M 670,402 Q 678,421 681,440 Q 683,420 674,402 Z ' +
+  'M 645,394 Q 648,405 650,416 Q 652,405 648,394 Z ' +
+  'M 494,378 C 546,358 594,362 614,394 C 629,419 621,463 590,510 C 547,574 464,644 366,718 C 472,652 556,581 599,515 C 631,466 639,417 623,389 C 599,353 546,349 494,378 Z ' +
+  'M 382,482 C 422,471 458,451 488,424 C 454,444 418,463 382,482 Z ' +
+  'M 292,590 C 378,552 468,499 548,434 C 464,491 374,544 292,590 Z ' +
+  'M 504,458 Q 531,438 550,412 Q 526,433 504,458 Z ' +
+  'M 308,593 Q 339,580 366,562 Q 336,574 308,593 Z ' +
+  'M 262,646 C 344,607 436,553 524,484 C 432,545 340,599 262,646 Z ' +
+  'M 538,494 Q 571,469 594,432 Q 564,463 538,494 Z ' +
+  'M 254,718 C 350,665 464,597 568,512 C 459,589 346,657 254,718 Z ' +
+  'M 374,734 Q 418,712 454,682 Q 413,706 374,734 Z ' +
+  'M 146,840 C 183,807 215,773 242,738 C 210,768 178,801 146,840 Z ' +
+  'M 168,844 C 205,816 241,783 272,748 C 236,777 200,809 168,844 Z ' +
+  'M 196,834 Q 238,807 272,772 Q 233,801 196,834 Z ' +
+  'M 554,624 Q 542,635 538,648 Q 548,638 554,624 Z ' +
+  'M 666,794 Q 684,797 702,800 Q 685,793 666,791 Z';
+
+/**
+ * Vector Corvid Sigil aligned with the crowded-space brand system (`assets/corvid-sigil.svg`).
+ * Dark & light modes are pure color inversions using evenodd cutouts:
+ *  - dark surface  -> white silhouette (#FFFFFF)
+ *  - light surface -> obsidian silhouette (#0A0A12)
+ *  - auto          -> bound to CSS token --crow-body
  */
 export function CrowSigil({
   size = 32,
   tone = 'auto',
-  detail = 'full',
+  detail: _detail = 'full',
   bodyColor,
-  inkColor,
+  inkColor: _inkColor,
   className = '',
   'aria-hidden': ariaHidden = true,
   'aria-label': ariaLabel,
 }: CrowSigilProps) {
   let fillBody = bodyColor;
-  let strokeInk = inkColor;
 
-  if (!fillBody || !strokeInk) {
+  if (!fillBody) {
     switch (tone) {
       case 'dark':
-        fillBody = fillBody ?? '#FAFAFA';
-        strokeInk = strokeInk ?? '#0B0B0E';
+        fillBody = '#FFFFFF';
         break;
       case 'light':
-        fillBody = fillBody ?? '#0B0B0E';
-        strokeInk = strokeInk ?? '#FAF8F4';
+        fillBody = '#0A0A12';
         break;
       case 'indigo':
-        fillBody = fillBody ?? '#FFFFFF';
-        strokeInk = strokeInk ?? '#434FE6';
+        fillBody = '#FFFFFF';
         break;
       case 'custom':
-        fillBody = fillBody ?? 'currentColor';
-        strokeInk = strokeInk ?? 'var(--crow-ink, #0B0B0E)';
+        fillBody = 'currentColor';
         break;
       case 'auto':
       default:
-        fillBody = fillBody ?? 'var(--crow-body, #FAFAFA)';
-        strokeInk = strokeInk ?? 'var(--crow-ink, #0B0B0E)';
+        fillBody = 'var(--crow-body, #FFFFFF)';
         break;
     }
   }
 
-  const numericSize = typeof size === 'number' ? size : 32;
-  const strokeScale =
-    detail === 'compact'
-      ? 2.5
-      : numericSize < 38
-        ? 2.1
-        : numericSize < 90
-          ? 1.4
-          : 1;
-  const sw = (base: number) => Number((base * strokeScale).toFixed(2));
-
   return (
     <svg
-      viewBox="4 26 480 480"
+      viewBox="40 142 760 760"
       width={size}
       height={size}
       fill="none"
@@ -86,151 +99,7 @@ export function CrowSigil({
       role={ariaLabel ? 'img' : undefined}
       aria-label={ariaLabel}
     >
-      <g id="crow-sigil">
-        {/* Main silhouette: body, wings, tail, head, and talons */}
-        <path
-          fill={fillBody}
-          d="
-            M 300 66
-            C 316 55, 342 54, 366 64
-            C 402 80, 424 115, 423 162
-            C 422 175, 420 185, 422 195
-            C 428 225, 420 265, 396 298
-            C 378 320, 358 334, 341 344
-            L 333 386
-            L 372 429
-            C 380 436, 392 440, 402 438
-            C 412 435, 421 437, 427 444
-            C 428 446, 426 447, 424 446
-            C 417 441, 408 441, 399 442
-            C 407 442, 415 443, 421 446
-            C 421 447, 419 447, 416 447
-            C 408 446, 401 446, 395 444
-            C 382 448, 365 449, 353 445
-            C 347 443, 342 444, 338 446
-            C 337 446, 338 443, 341 440
-            C 344 437, 351 437, 357 438
-            C 361 438, 362 435, 358 430
-            L 322 390
-            L 308 383
-            L 307 355
-            C 307 346, 315 338, 322 332
-            C 308 340, 294 349, 284 358
-            L 284 385
-            L 320 429
-            C 326 436, 333 438, 341 439
-            C 340 442, 336 445, 331 446
-            C 320 448, 309 447, 299 444
-            C 295 443, 291 444, 288 446
-            C 287 446, 288 443, 291 440
-            C 295 437, 301 436, 304 435
-            C 306 434, 305 431, 302 427
-            L 272 392
-            L 260 385
-            L 266 373
-            C 235 397, 202 420, 172 438
-            L 188 408
-            L 193 398
-            C 162 422, 134 446, 111 463
-            C 95 473, 76 479, 63 477
-            C 59 476, 59 473, 61 469
-            C 69 452, 88 424, 108 398
-            C 116 388, 125 381, 135 375
-            L 126 377
-            L 146 346
-            L 120 351
-            L 155 312
-            L 186 280
-            C 210 245, 240 206, 267 180
-            C 281 167, 297 156, 313 150
-            C 311 146, 308 143, 306 141
-            C 306 116, 286 98, 250 86
-            C 242 84, 234 83, 226 84
-            C 226 81, 231 76, 243 71
-            C 262 63, 282 62, 300 66 Z
-          "
-        />
-
-        {/* Interior ink lines & feather contours */}
-        <g fill="none" stroke={strokeInk} strokeLinecap="round" strokeLinejoin="round">
-          {/* Upper & lower beak separation */}
-          <path strokeWidth={sw(2.2)} d="M 234 80 C 254 76, 276 75, 299 77" />
-          {detail === 'full' && (
-            <path strokeWidth={sw(1.8)} d="M 300 66 C 298 71, 298 76, 301 80" />
-          )}
-
-          {/* Brow & Eye */}
-          <path strokeWidth={sw(2.5)} d="M 301 77 C 310 76, 320 77, 329 79" />
-          <path
-            fill={strokeInk}
-            stroke="none"
-            d="
-              M 304 77
-              C 303 83, 307 88, 313 88
-              C 318 88, 321 83, 320 78 Z
-            "
-          />
-          {detail === 'full' && (
-            <circle cx="308" cy="80" r="1.4" fill={fillBody} stroke="none" />
-          )}
-
-          {/* Back & shoulder contour */}
-          <path strokeWidth={sw(2.2)} d="M 369 102 C 397 125, 415 162, 416 205" />
-          <path strokeWidth={sw(2.2)} d="M 422 190 C 416 232, 396 266, 367 288" />
-
-          {/* Main upper wing coverts */}
-          <path
-            strokeWidth={sw(2.5)}
-            d="
-              M 285 184
-              C 312 162, 352 162, 366 188
-              C 377 209, 367 239, 340 258
-              C 295 292, 232 332, 135 375
-            "
-          />
-
-          {/* Primary wing & tail divider */}
-          <path strokeWidth={sw(2.2)} d="M 155 312 C 218 286, 280 252, 326 213" />
-          <path strokeWidth={sw(2.4)} d="M 171 398 C 232 365, 295 319, 344 267" />
-
-          {detail === 'full' && (
-            <>
-              {/* Chin feather accents */}
-              <path strokeWidth={sw(1.5)} d="M 311 142 C 317 137, 325 137, 330 142" />
-              <path strokeWidth={sw(1.4)} d="M 313 145 C 319 140, 326 140, 331 145" />
-              <path strokeWidth={sw(1.4)} d="M 314 148 C 320 144, 327 144, 332 147" />
-
-              {/* Inner shoulder & fine back accents */}
-              <path strokeWidth={sw(1.6)} d="M 402 194 C 409 205, 413 218, 412 232" />
-              <path strokeWidth={sw(1.2)} d="M 380 189 L 384 199 M 381 189 L 388 196" />
-              <path strokeWidth={sw(1.2)} d="M 406 179 L 410 189 M 409 176 L 413 187" />
-
-              {/* Secondary & primary wing layers */}
-              <path strokeWidth={sw(2.2)} d="M 213 243 C 238 234, 262 223, 281 209" />
-              <path strokeWidth={sw(1.6)} d="M 150 318 C 162 311, 173 304, 183 297" />
-              <path strokeWidth={sw(2.2)} d="M 183 351 C 204 340, 224 328, 243 314" />
-              <path strokeWidth={sw(2.2)} d="M 243 333 C 269 306, 293 276, 307 248" />
-              <path strokeWidth={sw(2.2)} d="M 288 308 C 316 282, 344 252, 351 220" />
-
-              {/* Lower wing edge & tail feathers */}
-              <path strokeWidth={sw(2.2)} d="M 193 398 C 248 364, 304 320, 349 271" />
-              <path strokeWidth={sw(1.5)} d="M 245 362 C 253 355, 261 348, 268 341" />
-              <path
-                strokeWidth={sw(2.0)}
-                d="
-                  M 132 414
-                  C 113 431, 97 448, 88 461
-                  C 85 466, 89 468, 94 464
-                  C 104 456, 114 445, 123 434
-                "
-              />
-              <path strokeWidth={sw(2.0)} d="M 139 428 C 125 446, 112 462, 102 473" />
-              <path strokeWidth={sw(2.0)} d="M 94 451 C 82 461, 71 470, 62 476" />
-              <path strokeWidth={sw(1.8)} d="M 88 462 C 85 469, 82 474, 79 477" />
-            </>
-          )}
-        </g>
-      </g>
+      <path id="crow-sigil" fill={fillBody} fillRule="evenodd" d={CORVID_SIGIL_PATH} />
     </svg>
   );
 }
@@ -243,8 +112,8 @@ interface CrowdOSWordmarkProps {
 }
 
 /**
- * Geometric SVG wordmark matching the reference sheets:
- * `Crow` + electric cobalt `d` + `OS`.
+ * Canonical Crowded-Sans v1 SVG wordmark (`assets/wordmark.svg`):
+ * `Crow` + electric indigo `d` (#635BFF) + `OS`.
  * Automatically inverts between dark and light themes via CSS tokens.
  */
 export function CrowdOSWordmarkSvg({
@@ -255,89 +124,65 @@ export function CrowdOSWordmarkSvg({
 }: CrowdOSWordmarkProps) {
   const ink =
     tone === 'dark'
-      ? '#FAFAFA'
+      ? '#FFFFFF'
       : tone === 'light'
-        ? '#0B0B0E'
-        : 'var(--crow-body, #FAFAFA)';
-  const cobalt = 'var(--crow-accent, #4B55FF)';
-  const viewWidth = showOS ? 202 : 132;
+        ? '#0A0A12'
+        : 'var(--crow-body, #FFFFFF)';
+  const accent = 'var(--crow-accent, #635BFF)';
+  const viewWidth = showOS ? 616 : 402;
+  const viewHeight = 104;
 
   return (
     <svg
-      viewBox={`0 0 ${viewWidth} 38`}
+      viewBox={`0 0 ${viewWidth} ${viewHeight}`}
       height={height}
-      width={Math.round((height * viewWidth) / 38)}
+      width={Math.round((height * viewWidth) / viewHeight)}
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={`shrink-0 ${className}`}
       role="img"
       aria-label={showOS ? 'Crowd OS' : 'Crowd'}
     >
-      {/* C */}
-      <path
-        d="M 22 10 H 9.5 C 5.6 10 3.5 12.1 3.5 16 V 24 C 3.5 27.9 5.6 30 9.5 30 H 22"
+      <g
+        fill="none"
         stroke={ink}
-        strokeWidth="3.5"
-        strokeLinecap="round"
+        strokeWidth="9.5"
+        strokeLinecap="butt"
         strokeLinejoin="round"
-      />
-      {/* r */}
-      <path
-        d="M 29.5 30 V 18.5 C 29.5 15.8 31.2 14.5 34 14.5 H 42.5"
-        stroke={ink}
-        strokeWidth="3.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      {/* o */}
-      <rect
-        x="48"
-        y="14.5"
-        width="18.5"
-        height="15.5"
-        rx="5.2"
-        stroke={ink}
-        strokeWidth="3.5"
-      />
-      {/* w */}
-      <path
-        d="M 73.5 14.5 L 78.2 29.5 C 78.5 30.2 79.3 30.2 79.7 29.5 L 85.4 17.5 C 85.7 16.9 86.5 16.9 86.8 17.5 L 92.5 29.5 C 92.9 30.2 93.7 30.2 94.0 29.5 L 98.7 14.5"
-        stroke={ink}
-        strokeWidth="3.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      {/* d (Signature Cobalt) */}
-      <path
-        d="M 124 7 V 30 M 124 19.5 C 124 16.1 121.8 14.5 118.2 14.5 H 111.5 C 107.8 14.5 105.5 16.6 105.5 20.5 V 24 C 105.5 27.9 107.8 30 111.5 30 H 118.2 C 121.8 30 124 28.4 124 25"
-        stroke={cobalt}
-        strokeWidth="3.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-
-      {showOS && (
-        <>
-          {/* O */}
-          <rect
-            x="146"
-            y="10"
-            width="21"
-            height="20"
-            rx="5.8"
-            stroke={ink}
-            strokeWidth="3.5"
-          />
-          {/* S */}
-          <path
-            d="M 195.5 13.8 C 195.5 11.4 193.6 10 190.2 10 H 180.5 C 176.8 10 175 11.8 175 14.8 C 175 17.8 176.8 19.5 180.5 19.5 H 190.5 C 194.2 19.5 196 21.4 196 24.8 C 196 28.2 194.2 30 190.5 30 H 180.2 C 176.8 30 174.8 28.5 174.8 26"
-            stroke={ink}
-            strokeWidth="3.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </>
-      )}
+        transform="translate(9, 0)"
+      >
+        {/* C */}
+        <path transform="translate(0,0)" d="M 68,18 H 18 Q 0,18 0,36 V 68 Q 0,86 18,86 H 68" />
+        {/* r */}
+        <path transform="translate(90,0)" d="M 0,86 V 53 Q 0,38 15,38 H 42" />
+        {/* o */}
+        <path
+          transform="translate(148,0)"
+          d="M 15,38 H 43 Q 58,38 58,53 V 71 Q 58,86 43,86 H 15 Q 0,86 0,71 V 53 Q 0,38 15,38 Z"
+        />
+        {/* w */}
+        <path transform="translate(228,0)" d="M 2,38 L 18,86 H 24 L 39,42 L 54,86 H 60 L 76,38" />
+        {/* d (Signature Electric Indigo) */}
+        <path
+          transform="translate(326,0)"
+          stroke={accent}
+          d="M 58,18 V 71 Q 58,86 43,86 H 15 Q 0,86 0,71 V 53 Q 0,38 15,38 H 58"
+        />
+        {showOS && (
+          <>
+            {/* O */}
+            <path
+              transform="translate(440,0)"
+              d="M 18,18 H 52 Q 70,18 70,36 V 68 Q 70,86 52,86 H 18 Q 0,86 0,68 V 36 Q 0,18 18,18 Z"
+            />
+            {/* S */}
+            <path
+              transform="translate(532,0)"
+              d="M 64,18 H 18 Q 0,18 0,35 Q 0,52 18,52 H 48 Q 66,52 66,69 Q 66,86 48,86 H 2"
+            />
+          </>
+        )}
+      </g>
     </svg>
   );
 }
@@ -352,8 +197,8 @@ interface CrowdOSLockupProps {
 
 /**
  * Full Crowd OS Brand Lockup matching sections 4 & 5 of the Brand Sheet:
- *  - horizontal: [Crow Sigil] | [Crowd OS]
- *  - stacked:    [Crow Sigil] above [Crowd OS]
+ *  - horizontal: [Corvid Sigil] | [Crowd OS]
+ *  - stacked:    [Corvid Sigil] above [Crowd OS]
  */
 export function CrowdOSLockup({
   layout = 'horizontal',

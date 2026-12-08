@@ -38,10 +38,10 @@ const VARIANT_STYLES: Record<
   },
   'crow-indigo-circle': {
     radiusClass: 'rounded-full',
-    tile: '#4B55FF',
-    border: 'rgba(93,102,255,0.6)',
+    tile: '#635BFF',
+    border: 'rgba(125,118,255,0.6)',
     body: '#FFFFFF',
-    ink: '#4B55FF',
+    ink: '#635BFF',
   },
   'crow-amber-cyber': {
     radiusClass: 'rounded-xl',

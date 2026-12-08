@@ -6,20 +6,26 @@ directories:
   output: release
   buildResources: build
 asarUnpack:
-  - server/dist/**
+  - client/dist/icon_only_dark.png
   - node_modules/**
 files:
   - from: dist
     to: dist
+    filter:
+      - "**/*"
+      - "!**/*.test.js"
+      - "!**/*.test.d.ts"
   - from: ../client/dist
     to: client/dist
-  - from: ../client/public/icon_only_dark.png
-    to: client/dist/icon_only_dark.png
-  - from: ../server/dist
-    to: server/dist
-  - from: package.json
-    to: package.json
+  - package.json
+extraResources:
+  - from: ../client/public
+    to: client/dist
+    filter:
+      - icon_only_dark.png
+afterPack: ./scripts/after-pack.cjs
 win:
+  icon: build/icon.ico
   target:
     - target: nsis
       arch:
@@ -31,6 +37,9 @@ win:
   #   clientSecret: ${env.AZURE_CLIENT_SECRET}
   #   certificateProfileName: ${env.AZURE_CERT_PROFILE_NAME}
 nsis:
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true

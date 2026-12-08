@@ -345,6 +345,23 @@ async function boot(): Promise<void> {
     },
   });
 
+  const resourcesPath = (() => {
+    try {
+      return (process as unknown as { resourcesPath?: string }).resourcesPath;
+    } catch {
+      return undefined;
+    }
+  })();
+  const appIconCandidates = [
+    ...(resourcesPath ? [join(resourcesPath, "client", "dist", "icon_only_dark.png")] : []),
+    join(__dirname, "..", "..", "build", "icon.png"),
+    join(__dirname, "..", "..", "client", "dist", "icon_only_dark.png"),
+    join(__dirname, "..", "..", "..", "client", "dist", "icon_only_dark.png"),
+    join(__dirname, "..", "..", "client", "public", "icon_only_dark.png"),
+    join(__dirname, "..", "..", "..", "client", "public", "icon_only_dark.png"),
+  ];
+  const appIconPath = appIconCandidates.find((p) => existsSync(p));
+
   const preloadCandidates = [
     join(__dirname, "..", "preload", "index.cjs"),
     join(__dirname, "preload", "index.cjs"),
@@ -352,7 +369,7 @@ async function boot(): Promise<void> {
     join(__dirname, "preload", "index.js"),
   ];
   const preloadPath = preloadCandidates.find((p) => existsSync(p)) ?? preloadCandidates[0];
-  const options = buildMainWindowOptions({ preloadPath });
+  const options = buildMainWindowOptions({ preloadPath, icon: appIconPath });
   const created = new BrowserWindow({
     ...options,
     ...(stored.windowBounds ? { ...stored.windowBounds } : {}),
@@ -549,17 +566,8 @@ async function boot(): Promise<void> {
     }
   };
   try {
-    const resources = (process as unknown as { resourcesPath?: string }).resourcesPath;
-    const iconCandidates = [
-      ...(resources ? [join(resources, "client", "dist", "icon_only_dark.png")] : []),
-      join(__dirname, "..", "..", "client", "dist", "icon_only_dark.png"),
-      join(__dirname, "..", "..", "..", "client", "dist", "icon_only_dark.png"),
-      join(__dirname, "..", "..", "client", "public", "icon_only_dark.png"),
-      join(__dirname, "..", "..", "..", "client", "public", "icon_only_dark.png"),
-    ];
-    const trayIconPath = iconCandidates.find((p) => existsSync(p));
-    if (trayIconPath) {
-      const tray = new Tray(trayIconPath);
+    if (appIconPath) {
+      const tray = new Tray(appIconPath);
       trayRef = tray;
       tray.setToolTip("CrowdOS");
       trayRefreshHook = refreshTray;

@@ -14,9 +14,9 @@
   --color-muted: #57534E;
   --color-faint: #6B665F;
   --color-hairline: #D7D1C5;
-  --crow-body: #0B0B0E;
+  --crow-body: #0A0A12;
   --crow-ink: #FAF8F4;
-  --crow-accent: #465EDB;
+  --crow-accent: #635BFF;
 }
 [data-theme="light"] body {
   background-color: #FAF8F4;
